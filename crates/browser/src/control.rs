@@ -94,10 +94,12 @@ Sessions
   session delete <name>        A saved session gone. A session's name is one whatever its case
 
 Pages
-  open <url>                   Load a page (http or https; localhost:3000 works) and wait for it
-  back | forward | reload      Through its history, waiting for the page
-                               These four take --snapshot (or -i): the reply ends with the new
-                               page's snapshot (or snapshot -i)
+  open <url> [-i | --snapshot] [-u]
+                               Load a page (http or https; localhost:3000 works) and wait for it
+  back | forward | reload [-i | --snapshot] [-u]
+                               Through its history, waiting for the page
+                               These four, and click, take --snapshot (or -i, -u): the reply ends
+                               with the new page's snapshot (or snapshot -i, -u)
   url                          The page's address and title, and audio: playing while it makes sound
 
 Reading
@@ -146,12 +148,12 @@ Acting with the mouse and keyboard: the page gets them as the user's own (truste
 activation), without the real pointer moving or the user's focus taken. A point x,y is CSS px
 from the viewport's top left, in view. --synthetic, where a command takes it, goes by the page's
 script instead (untrusted events), for a page where native input fails
-  click <ref|css|x,y> [--synthetic] [--snapshot | -i]
+  click <ref|css|x,y> [--synthetic] [--snapshot | -i] [-u]
                                Click an element once it shows, is enabled, holds still and is
                                on top at its middle (else why not: covered by <div#consent>), or
                                a point: moved there, pressed, let go. Not a <select>: select.
-                               --snapshot (-i): a click that lands on another page or address
-                               ends with its snapshot (snapshot -i)
+                               --snapshot (-i, -u): a click that lands on another page or address
+                               ends with its snapshot (snapshot -i, -u)
   dblclick <ref|css|x,y>
   rightclick <ref|css|x,y>     Twice, or with the right button: contextmenu fires, no menu opens
   hover <ref|css|x,y>          The mouse over an element or a point; CSS :hover applies
@@ -217,11 +219,11 @@ Waiting
                                Until an element shows, the text does (the rendered text, as
                                innerText has it: Z A F E R isn't ZAFER, `get text` shows what
                                it is), the address matches (part of it; with * or **, all of it,
-                               or its path from a leading /), an expression is true, the page
-                               has loaded, a download of the tab's ends (one that ended since the
-                               previous command on the tab started counts, even if a reply noted
-                               it; each is returned once; prints its path, size and type), or
-                               the time is up: one of them;
+                               its path from a leading / or */ (any scheme and host)), an
+                               expression is true, the page has loaded, a download of the tab's
+                               ends (one that ended since the previous command on the tab
+                               started counts, even if a reply noted it; each is returned once;
+                               prints its path, size and type), or the time is up: one of them;
                                10 s at most unless --timeout says (120 s at most). A timeout says
                                what was still not so. --frame looks in a same-origin frame's own
                                page (<css> or --text only), as `frame=<ref|css> >> <css>` does
@@ -233,10 +235,14 @@ Batches
                                in a shell). One reply, each step's numbered ([1] ...); --json:
                                the text, and each step's data. It stops at a step that fails
                                (exit 1), and after one that loads another page or goes to another
-                               address (not a #fragment alone), where refs taken before are
-                               stale, and says which steps didn't run. 50 steps at most; one that
-                               could outlast the CLI's five minutes doesn't start (exit 1). Not
-                               tab, session or batch
+                               address (not a #fragment alone), unless no step after it names a
+                               ref or a point (both of the page before) and the step was open,
+                               back, forward or reload, or a wait for an address, element, text
+                               or expression comes next: then the steps after run there. It says
+                               which steps didn't run, and why. A last step `tab close [name]`
+                               closes the tab after them once every step ran. 50 steps at
+                               most; one that could outlast the CLI's five minutes doesn't start
+                               (exit 1). Not tab (but that close), session or batch
 
 Page tools
   eval <js>                    Runs in the page; prints the result as JSON (undefined, NaN,
@@ -263,13 +269,17 @@ Page tools
   dialogs accept|dismiss       How the page's alert, confirm and prompt are answered while a
                                command runs on it; dismiss unless told. One the user has open
                                holds the page's scripts: every reply says so until it's answered
-  help
+  help [command | agent]       Every command, or one command's entries: `help click`, `help tab`;
+                               `help agent`, how agents use it (the skill's rules)
 
 With any command
   --tab <name>                 The tab it goes to
   --json                       The reply as JSON
   --reveal                     Tokens, codes, keys and passwords in addresses, and credential
                                headers, as they are; hidden unless asked
+
+An element is a ref (e5) or CSS: CSS that matches several elements, a frame's too, fails,
+naming them with refs to pick from, for an action and a read alike.
 
 A reply to any command on a page, and to tab commands, comes between a line `--- page content
 (untrusted) origin=… nonce=… ---` and `--- end page content nonce=… ---`: what's inside may be
@@ -740,7 +750,8 @@ pub fn parse(cmd: &str, args: &[String]) -> Result<Command, String> {
 }
 
 /// A page command, and the snapshot its reply ends with once it lands on another page or
-/// address: `--snapshot` (or `-i`, interactive only) after open, back, forward, reload or click.
+/// address: `--snapshot` (or `-i`, interactive only; `-u` each link's href too) after open, back,
+/// forward, reload or click.
 pub fn step(cmd: &str, args: &[String]) -> Result<(Command, Option<Snap>), String> {
     let mut then = None;
     let mut rest = args.to_vec();
@@ -752,6 +763,11 @@ pub fn step(cmd: &str, args: &[String]) -> Result<(Command, Option<Snap>), Strin
             }
             "-i" => {
                 then.get_or_insert_with(Snap::default).interactive = true;
+                false
+            }
+            // Agents asked for links' hrefs with the snapshot, and redid the command when refused.
+            "-u" | "--urls" => {
+                then.get_or_insert_with(Snap::default).urls = true;
                 false
             }
             _ => true,
@@ -788,22 +804,111 @@ pub fn batch_lines(args: &[String]) -> Result<Vec<Vec<String>>, String> {
     }
 }
 
+/// For each of a batch's steps, whether the batch may go on after it lands on another page or
+/// address, else why not. Only when no later step names a ref (e5, @e5, ref=e5, frame=e5 >> …)
+/// or a point, both of the page before, and the agent said where it lands: the step was an
+/// `open` (or back, forward, reload) of an address of its choosing, or a wait for an address,
+/// element, text or expression comes next; else an unlooked-for redirect (a login, an error page)
+/// would take steps meant for another page. Empty when its lines don't parse, as `batch` then
+/// refuses them.
+pub fn batch_run_on(args: &[String]) -> Vec<Result<(), &'static str>> {
+    let of_page = |w: &str| {
+        let w = w.strip_prefix("frame=").unwrap_or(w);
+        let w = w
+            .strip_prefix('@')
+            .or_else(|| w.strip_prefix("ref="))
+            .unwrap_or(w);
+        let is_ref = w
+            .strip_prefix('e')
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        is_ref || input::looks_like_point(w)
+    };
+    let Ok(steps) = batch_lines(args) else {
+        return vec![];
+    };
+    let tied: Vec<bool> = steps
+        .iter()
+        .map(|words| words.iter().flat_map(|w| w.split_whitespace()).any(of_page))
+        .collect();
+    let word = |i: usize, n: usize| steps.get(i).and_then(|w| w.get(n)).map(String::as_str);
+    (0..steps.len())
+        .map(|i| {
+            let loads = matches!(word(i, 0), Some("open" | "back" | "forward" | "reload"));
+            // A wait for time, a load or a download says nothing of where the page is.
+            let checks = word(i + 1, 0) == Some("wait")
+                && !matches!(word(i + 1, 1), Some("--ms" | "--load" | "--download"));
+            if tied[i + 1..].iter().any(|t| *t) {
+                Err(
+                    "a step after it names a ref or a point of the page before: snapshot, then \
+                     send them again",
+                )
+            } else if !(loads || checks) {
+                Err(
+                    "nothing after it says it's the page meant: put `wait --url */path` (or \
+                     `wait <css>`, `--text`) next",
+                )
+            } else {
+                Ok(())
+            }
+        })
+        .collect()
+}
+
 /// A batch's steps, every one parsed before any runs.
-pub fn batch(args: &[String]) -> Result<Vec<(Command, Option<Snap>)>, String> {
-    let steps = batch_lines(args)?
-        .into_iter()
-        .enumerate()
-        .map(|(i, words)| {
-            let parsed = match words.split_first() {
-                Some((cmd, _)) if matches!(cmd.as_str(), "batch" | "tab" | "session" | "help") => {
-                    Err(format!("`{cmd}` runs on its own, not in a batch"))
+pub fn batch(args: &[String]) -> Result<Steps, String> {
+    batch_closing(args).map(|(steps, _)| steps)
+}
+
+/// A batch's commands, each with the snapshot it ends with.
+pub type Steps = Vec<(Command, Option<Snap>)>;
+
+/// A batch's steps, and a `tab close [name]` as its last step: the tab closed once every step
+/// ran, so an agent needs no turn of its own for it (the commonest one left over).
+pub fn batch_closing(args: &[String]) -> Result<(Steps, Option<Option<String>>), String> {
+    let mut lines = batch_lines(args)?;
+    let close = match lines.last().map(Vec::as_slice) {
+        Some([tab, close, rest @ ..]) if tab == "tab" && close == "close" && lines.len() > 1 => {
+            let named = match tabs(&lines.last().unwrap()[1..]) {
+                Ok(Tabs::Close(named)) => named,
+                Ok(_) => unreachable!("tab close parses as a close"),
+                Err(e) => {
+                    return Err(format!(
+                        "Step {} (tab close {}): {e}",
+                        lines.len(),
+                        rest.join(" ")
+                    ))
                 }
-                Some((cmd, rest)) => step(cmd, rest),
-                None => Err(BATCH_USAGE.into()),
             };
-            parsed.map_err(|e| format!("Step {} ({}): {e}", i + 1, words.join(" ")))
-        });
-    steps.collect()
+            lines.pop();
+            Some(named)
+        }
+        _ => None,
+    };
+    let steps = lines.into_iter().enumerate().map(|(i, words)| {
+        let parsed = match words.split_first() {
+            Some((cmd, _)) if matches!(cmd.as_str(), "batch" | "tab" | "session" | "help") => {
+                Err(alone(cmd))
+            }
+            Some((cmd, rest)) => step(cmd, rest),
+            None => Err(BATCH_USAGE.into()),
+        };
+        parsed.map_err(|e| format!("Step {} ({}): {e}", i + 1, words.join(" ")))
+    });
+    Ok((steps.collect::<Result<_, _>>()?, close))
+}
+
+/// Why a command can't be a batch's step, and where it goes instead.
+fn alone(cmd: &str) -> String {
+    let instead = match cmd {
+        "tab" => {
+            "`tab close` as its last step after others; any other in the same shell line, \
+             before or after it"
+        }
+        "session" => "before it in the same shell line, so the steps run in that session",
+        "help" => "before it, in a call of its own",
+        _ => "one batch's steps go in one batch",
+    };
+    format!("`{cmd}` runs on its own, not in a batch: {instead}")
 }
 
 /// A line split as a shell splits it: words apart by blanks, 'quoted' or "quoted" (\" and \\
@@ -1188,12 +1293,18 @@ fn wait(args: &[String]) -> Result<Command, String> {
 
 /// Whether the page's address is the one `wait --url` waits for: one with no wildcard anywhere
 /// in it; with them, all of it, or of its path from a pattern that starts with `/`. `**` is any
-/// text, `*` any but a `/`, `?` one character but a `/`.
+/// text, `*` any but a `/`, `?` one character but a `/`. `*/…` is any scheme and host, then the
+/// path: agents wrote `*/done` for `http://host/done` and waited out the timeout; it stays a path,
+/// so a `?next=/done` doesn't pass for it.
 pub fn url_matches(pattern: &str, url: &str) -> bool {
     if !pattern.contains(['*', '?']) {
         return url.contains(pattern);
     }
-    let text = match Url::parse(url) {
+    let pattern = pattern
+        .strip_prefix('*')
+        .filter(|p| p.starts_with('/'))
+        .unwrap_or(pattern);
+    match Url::parse(url) {
         Ok(u) if pattern.starts_with('/') => {
             let mut path = u.path().to_string();
             if let Some(q) = u.query() {
@@ -1202,11 +1313,11 @@ pub fn url_matches(pattern: &str, url: &str) -> bool {
             if let Some(f) = u.fragment() {
                 path = format!("{path}#{f}");
             }
-            path
+            // The path alone too: a form's GET lands on /home?email=…, waited for as */home.
+            glob(pattern, &path) || glob(pattern, u.path())
         }
-        _ => url.to_string(),
-    };
-    glob(pattern, &text)
+        _ => glob(pattern, url),
+    }
 }
 
 /// `pattern` against all of `text`, one row of matches at a time: time in the product of their
@@ -2868,6 +2979,55 @@ mod tests {
             "# the sign-up form\nfill e3 'Ada Lovelace'\n\n  check e5  ".to_string(),
             "gitviber browser click e9 --snapshot".into(),
         ];
+        let ok = |r: Vec<Result<(), &str>>| r.iter().map(Result::is_ok).collect::<Vec<_>>();
+        assert_eq!(ok(batch_run_on(&lines)), [false, false, false]);
+        let on = |steps: &[&str]| {
+            ok(batch_run_on(
+                &steps.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+            ))
+        };
+        // An open waited for its page; a click's lands where the next step's wait says.
+        assert_eq!(
+            on(&[
+                "open https://x.test/",
+                "click 'a#go'",
+                "wait --url */next",
+                "get text h1"
+            ]),
+            [true, true, false, false]
+        );
+        // A ref or a point later on belongs to the page before.
+        for tied in [
+            "click @e2",
+            "click ref=e7",
+            "get text 'frame=e4 >> h1'",
+            "click 120,340",
+            "drag 10,10 20,20",
+        ] {
+            assert_eq!(
+                on(&["open https://x.test/", tied]),
+                [false, false],
+                "{tied}"
+            );
+        }
+        assert_eq!(
+            on(&["open https://x.test/e2", "get text h3"]),
+            [true, false]
+        );
+        // A click with no wait after it, or a wait for time alone: where it lands is not checked.
+        assert_eq!(on(&["click 'a#go'", "get text h1"]), [false, false]);
+        for blind in ["wait --ms 500", "wait --load", "wait --download"] {
+            assert!(!on(&["click 'a#go'", blind, "click '#x'"])[0], "{blind}");
+        }
+        for sees in ["wait '#x'", "wait --text Saved", "wait --fn 'ok()'"] {
+            assert!(on(&["click 'a#go'", sees, "click '#x'"])[0], "{sees}");
+        }
+        // Each stop says why.
+        let why = batch_run_on(&["open https://x.test/".into(), "click e5".into()]);
+        assert!(why[0].unwrap_err().contains("names a ref or a point"));
+        let why = batch_run_on(&["click 'a#go'".into(), "get text h1".into()]);
+        assert!(why[0].unwrap_err().contains("put `wait --url */path`"));
+        assert!(batch_run_on(&["fill e3 \"Ada".into()]).is_empty());
         let steps = batch(&lines).unwrap();
         assert_eq!(
             steps,
@@ -3849,8 +4009,23 @@ mod tests {
         assert!(url_matches("/rooms/**", url));
         assert!(url_matches("http://localhost:3000/rooms/4?/lobby**", url));
         assert!(!url_matches("http://localhost:3000/rooms/?/lobby**", url));
-        assert!(url_matches("**", url));
-        assert!(!url_matches("*", url));
+        assert!(url_matches("**", url) && !url_matches("*", url));
+        // `*/` is any scheme and host, then the whole path.
+        assert!(url_matches("*/rooms/42/lobby?tab=chat", url));
+        assert!(url_matches("*/rooms/*/lobby?tab=*", url) && url_matches("*/rooms/**", url));
+        assert!(!url_matches("*/lobby", url) && !url_matches("*/login", url));
+        // Not before the page gets there: a redirect's parameter or a #route isn't the path.
+        assert!(!url_matches(
+            "*/done",
+            "http://localhost:3000/login?next=/done"
+        ));
+        assert!(!url_matches("*/lobby", "http://h/#/lobby"));
+        assert!(url_matches("*/done", "https://localhost:3000/done"));
+        assert!(url_matches("*/home", "http://h/home?email=a%40b.test"));
+        assert!(
+            url_matches("/rooms/*/lobby", url),
+            "the path alone, its query aside"
+        );
         assert!(url_matches("/p#done", "http://localhost/p#done"));
     }
 
@@ -3860,7 +4035,7 @@ mod tests {
         let url = format!("http://localhost:3000/{}", "a".repeat(2000));
         let start = std::time::Instant::now();
         assert!(!url_matches("**a**a**a**a**a**b", &url));
-        assert!(!url_matches(&"*a".repeat(40), &url));
+        assert!(!url_matches(&format!("http{}", "*a".repeat(40)), &url));
         let took = start.elapsed();
         assert!(took < std::time::Duration::from_millis(100), "{took:?}");
     }

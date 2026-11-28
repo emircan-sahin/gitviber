@@ -109,11 +109,14 @@ function inFrame(name, doc) {
   let frame;
   if (REF.test(name)) frame = resolve(name);
   else {
+    let all;
     try {
       frame = doc.querySelector(name);
+      all = frame ? doc.querySelectorAll(name) : [];
     } catch {
       throw new Error(`Not a ref or a CSS selector: ${name}`);
     }
+    if (all.length > 1) throw new Error(several(all, name));
   }
   if (!frame) throw new NoFrame(`No frame matches ${name}`);
   if (!/^i?frame$/.test(frame.localName)) throw new Error(`${name} isn't a frame`);
@@ -134,15 +137,29 @@ function resolve(target) {
     throw new Error(`${name} is stale: take a new snapshot`);
   }
   const { doc, css } = scopeOf(target);
-  let el;
+  let el, all;
   try {
     el = doc.querySelector(css);
+    all = el ? doc.querySelectorAll(css) : [];
   } catch {
     throw new Error(`Not a ref or a CSS selector: ${target}`);
   }
   if (!el) throw new Error(`No element matches ${target}`);
+  // The first of several was taken silently: a batch past a new page acted on another element
+  // than meant. The candidates come with refs, so the next call needs no snapshot.
+  if (all.length > 1) throw new Error(several(all, target));
   return el;
 }
+
+/** The error for a selector several elements match: each named, with a ref to pick it by. */
+function several(all, target) {
+  const some = [...all].slice(0, AMBIGUOUS).map((el) => `  ${label(el)} [ref=${refOf(el)}]`);
+  const more = all.length > AMBIGUOUS ? [`  … ${all.length - AMBIGUOUS} more`] : [];
+  return [`${all.length} elements match ${target}: use a ref or a selector one matches`, ...some, ...more].join("\n");
+}
+
+/** How many of a selector's matches an error names. */
+const AMBIGUOUS = 5;
 
 const label = (el) => {
   const name = nameOf(el, true);

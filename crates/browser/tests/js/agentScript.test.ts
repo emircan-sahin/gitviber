@@ -86,6 +86,7 @@ function page() {
       if (css === "[") throw new SyntaxError("bad selector");
       return null;
     },
+    querySelectorAll: (css: string) => [document.querySelector(css)].filter(Boolean),
   };
   return { window: {}, document, getComputedStyle: (e: Fake) => e.style };
 }

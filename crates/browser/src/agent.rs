@@ -17,6 +17,7 @@ use super::{Go, PageState};
 use crate::Handle;
 use gitviber_core::Res;
 use serde_json::{json, Value};
+use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
@@ -127,12 +128,19 @@ fn command(app: &Handle, req: Request) -> Res<Reply> {
         return Ok(output::finish(reply, &ctx));
     }
     let batched = req.cmd == "batch";
-    let mut steps = if batched {
-        control::batch(&req.args)?
+    // After which steps the batch may go on past a new page.
+    let run_on = if batched {
+        control::batch_run_on(&req.args)
     } else {
-        vec![control::step(&req.cmd, &req.args)?]
+        vec![]
+    };
+    let (mut steps, close) = if batched {
+        control::batch_closing(&req.args)?
+    } else {
+        (vec![control::step(&req.cmd, &req.args)?], None)
     };
     let (pty, root) = pane(app, &req)?;
+    let (to, home) = (req.tab.clone(), root.clone());
     let name = target(req.tab)?;
     let first = match steps.first() {
         Some((Command::Open(url), _)) => Some(url.clone()),
@@ -154,9 +162,10 @@ fn command(app: &Handle, req: Request) -> Res<Reply> {
         });
     }
     let said = format!("{} {}", req.cmd, req.args.join(" "));
-    drive(app, id, found, |tab| {
+    let all_ran = Cell::new(false);
+    let mut reply = drive(app, id, found, |tab| {
         let ran = if batched {
-            batch(steps, started, |i, cmd, then| {
+            batch(steps, &run_on, started, &all_ran, |i, cmd, then| {
                 tab.step(cmd, then, made && i == 0, &req.cwd, req.reveal)
             })
         } else {
@@ -164,7 +173,41 @@ fn command(app: &Handle, req: Request) -> Res<Reply> {
             tab.step(cmd, then, made, &req.cwd, req.reveal)
         };
         tab.finish(ran, &said, req.reveal, pty)
-    })
+    })?;
+    // A batch's last `tab close`: once every step ran, else the tab stays for a look at it. It
+    // takes the tab's turn after the batch, so a command queued meanwhile can come between.
+    if let Some(named) = close {
+        let tried = all_ran.get() && reply.error.is_none();
+        let closed = tried.then(|| tabs(app, pty, home, to, Tabs::Close(named), &req.cwd));
+        let text = match &closed {
+            Some(Ok(r)) => r.out.clone().unwrap_or_default(),
+            Some(Err(e)) => e.clone(),
+            None => {
+                "The tab stays open, as not every step ran: `tab close` when done with it.".into()
+            }
+        };
+        // A failed batch's text is its error, which the CLI prints in place of its out; a close
+        // that failed fails the command too (exit 1).
+        if reply.error.is_none() && matches!(closed, Some(Err(_))) {
+            reply.error = reply.out.take();
+            reply.ok = false;
+        }
+        let said = if reply.error.is_some() {
+            &mut reply.error
+        } else {
+            &mut reply.out
+        };
+        *said = Some(format!("{}\n{text}", said.take().unwrap_or_default()));
+        // --json shows its data's `out` in place of the text.
+        if let Some(Value::Object(data)) = reply.data.as_mut() {
+            if let Some(Value::String(out)) = data.get_mut("out") {
+                out.push('\n');
+                out.push_str(&text);
+            }
+            data.insert("closed".into(), json!(matches!(closed, Some(Ok(_)))));
+        }
+    }
+    Ok(reply)
 }
 
 /// The pane the request came from (its token says so: server.rs), and its own folder as its
@@ -486,12 +529,15 @@ fn longest(cmd: &Command, then: bool) -> Duration {
 /// (null for one with none) when any has some.
 fn batch(
     steps: Vec<(Command, Option<control::Snap>)>,
+    run_on: &[Result<(), &str>],
     started: Instant,
+    all_ran: &Cell<bool>,
     mut step: impl FnMut(usize, Command, Option<control::Snap>) -> Res<(Reply, Meta)>,
 ) -> Res<(Reply, Meta)> {
     let mut last = Meta::default();
     let mut data = vec![];
-    let said = output::batch(steps, |i, (cmd, then)| {
+    let total = steps.len();
+    let said = output::batch(steps, run_on, |i, (cmd, then)| {
         if started.elapsed() + longest(&cmd, then.is_some()) > BATCH_TIME {
             return output::Ran::Late;
         }
@@ -513,6 +559,7 @@ fn batch(
         last = meta;
         output::Ran::Did(reply.out.unwrap_or_default(), stale)
     })?;
+    all_ran.set(data.len() == total);
     let reply = if data.iter().any(|d| !d.is_null()) {
         Reply::data(&said, json!({ "out": said, "steps": data }))
     } else {
@@ -2271,7 +2318,7 @@ mod tests {
         let ran = |lands: Vec<(Reply, Meta)>, started: Instant| {
             let mut lands = lands.into_iter();
             let mut seen = vec![];
-            let out = batch(steps(3), started, |i, _, _| {
+            let out = batch(steps(3), &[], started, &Cell::new(false), |i, _, _| {
                 seen.push(i);
                 Ok(lands.next().unwrap())
             });
@@ -2336,7 +2383,7 @@ mod tests {
             (Command::Wait(Wait::Load, control::LONGEST_WAIT), None),
         ];
         let started = now.checked_sub(BATCH_TIME - 2 * SCRIPT - LOAD).unwrap();
-        let out = batch(waits, started, |i, _, _| {
+        let out = batch(waits, &[], started, &Cell::new(false), |i, _, _| {
             seen.push(i);
             Ok(plain(Reply::out("ok")))
         });

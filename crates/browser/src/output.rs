@@ -169,7 +169,11 @@ pub enum Stale {
 /// `batch`'s reply, its steps run in order by `run`: each numbered; at a failure, past the time
 /// the CLI waits, or after a step where the rest's refs would be stale, the rest left out and
 /// said so. Err once a step failed or ran late.
-pub fn batch<T>(steps: Vec<T>, mut run: impl FnMut(usize, T) -> Ran) -> Result<String, String> {
+pub fn batch<T>(
+    steps: Vec<T>,
+    run_on: &[Result<(), &str>],
+    mut run: impl FnMut(usize, T) -> Ran,
+) -> Result<String, String> {
     let total = steps.len();
     let rest = |from: usize| match total - from {
         0 => format!("step {total}"),
@@ -205,10 +209,13 @@ pub fn batch<T>(steps: Vec<T>, mut run: impl FnMut(usize, T) -> Ran) -> Result<S
             Stale::NewPage => "it loaded another page",
             Stale::Moved => "it went to another address",
         };
-        if n < total {
+        // control::batch_run_on says when the steps after may go on there; unknown, they don't.
+        let not = run_on.get(i).copied().unwrap_or(Err(
+            "refs from before are stale there: snapshot, then send them again",
+        ));
+        if let (true, Err(because)) = (n < total, not) {
             out.push(format!(
-                "Stopped after step {n} of {total}: {why}, where refs from before are stale, \
-                 so {} didn't run: snapshot, then send them again.",
+                "Stopped after step {n} of {total}: {why}, so {} didn't run, as {because}.",
                 rest(n + 1)
             ));
             break;
@@ -676,7 +683,7 @@ mod tests {
         // Each step's text, or failure.
         let run = |steps: Vec<Ran>| {
             let mut ran = vec![];
-            let reply = batch(steps, |i, step| {
+            let reply = batch(steps, &[], |i, step| {
                 ran.push(i);
                 step
             });
@@ -719,8 +726,8 @@ mod tests {
         assert_eq!(
             left.0,
             Ok(
-                "[1] Clicked\nStopped after step 1 of 3: it loaded another page, where refs from \
-                before are stale, so steps 2-3 didn't run: snapshot, then send them again."
+                "[1] Clicked\nStopped after step 1 of 3: it loaded another page, so steps 2-3 \
+                didn't run, as refs from before are stale there: snapshot, then send them again."
                     .into()
             )
         );
@@ -748,6 +755,34 @@ mod tests {
             run(vec![Ran::Failed("stale".into())]).0,
             Err("[1] stale".into())
         );
+    }
+
+    #[test]
+    fn a_batch_runs_on_past_a_new_page_only_where_it_may() {
+        let did = |t: &str, stale| Ran::Did(t.into(), stale);
+        let steps = || {
+            vec![
+                did("Clicked", Stale::NewPage),
+                did("Waited", Stale::No),
+                did("Opened", Stale::NewPage),
+                did("Typed", Stale::No),
+            ]
+        };
+        let (go, no) = (Ok(()), Err("a step after it names a ref"));
+        let on = batch(steps(), &[go, no, go, no], |_, s| s);
+        assert_eq!(
+            on,
+            Ok("[1] Clicked\n[2] Waited\n[3] Opened\n[4] Typed".into())
+        );
+        let stopped = batch(steps(), &[go, no, no, no], |_, s| s).unwrap();
+        assert!(stopped.starts_with(
+            "[1] Clicked\n[2] Waited\n[3] Opened\nStopped after step 3 of 4: it loaded another \
+             page, so step 4 didn't run, as a step after it names a ref"
+        ));
+        // Not known, it stops: as before.
+        assert!(batch(steps(), &[], |_, s| s)
+            .unwrap()
+            .contains("Stopped after step 1"));
     }
 
     #[test]

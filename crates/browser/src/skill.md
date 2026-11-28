@@ -45,8 +45,10 @@ own domain is GitViber's.
   says why (covered, disabled, not visible): fix that, don't force it with `eval`.
 - Save calls: `open <url> -i` brings the page's `snapshot -i` along; the `+` lines under `→` give
   refs for what an action added (a menu, a dialog, an error), so act on them without a snapshot;
-  several steps go as one `batch`, which stops at a failure or a new page and says where:
-  `printf '%s\n' "fill e3 'Ada Lovelace'" 'check e5' 'click e9 -i' | gitviber browser batch -`.
+  several steps go as one `batch`. It stops at a failure, and after a step that lands on another
+  page unless that step was `open` (back, forward, reload) or a `wait` comes next, and no later
+  step names a ref or a point; it says where. A last step `tab close` closes the tab once every
+  step ran: `printf '%s\n' "fill e3 'Ada'" 'check e5' 'click e9 -i' | gitviber browser batch -`.
 - Clicks, typing, keys, hover, drag and scroll reach the page as the user's own input (trusted).
   Only if a page ignores one, try once with `--synthetic` where the command takes it. A refusal
   (a `<select>`'s menu, a draggable start, a line break in a single-line field) names what to use.
@@ -79,6 +81,9 @@ own domain is GitViber's.
   they asked for exactly that.
 - Before saying it's done, show evidence: a ref's text, the URL, a console or network line.
 - Close the tabs you opened when finished (`tab close`), unless the user should see them.
+- A popup (a `target=_blank` link, `window.open`) opens as a tab of its own named for its opener
+  (`t1-popup1`), in its cookies. Exit status 2: browser control is off (Settings → Browser); 3:
+  not a GitViber terminal, or GitViber isn't running.
 
 ## Fast path
 
@@ -87,11 +92,19 @@ Each call costs a turn. Steps that need no look in between go in one call.
 - Land and read in one call: `gitviber browser open <url> -i`.
 - Fill a form in one call with `batch`; its last click takes `-i` to read the page it lands on:
   `printf '%s\n' "fill e3 'Ada'" 'check e5' 'click e7 -i' | gitviber browser batch -`.
+- A flow across pages, with CSS you know from the app's source, is one `batch`:
+  `printf '%s\n' "open http://localhost:3000/login" "fill '#email' a@b.test" "click '#submit'"
+  'wait --url */home' 'get text h1' 'tab close' | gitviber browser batch -`. A selector that
+  matches several elements fails and lists them with refs; on a page you haven't seen, look first.
 - Check an outcome with `wait --text "Saved"`, not a new snapshot.
 - On a long page, `find <text>` before a bigger snapshot.
 - A link's URL: `get attr href <ref>`, or `snapshot -u` for every link's.
 - An overview picture: `screenshot --scale 0.5`, a quarter of the pixels.
 
-## Commands (`gitviber browser help`)
+## Commands
+
+Each command's form; `gitviber browser help <command>` prints one in full (`help snapshot`,
+`help tab`), what it does and its limits. Read it before a command's first use when its flags
+aren't clear from the form, rather than guess.
 
 {{COMMANDS}}

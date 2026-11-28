@@ -169,6 +169,13 @@ test("a same-origin frame's page reads as part of the tree, refs and all; anothe
   assert.match((await run(p, { cmd: "find", pattern: "Pay" })).out, /button "Pay" \[ref=e2\]/);
 });
 
+test("a frame named by CSS that several frames match is no frame: each is named with a ref", async () => {
+  const p = shop();
+  p.top.querySelector = (css: string) => (css === "iframe" ? p.cartFrame : null);
+  const { error } = await run(p, { cmd: "get", what: "text", target: "frame=iframe >> #pay" });
+  assert.match(error, /^2 elements match iframe: use a ref or a selector one matches\n {2}iframe "Cart" \[ref=e\d+\]\n {2}iframe \[ref=e\d+\]$/);
+});
+
 test("in a frame two down, what's off screen is told by the top viewport, and what shows there is kept", async () => {
   const p = shop();
   const inside = (b: Box, x: number, y: number) => x >= b.x && x < b.x + b.width && y >= b.y && y < b.y + b.height;

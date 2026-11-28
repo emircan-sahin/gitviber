@@ -202,6 +202,22 @@ test("a click lands only on what shows, is enabled, holds still and is on top", 
   assert.deepEqual(pay.events, [], "nothing reached it");
 });
 
+test("a selector that matches several elements acts on none and names them with refs", async () => {
+  const save = el("button", {}, ["Save"], { id: "save" });
+  const quit = el("button", {}, ["Quit"], { id: "quit" });
+  const p = page([save, quit]);
+  p.hit = save;
+  p.document.querySelector = () => save;
+  p.document.querySelectorAll = () => [save, quit];
+  const { error } = await run(p, { cmd: "click", target: "button" });
+  assert.match(error, /^2 elements match button: use a ref or a selector one matches\n {2}button "Save" \[ref=e\d+\]\n {2}button "Quit" \[ref=e\d+\]$/);
+  assert.deepEqual(save.events ?? [], [], "no click on the first");
+  // The ref it gave acts on that one.
+  const ref = /"Quit" \[ref=(e\d+)\]/.exec(error)![1];
+  p.hit = quit;
+  assert.equal((await run(p, { cmd: "click", target: ref })).out, 'Clicked button "Quit"');
+});
+
 test("a covered element names its cover, and a click inside it or on its label still counts", async () => {
   const pay = el("button", {}, [el("span", {}, ["Pay"])], { id: "pay" });
   const line = el("p", {}, ["We use cookies"]);

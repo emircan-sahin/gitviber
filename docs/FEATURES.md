@@ -258,7 +258,7 @@ browser engine: `:hover` follows the real pointer, and `<meta name=viewport>` is
 
 Off until you turn it on in Settings → Browser, on macOS. Then the agents in a terminal pane get
 tabs of their own, opened in the background without taking yours. `gitviber browser help` lists
-every command.
+every command, and `gitviber browser help <command>` prints one alone (`help click`, `help tab`).
 
 **Out of your way**
 
@@ -293,6 +293,14 @@ every command.
   hour closes, unless it's on show. When the Mac runs low on memory, sleeping tabs give theirs back
   at once.
 - **No second browser.** The tabs are the system's WebKit, so there is nothing extra to launch.
+- **Fewer turns.** `batch` runs several commands in one call. Past a new page it goes on when
+  the agent says where it lands (the step was `open`, or a wait for an address or an element
+  comes next) and no later step names a ref (`e5`) or a point of the page before; so a flow
+  through the agent's own app, by CSS, takes one call. A last `tab close` closes the tab once
+  every step ran.
+- **No silent wrong target.** A CSS selector that matches several elements, or frames, acts on
+  and reads none: the reply names them with refs to pick from. `wait --url */home` is any host's
+  `/home`, never a `?next=/home` on the login page before it.
 
 **Logins**
 
@@ -332,11 +340,14 @@ writes a skill for them while agent control is on:
 - `~/.claude/skills/gitviber-browser/SKILL.md` for Claude Code, and
   `~/.agents/skills/gitviber-browser/SKILL.md` for Codex, each only if that agent is installed
   (`~/.claude` or `~/.codex` is there).
-- It holds `gitviber browser help` as this version prints it, is rewritten by each new version
-  (never by an older one), and is deleted when you turn agent control or Settings → Browser →
+- It holds every command's form as this version has them, with `gitviber browser help <command>`
+  for one in full (the whole help would be read again on each of the agent's turns). It is
+  rewritten by each new version (never by an older one), and is deleted when you turn agent control or Settings → Browser →
   Teach Claude Code and Codex off, or uninstall that agent.
 - A `gitviber-browser` skill of your own there is never touched.
-- For other agents, Settings has the same text to paste into your `CLAUDE.md` or `AGENTS.md`.
+- For other agents, Settings has a few lines to paste into your `CLAUDE.md` or `AGENTS.md`: they
+  point to `gitviber browser help agent`, which prints the same rules once a browser is used, so
+  sessions that never use it don't read them.
 
 ---
 
