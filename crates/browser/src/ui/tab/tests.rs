@@ -540,3 +540,27 @@ fn reader_mode_has_its_key_in_a_page(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("shift-cmd-r cmd-r");
     assert_eq!(*ran.borrow(), ["reader", "reload"]);
 }
+
+/// An agent's tab from a terminal of another project closes its page when the user closes it
+/// there, and only hides when that window switches away.
+#[test]
+fn a_tab_closes_its_page_in_the_project_it_was_added_under() {
+    let (mirkit, viber) = ("/Users/me/mirkit", "/Users/me/git_viber");
+    let home = crate::root_key(viber);
+    assert!(
+        closes_with_tab(&home, Some(viber), false),
+        "closed by the user"
+    );
+    assert!(
+        !closes_with_tab(&home, Some(viber), true),
+        "still listed: let go for memory"
+    );
+    assert!(
+        !closes_with_tab(&home, Some(mirkit), false),
+        "its window switched away"
+    );
+    assert!(
+        !closes_with_tab(&home, None, false),
+        "its window's project closed"
+    );
+}
