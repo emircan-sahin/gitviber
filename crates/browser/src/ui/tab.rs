@@ -215,6 +215,9 @@ pub struct BrowserTab {
     saved: Saved,
     /// The worktree whose tab this is: its pages, sessions and terminals' ports.
     root: String,
+    /// The project its workspace had open when it was added, where closing it closes its page:
+    /// not `root` for an agent's tab from a terminal of another project.
+    home: String,
     workspace: WeakEntity<Workspace>,
     hub: Option<Entity<Hub>>,
     focus: FocusHandle,
@@ -330,6 +333,14 @@ fn base64(text: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// A tab let go closes its page when its workspace still has open the project it was added under
+/// (`home`, or a folder in it: one added while `gitviber .` from a subfolder still loaded) and no
+/// longer lists it: the user closed it, not a switch or memory.
+fn closes_with_tab(home: &str, open: Option<&str>, listed: bool) -> bool {
+    open.is_some_and(|root| std::path::Path::new(home).starts_with(crate::root_key(root)))
+        && !listed
+}
+
 impl BrowserTab {
     pub fn new(
         saved: Saved,
@@ -381,9 +392,11 @@ impl BrowserTab {
                 |_, _, _: &WorkspaceEvent, window, cx| placer::check_after_draw(window, cx),
             ));
         }
+        let root = crate::root_key(&root);
         Self {
             saved,
-            root: crate::root_key(&root),
+            home: root.clone(),
+            root,
             workspace,
             hub,
             focus: cx.focus_handle(),
@@ -452,6 +465,11 @@ impl BrowserTab {
             .unwrap_or_else(|| self.saved.url.clone())
     }
 
+    /// Added to a workspace with `project` open rather than its own worktree's.
+    pub(super) fn set_home(&mut self, project: &str) {
+        self.home = crate::root_key(project);
+    }
+
     /// Closed in its workspace, its page goes with it (an agent's too: the user closed it). Let
     /// go only for memory, or its worktree switched away, it hides and parks in time; an
     /// agent's lives on out of sight.
@@ -467,10 +485,8 @@ impl BrowserTab {
         let closed = match self.workspace.upgrade() {
             Some(ws) => {
                 let ws = ws.read(cx);
-                let here = ws.project().is_some_and(|p| {
-                    crate::root_key(&p.read(cx).root().to_string_lossy()) == self.root
-                });
-                here && ws.tabs().get(&key).is_none()
+                let open = ws.project().map(|p| p.read(cx).root().to_string_lossy());
+                closes_with_tab(&self.home, open.as_deref(), ws.tabs().get(&key).is_some())
             }
             // Its window closed: an agent's tab stays with its pane.
             None => !agents,

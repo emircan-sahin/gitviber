@@ -1,8 +1,8 @@
 //! What the views say about the workspace: tabs an agent opened with `gitviber browser` (taken
-//! into the workspace of the worktree its pane opened in, never made the active tab unless opened
-//! to show the user), tabs their agents closed, the devices and schemes they chose, and popups of
-//! the user's tabs. Plus what the app tells the browser: its settings, a pane that closed, an
-//! agent done in a worktree, worktrees removed.
+//! into the workspace of the worktree its pane opened in, else of its terminal's window; never
+//! made the active tab unless opened to show the user), tabs their agents closed, the devices and
+//! schemes they chose, and popups of the user's tabs. Plus what the app tells the browser: its
+//! settings, a pane that closed, an agent done in a worktree, worktrees removed.
 
 use super::devices::DeviceChoice;
 use super::hub::Hub;
@@ -106,10 +106,11 @@ pub(super) fn workspace_event(event: Event, cx: &mut App) {
                 id: String,
                 url: String,
                 root: String,
+                pty: u32,
                 show: bool,
             }
             if let Ok(o) = serde_json::from_value::<Opened>(event.payload) {
-                open_agent_tab(o.id, o.url, o.root, o.show, cx);
+                open_agent_tab(o.id, o.url, o.root, o.pty, o.show, cx);
             }
         }
         "browser-closed" => {
@@ -191,9 +192,23 @@ pub(super) fn workspace_event(event: Event, cx: &mut App) {
     }
 }
 
-fn open_agent_tab(id: String, url: String, root: String, show: bool, cx: &mut App) {
-    let Some((w, ws)) = workspace_of(&root, cx) else {
-        // No window has its worktree open: it runs out of sight until one does.
+/// The window whose terminal has pane `pty`.
+fn workspace_with_pane(pty: u32, cx: &mut App) -> Option<(AnyWindowHandle, Entity<Workspace>)> {
+    workspaces(cx).into_iter().find(|(w, _)| {
+        w.update(cx, |_, window, cx| {
+            gitviber_terminal::window_panel(window, cx, false).is_some_and(|panel| {
+                let panel = panel.read(cx);
+                panel.panes().any(|p| p.read(cx).pty_id() == Some(pty))
+            })
+        })
+        .unwrap_or(false)
+    })
+}
+
+fn open_agent_tab(id: String, url: String, root: String, pty: u32, show: bool, cx: &mut App) {
+    // Its worktree's window first; else its terminal's, as terminals stay through a switch and
+    // open in other projects too. A window gone meanwhile leaves it running out of sight.
+    let Some((w, ws)) = workspace_of(&root, cx).or_else(|| workspace_with_pane(pty, cx)) else {
         return;
     };
     let selection = Selection::Browser {
@@ -211,7 +226,17 @@ fn open_agent_tab(id: String, url: String, root: String, show: bool, cx: &mut Ap
         }
         let saved = Saved::of(&selection).unwrap_or_else(|| unreachable!());
         let weak = ws.downgrade();
-        let tab = cx.new(|cx| BrowserTab::new(saved, root, weak, window, cx));
+        let project = ws
+            .read(cx)
+            .project()
+            .map(|p| p.read(cx).root().to_path_buf());
+        let tab = cx.new(|cx| {
+            let mut tab = BrowserTab::new(saved, root, weak, window, cx);
+            if let Some(project) = project {
+                tab.set_home(&project.to_string_lossy());
+            }
+            tab
+        });
         // No selection: an agent's tab isn't saved with the workspace nor let go for memory, as
         // its page can't come back as it was.
         let key = selection_key(&selection);
