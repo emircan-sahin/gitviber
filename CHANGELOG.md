@@ -6,6 +6,12 @@ on GitHub are its section below.
 
 ## [Unreleased]
 
+## [0.1.27] - 2026-11-28
+
+### Fixed
+
+- **An agent's browser tabs show up in your tab strip again.** A tab an agent opened from a terminal of another project, or from a terminal kept through a project switch, ran out of sight and never reached the strip, even with Show agents' tabs on. It now joins the window that terminal is in, and closing it there closes its page.
+
 ## [0.1.26] - 2026-11-28
 
 ### Added
