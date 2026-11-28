@@ -6,6 +6,22 @@ on GitHub are its section below.
 
 ## [Unreleased]
 
+## [0.1.26] - 2026-11-28
+
+### Added
+
+- **Agents get through a web flow in fewer turns.** An agent's `batch` now goes on past a new page when it said where it lands (an `open`, or a wait for the address or an element next), so a sign-in through your own app can run as one call, and a last `tab close` step closes the tab once every step ran. On a test site this took a flow from 5 agent turns to 2, and cut its time by a third and its cost by almost half.
+- **`gitviber browser help <command>`** prints just that command, and `help agent` prints how agents use the browser.
+
+### Changed
+
+- **A lighter skill for Claude Code and Codex.** The skill GitViber writes lists each command's form instead of the whole help, about a third of its size, and the text Settings offers for CLAUDE.md or AGENTS.md is a few lines, so sessions that never use the browser don't read its rules.
+
+### Fixed
+
+- **An agent never acts on the wrong element.** A CSS selector that matches several elements, or frames, no longer takes the first: the reply names each one with a ref to pick from.
+- **`wait --url */home` waits for the page you meant.** It no longer times out because of the address's host, and a login page's `?next=/home` doesn't count as arriving.
+
 ## [0.1.25] - 2026-11-05
 
 ### Added
