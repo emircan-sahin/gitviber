@@ -1,8 +1,9 @@
 //! The gitviber-browser skill (Settings → Browser): how and when agents use `gitviber browser`,
 //! written into Claude Code's and Codex's skills while agent control and the setting are both on.
-//! Built from HELP at runtime, so its commands are the ones this build has.
+//! Built from HELP at runtime, so its commands are the ones this build has: every command's form,
+//! with `help <command>` for one in full, as the whole of HELP is reread by the agent each turn.
 
-use super::control::HELP;
+use super::help;
 use serde::Serialize;
 use std::io::{Error, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -39,31 +40,38 @@ const AGENTS: [Agent; 2] = [
     },
 ];
 
-/// The SKILL.md: the template with this version in its marker and HELP in full.
+/// The SKILL.md: the template with this version in its marker and every command's form.
 pub fn text() -> String {
     text_at(VERSION)
 }
 
 fn text_at(version: &str) -> String {
-    // A longer fence should HELP ever hold one.
-    let fence = if HELP.contains("```") { "````" } else { "```" };
+    let list = help::list();
+    // A longer fence should the list ever hold one.
+    let fence = if list.contains("```") { "````" } else { "```" };
     TEMPLATE
         .replace("{{VERSION}}", version)
-        .replace(COMMANDS, &format!("{fence}\n{}\n{fence}", HELP.trim_end()))
+        .replace(COMMANDS, &format!("{fence}\n{list}\n{fence}"))
 }
 
-/// The same for an agent's instructions file (CLAUDE.md, AGENTS.md): a section of it, with no
-/// frontmatter or marker, and a pointer to `help` in place of HELP.
+/// The same for an agent's instructions file (CLAUDE.md, AGENTS.md): a few lines that point to
+/// `help agent`, as that file is read in every session, browser or not, and the rules are 6 KB.
 pub fn note() -> String {
+    "## Browser\n\nIn a GitViber terminal (`GITVIBER_BROWSER_SOCKET` set), test and debug localhost, \
+     dev servers and preview deploys with `gitviber browser`: run `gitviber browser help agent` \
+     once for how, and `gitviber browser help <command>` for a command. Live accounts (ads, \
+     payments, DNS, admin consoles) belong in the user's own browser.\n"
+        .into()
+}
+
+/// The skill's rules without its frontmatter, for `help agent`: what an agent with no skills reads
+/// once it uses the browser, and every command's form after them.
+pub fn rules() -> String {
     let body = TEMPLATE
         .split_once(MARKER_END)
         .map_or(TEMPLATE, |(_, body)| body);
-    let body = body.trim();
-    let body = body.strip_prefix("# GitViber browser").unwrap_or(body);
-    format!("## Browser{}", body.replace("\n## ", "\n### ")).replace(
-        COMMANDS,
-        "Run `gitviber browser help` for every command and its options.",
-    )
+    let list = help::list();
+    body.trim().replace(COMMANDS, &format!("```\n{list}\n```")) + "\n"
 }
 
 type Version = (u64, u64, u64);
@@ -278,6 +286,7 @@ fn sweep(folder: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::control::HELP;
     use crate::files::ScratchDir;
 
     fn home() -> ScratchDir {
@@ -319,7 +328,7 @@ mod tests {
     }
 
     #[test]
-    fn the_skill_holds_help_whole_after_its_frontmatter_and_versioned_marker() {
+    fn the_skill_holds_every_form_after_its_frontmatter_and_versioned_marker() {
         let text = text();
         assert!(text.starts_with(&format!("{HEAD}description: Only in a GitViber terminal")));
         let (frontmatter, body) = text[4..].split_once("\n---\n").unwrap();
@@ -327,20 +336,23 @@ mod tests {
         let description = frontmatter.lines().nth(1).unwrap();
         assert!(!description["description: ".len()..].contains(": "));
         assert!(body.starts_with(&format!("{}\n", marker(VERSION))));
-        assert!(text.contains(&format!("```\n{}\n```", HELP.trim_end())));
+        assert!(text.contains(&format!("```\n{}\n```", help::list())));
+        assert!(!text.contains(HELP.lines().next().unwrap()));
         assert!(!text.contains(COMMANDS) && !text.contains("{{"));
         assert_eq!(owner(&text), version(VERSION));
     }
 
     #[test]
-    fn the_note_is_a_section_with_the_rules_but_no_frontmatter_marker_or_help() {
+    fn the_note_is_a_few_lines_and_help_agent_has_the_rules() {
         let note = note();
-        assert!(note.starts_with("## Browser\n"));
-        assert!(note.contains("GITVIBER_BROWSER_SOCKET") && note.contains("\n### Rules\n"));
-        assert!(!note.contains("\n## ") && !note.contains("\n# "));
-        assert!(note.contains("`gitviber browser help`"));
-        assert!(!note.contains(MARKER_START) && !note.contains("name: gitviber-browser"));
-        assert!(!note.contains(COMMANDS) && !note.contains(HELP.lines().next().unwrap()));
+        assert!(note.starts_with("## Browser\n") && note.contains("GITVIBER_BROWSER_SOCKET"));
+        assert!(note.contains("`gitviber browser help agent`"));
+        assert!(note.len() < 600, "{} chars, read every session", note.len());
+        let rules = rules();
+        assert!(rules.starts_with("# GitViber browser") && rules.contains("\n## Rules\n"));
+        assert!(rules.contains(&help::list()) && !rules.contains(COMMANDS));
+        assert!(!rules.contains(MARKER_START) && !rules.contains("name: gitviber-browser"));
+        assert!(!rules.contains(HELP.lines().next().unwrap()));
     }
 
     #[test]

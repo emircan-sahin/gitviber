@@ -67,8 +67,24 @@ fn run(args: Vec<String>) -> i32 {
         .cmd
         .filter(|c| !matches!(c.as_str(), "help" | "--help" | "-h"))
     else {
-        print!("{HELP}");
-        return 0;
+        if cli.args.is_empty() {
+            print!("{HELP}");
+            return 0;
+        }
+        if cli.args == ["agent"] {
+            print!("{}", super::skill::rules());
+            return 0;
+        }
+        return match super::help::of(&cli.args) {
+            Ok(part) => {
+                print!("{part}");
+                0
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        };
     };
     if cli.tab.as_deref() == Some("") {
         eprintln!("--tab needs the tab's name: --tab <name>");

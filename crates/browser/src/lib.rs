@@ -17,6 +17,7 @@ mod crashes;
 mod downloads;
 mod files;
 mod handle;
+mod help;
 mod input;
 mod keys;
 #[cfg(target_os = "macos")]
