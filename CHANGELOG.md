@@ -6,6 +6,23 @@ on GitHub are its section below.
 
 ## [Unreleased]
 
+## [0.1.28] - 2026-11-29
+
+### Added
+
+- **Agents name what they click by what it says.** `text=Save` or `role=button[name="Save"]` works wherever a command takes a ref or CSS, inside same-origin frames and web components too, so a page an agent hasn't read needs no look first. An exact name wins over one that only contains it, and when several elements match, nothing is clicked: the reply lists them to pick from.
+- **Responsive checks for agents.** In a device mode a page sees the device's screen size and orientation instead of your monitor's, and `device <name> --landscape` turns a phone or tablet. `snapshot` warns when a page is wider than its viewport, naming what sticks out, and on a phone when the page has no viewport meta.
+
+### Changed
+
+- **Agents' replies say more of what happened, so they need fewer turns.** A save's answer that takes up to 3 s is in the click's own reply; a button under a cookie banner names the banner's text and the button that closes it; icon-only and same-named buttons get a hint such as the row they're in; a select lists its options; `find` gives headings and tables refs, and `snapshot -s` on a heading reads its section. On small test tasks agents finished in 1 to 3 fewer turns at about half the cost, with the same answers.
+- **When the Mac runs low on memory, hidden browser tabs give theirs back,** yours too, all but the one you left last.
+
+### Fixed
+
+- **An agent sees a click land in a web component.** Changes inside shadow DOM no longer read as "no DOM change", which could lead an agent to click again.
+- **`wait --text` waits for text you can see,** not a hidden toast already in the page.
+
 ## [0.1.27] - 2026-11-28
 
 ### Fixed
