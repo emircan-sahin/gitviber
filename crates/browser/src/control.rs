@@ -110,21 +110,37 @@ Reading
                                biggest regions with refs (`- … 412 elements below (≈5 screens):
                                300 in list [ref=e9]`), or [top of page] or [end of page] when
                                only the other side is cut. --all the whole page, -i only what
-                               can be clicked or typed in, -s all under one element, -d so many
-                               levels deep, -u each link's href too, --boxes each ref's x,y,w,h
-                               in the viewport (CSS px), -o all the page into a text file (its
-                               path and line count printed). Past 1500 lines or 25 000
-                               characters it stops and names the regions it left out, each with
-                               a ref for -s. Refs (also @e1 or ref=e1) stay with their element;
-                               one whose element left, or from another page or a frame that
-                               moved on, fails as stale. A frame of the page's origin reads as
-                               part of it, its refs acted on as any, and a CSS selector looks
-                               in its own page as `frame=<ref|css> >> <css>` (frames nest:
-                               `frame=a >> frame=b >> <css>`); another origin's frame is named
-                               only. --json: also the refs gone since the last snapshot
+                               can be clicked or typed in, -s all under one element (a heading's
+                               whole section), -d so many levels deep, -u each link's href too,
+                               --boxes each ref's x,y,w,h in the viewport (CSS px), -o all the
+                               page into a text file (its path and line count printed). Past
+                               1500 lines or 25 000 characters it cuts: a line names the regions
+                               it left out, each with a ref for -s, and the last fifth of the
+                               budget shows the end of the page (a dialog's Submit). A control
+                               with no name, or one another line of its role shares, gets a
+                               hint: `- button [ref=e7] (icon: trash, in: \"Order #42 · Paid\")`
+                               (its icon, picture, test id, name or id, the row or card it's
+                               in); a <select> its first 5 options, the chosen one [selected].
+                               Refs (also @e1 or ref=e1) stay
+                               with their element; one whose element left, or from another page
+                               or a frame that moved on, fails as stale. A frame of the page's
+                               origin reads as part of it, its refs acted on as any, and a CSS
+                               selector looks in its own page as `frame=<ref|css> >> <css>`
+                               (frames nest: `frame=a >> frame=b >> <css>`); another origin's
+                               frame is named only. --json: also the refs gone since the last
+                               snapshot. In place of <ref|css>, text=<name> or
+                               role=<role>[name=<name>] names a control by its name as its line
+                               has it (any case; an exact name before one that holds it); text=
+                               also the innermost element with that text, exact matches of either
+                               kind before partial ones: one that shows, or it fails, naming them
+                               with refs. A page wider than its viewport
+                               ends with a ⚠ line naming the elements that pass its right edge;
+                               on a phone or tablet, a page with no viewport meta
+                               (width=device-width) too
   find <text|/regex/>          The whole page's tree lines with the text (any case) or matching
                                the regex, hrefs too, each with the line before and after it; 30
-                               at most
+                               at most. A heading, table, list or region among them has a ref
+                               for -s
   get text|html|value|box <ref|css>
   get attr <name> <ref|css>
   get styles [property...] <ref|css>
@@ -150,7 +166,8 @@ from the viewport's top left, in view. --synthetic, where a command takes it, go
 script instead (untrusted events), for a page where native input fails
   click <ref|css|x,y> [--synthetic] [--snapshot | -i] [-u]
                                Click an element once it shows, is enabled, holds still and is
-                               on top at its middle (else why not: covered by <div#consent>), or
+                               on top at its middle (in view but covered, scrolled to the middle
+                               once first; else why not: covered by <div#consent>), or
                                a point: moved there, pressed, let go. Not a <select>: select.
                                --snapshot (-i, -u): a click that lands on another page or address
                                ends with its snapshot (snapshot -i, -u)
@@ -218,11 +235,12 @@ Waiting
        [--frame <ref|css>] [--timeout <ms>]
                                Until an element shows, the text does (the rendered text, as
                                innerText has it: Z A F E R isn't ZAFER, `get text` shows what
-                               it is), the address matches (part of it; with * or **, all of it,
-                               its path from a leading / or */ (any scheme and host)), an
-                               expression is true, the page has loaded, a download of the tab's
-                               ends (one that ended since the previous command on the tab
-                               started counts, even if a reply noted it; each is returned once;
+                               it is; none at opacity 0, such as a toast drawn ahead), the
+                               address matches (part of it; with * or **, all of it, its path
+                               from a leading / or */ (any scheme and host)), an expression is
+                               true, the page has loaded, a download of the tab's ends (one that
+                               ended since the previous command on the tab started counts, even
+                               if a reply noted it; each is returned once;
                                prints its path, size and type), or the time is up: one of them;
                                10 s at most unless --timeout says (120 s at most). A timeout says
                                what was still not so. --frame looks in a same-origin frame's own
@@ -259,12 +277,15 @@ Page tools
                                with an id (a frame's naming it); the newest 300 requests and 500
                                other loads
   network <id>                 One in full: headers, bodies, WebSocket frames
-  device <name|WxH|off>        Show the page as a device; `device --list` names them. A phone or
-                               tablet also has touch: touch events and maxTouchPoints, (pointer:
-                               coarse) and (hover: none) in matchMedia and in the page's own
-                               stylesheets (not another origin's), and clicks arrive as taps
-                               (touchstart/touchend before the click) with no hovering. A WxH
-                               size keeps the mouse
+  device <name|WxH|off> [--landscape]
+                               Show the page as a device; `device --list` names them;
+                               --landscape turns a phone or tablet on its side. The page finds
+                               the device's screen (screen.width/height, screen.orientation). A
+                               phone or tablet also has touch: touch events and maxTouchPoints,
+                               (pointer: coarse) and (hover: none) in matchMedia and in the
+                               page's own stylesheets (not another origin's), and clicks arrive
+                               as taps (touchstart/touchend before the click) with no hovering.
+                               A WxH size keeps the mouse. The reply has snapshot's ⚠ lines
   appearance light|dark|auto   The page's prefers-color-scheme; auto is the app's
   dialogs accept|dismiss       How the page's alert, confirm and prompt are answered while a
                                command runs on it; dismiss unless told. One the user has open
@@ -728,10 +749,21 @@ pub fn parse(cmd: &str, args: &[String]) -> Result<Command, String> {
             _ => Err("Usage: gitviber browser downloads [--clear]".into()),
         },
         "network" => network::ask(args).map(Command::Network),
-        "device" if args.is_empty() => {
-            Err("Usage: gitviber browser device <name|WxH|off>, or device --list".into())
+        "device" => {
+            let turned = args.iter().any(|a| a == "--landscape");
+            let name: Vec<&str> = args
+                .iter()
+                .map(String::as_str)
+                .filter(|a| *a != "--landscape")
+                .collect();
+            if name.is_empty() {
+                return Err(
+                    "Usage: gitviber browser device <name|WxH|off> [--landscape], or device --list"
+                        .into(),
+                );
+            }
+            device(&name.join(" "), turned).map(Command::Device)
         }
-        "device" => device(&rest()).map(Command::Device),
         "appearance" => match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
             ["dark"] => Ok(Command::Appearance(Some(true))),
             ["light"] => Ok(Command::Appearance(Some(false))),
@@ -2007,8 +2039,23 @@ pub struct AgentScreen {
     pub ua: Option<String>,
     /// A phone or a tablet: the page finds a touch screen (scripts/touch.js).
     pub touch: bool,
+    /// Turned on its side, as device mode turns it.
+    pub turned: bool,
+    /// The whole screen in CSS px, as turned: what the page finds (scripts/screen.js).
+    pub screen: (f64, f64),
     /// Responsive's size, for the tab.
     pub size: Option<(u32, u32)>,
+}
+
+impl AgentScreen {
+    pub fn emulated(&self) -> crate::Emulated {
+        crate::Emulated {
+            width: self.screen.0,
+            height: self.screen.1,
+            turned: self.turned,
+            touch: self.touch,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -2044,11 +2091,13 @@ fn devices() -> Vec<DeviceSpec> {
 const SIDES: std::ops::RangeInclusive<u32> = 200..=3000;
 
 /// `off`, a device by name (any case), or Responsive at `WxH`; upright, the page below its
-/// status bar and above its home indicator, as device mode lays it out.
-pub fn device(arg: &str) -> Result<Option<AgentScreen>, String> {
+/// status bar and above its home indicator, or `turned` (--landscape), the page beside its camera,
+/// as device mode lays it out.
+pub fn device(arg: &str, turned: bool) -> Result<Option<AgentScreen>, String> {
     let arg = arg.trim();
+    let flat = "--landscape is for a phone or tablet: a WxH is the size as given";
     if arg.eq_ignore_ascii_case("off") {
-        return Ok(None);
+        return if turned { Err(flat.into()) } else { Ok(None) };
     }
     if let Some((w, h)) = arg.split_once(['x', 'X', '×']) {
         if let (Ok(w), Ok(h)) = (w.trim().parse::<u32>(), h.trim().parse::<u32>()) {
@@ -2059,6 +2108,9 @@ pub fn device(arg: &str) -> Result<Option<AgentScreen>, String> {
                     SIDES.end()
                 ));
             }
+            if turned {
+                return Err(flat.into());
+            }
             return Ok(Some(AgentScreen {
                 name: "Responsive".into(),
                 w: f64::from(w),
@@ -2066,6 +2118,8 @@ pub fn device(arg: &str) -> Result<Option<AgentScreen>, String> {
                 dpr: None,
                 ua: None,
                 touch: false,
+                turned: false,
+                screen: (f64::from(w), f64::from(h)),
                 size: Some((w, h)),
             }));
         }
@@ -2074,12 +2128,20 @@ pub fn device(arg: &str) -> Result<Option<AgentScreen>, String> {
         .into_iter()
         .find(|d| d.name.eq_ignore_ascii_case(arg))
         .ok_or_else(|| format!("No device {arg:?}: `gitviber browser device --list` names them"))?;
+    // Turned, the status bar's side is the camera's, and no home indicator takes room.
+    let (w, h, screen) = if turned {
+        (d.h - d.safe.top, d.w, (d.h, d.w))
+    } else {
+        (d.w, d.h - d.safe.top - d.safe.bottom, (d.w, d.h))
+    };
     Ok(Some(AgentScreen {
-        w: d.w,
-        h: d.h - d.safe.top - d.safe.bottom,
+        w,
+        h,
         dpr: (d.dpr > 0.0).then_some(d.dpr),
         ua: (!d.ua.is_empty()).then_some(d.ua),
         touch: d.platform != "web",
+        turned,
+        screen,
         name: d.name,
         size: None,
     }))
@@ -3545,23 +3607,57 @@ mod tests {
 
     #[test]
     fn devices_by_name_or_size_lay_out_as_device_mode_does() {
-        let pro = device("iphone 16 pro").unwrap().unwrap();
+        let pro = device("iphone 16 pro", false).unwrap().unwrap();
         assert_eq!(pro.name, "iPhone 16 Pro");
         assert_eq!((pro.w, pro.h), (402.0, 874.0 - 62.0 - 34.0));
         assert_eq!(pro.dpr, Some(3.0));
         assert!(pro.ua.as_deref().unwrap().contains("iPhone"));
         assert!(pro.touch, "a phone has touch");
-        assert!(device("Pixel 8").unwrap().is_some_and(|d| d.touch));
-        let sized = device("1280x800").unwrap().unwrap();
+        assert!(device("Pixel 8", false).unwrap().is_some_and(|d| d.touch));
+        let sized = device("1280x800", false).unwrap().unwrap();
         assert_eq!(
             (sized.w, sized.h, sized.size),
             (1280.0, 800.0, Some((1280, 800)))
         );
         assert!(sized.ua.is_none() && sized.dpr.is_none() && !sized.touch);
-        assert!(device("10x10").is_err());
-        assert!(device("Nokia 3310").is_err());
-        assert_eq!(device("OFF"), Ok(None));
+        assert!(device("10x10", false).is_err());
+        assert!(device("Nokia 3310", false).is_err());
+        assert_eq!(device("OFF", false), Ok(None));
         assert!(device_list().lines().count() > 5);
+    }
+
+    /// Turned as device mode turns it: the page beside the camera, the screen on its side.
+    #[test]
+    fn a_device_turns_to_landscape_and_a_size_stays_as_given() {
+        let upright = device("iPhone SE", false).unwrap().unwrap();
+        assert_eq!((upright.w, upright.h), (375.0, 667.0 - 20.0));
+        assert_eq!(upright.screen, (375.0, 667.0));
+        assert!(!upright.turned);
+        let side = device("iPhone SE", true).unwrap().unwrap();
+        assert_eq!((side.w, side.h), (667.0 - 20.0, 375.0));
+        assert_eq!(side.screen, (667.0, 375.0));
+        assert!(side.turned && side.touch);
+        let e = side.emulated();
+        assert_eq!(
+            (e.width, e.height, e.turned, e.touch),
+            (667.0, 375.0, true, true)
+        );
+        let pro = device("iPhone 16 Pro", true).unwrap().unwrap();
+        assert_eq!(
+            (pro.w, pro.h),
+            (874.0 - 62.0, 402.0),
+            "no home indicator turned"
+        );
+        let sized = device("768x1024", false).unwrap().unwrap();
+        assert_eq!(sized.screen, (768.0, 1024.0));
+        assert!(!sized.emulated().touch && !sized.turned);
+        assert!(device("768x1024", true).is_err());
+        assert!(device("off", true).is_err());
+        let turned = parse("device", &args("iPhone SE --landscape")).unwrap();
+        assert_eq!(turned, Command::Device(Some(side)));
+        let first = parse("device", &args("--landscape iphone se")).unwrap();
+        assert!(matches!(first, Command::Device(Some(s)) if s.turned && s.name == "iPhone SE"));
+        assert!(parse("device", &args("--landscape")).is_err());
     }
 
     #[test]
@@ -3816,15 +3912,15 @@ mod tests {
             "Samsung Galaxy S20 Ultra",
             " iPad Mini ",
         ] {
-            assert!(matches!(device(name), Ok(Some(_))), "{name}");
+            assert!(matches!(device(name, false), Ok(Some(_))), "{name}");
         }
         for size in ["200x200", "3000×3000", "1280 X 800"] {
-            assert!(matches!(device(size), Ok(Some(_))), "{size}");
+            assert!(matches!(device(size, false), Ok(Some(_))), "{size}");
         }
         for bad in [
             "199x800", "800x3001", "0x0", "-1x-1", "1280x", "x800", "iPhone",
         ] {
-            assert!(device(bad).is_err(), "{bad}");
+            assert!(device(bad, false).is_err(), "{bad}");
         }
         let list = device_list();
         assert!(list.lines().count() >= 13 && list.contains("WxH") && list.contains("off"));

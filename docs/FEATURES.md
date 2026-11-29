@@ -238,11 +238,15 @@ Readability library, which goes into the page only when you ask for the reader.
 ### Device mode
 
 `⇧⌘M` draws a phone or tablet around the page, notch and corners included, and gives the page that
-device's width, pixel ratio and user agent, upright or turned. A phone or tablet also has touch: the
-page finds touch events, `maxTouchPoints`, `(pointer: coarse)` and `(hover: none)` (in `matchMedia`
-and in its own stylesheets, not another origin's), and your mouse reaches it as a finger, a click as
-a tap. Responsive keeps the mouse, at a size an agent can set with `device`. It's still your Mac's
-browser engine: `:hover` follows the real pointer, and `<meta name=viewport>` is ignored.
+device's width, pixel ratio and user agent, upright or turned. The page finds the device's screen
+too: `screen.width` and `height` as turned, `screen.orientation`, and on a phone or tablet
+`window.orientation`; turning or resizing it reaches the page without a reload (a frame in it on
+its next load). A phone or tablet
+also has touch: the page finds touch events, `maxTouchPoints`, `(pointer: coarse)` and `(hover:
+none)` (in `matchMedia` and in its own stylesheets, not another origin's), and your mouse reaches it
+as a finger, a click as a tap. Responsive keeps the mouse, at a size an agent can set with
+`device`. It's still your Mac's browser engine: `:hover` follows the real pointer, and `<meta
+name=viewport>` is ignored.
 
 ### Ask the agent about the page
 
@@ -298,8 +302,8 @@ every command, and `gitviber browser help <command>` prints one alone (`help cli
   comes next) and no later step names a ref (`e5`) or a point of the page before; so a flow
   through the agent's own app, by CSS, takes one call. A last `tab close` closes the tab once
   every step ran.
-- **No silent wrong target.** A CSS selector that matches several elements, or frames, acts on
-  and reads none: the reply names them with refs to pick from. `wait --url */home` is any host's
+- **No silent wrong target.** A CSS selector, `text=` or `role=` target that matches several
+  elements, or frames, acts on and reads none: the reply names them with refs to pick from. `wait --url */home` is any host's
   `/home`, never a `?next=/home` on the login page before it.
 
 **Logins**
@@ -314,18 +318,36 @@ every command, and `gitviber browser help <command>` prints one alone (`help cli
 **Acting on a page**
 
 - **Like a person.** Clicks, typing and selects wait for their element to show, be enabled and hold
-  still, and name what covers it when something does. `fill`, `select`, `check` and `uncheck` read
-  the value back, and each action ends with a line of what changed: elements added or removed, a
-  dialog, the address, console errors and requests.
-- **Reading.** The page as a tree whose refs stay across snapshots, `find`, `get` for one element's
+  still, and name what covers it when something does, with its text and the buttons in it to
+  close it; one in view under a fixed bar is scrolled to the middle once first. `fill`, `select`, `check` and `uncheck` read the value back, and each action ends with
+  a line of what changed: elements added or removed, a dialog, the address, console errors and
+  requests. A write the action sent (POST, PUT, PATCH, DELETE) gets up to 3 s, so a save's
+  answer is in the same reply. An attribute written with the value it has is no change, and a
+  style counts once per element in 200 ms, so a spinner reads as one change; its writes still keep
+  the page busy (up to the 500 ms settle), so a dialog an exit animation removes is in the reply.
+- **By name.** `text=Save` or `role=button[name="Save"]` targets what shows by its name (an exact
+  name before one that holds it; for `text=` an exact control, then the element with exactly that
+  text, before either holding it), so a page the agent hasn't read needs no look first.
+- **Reading.** The page as a tree whose refs stay across snapshots, `find` (its headings, tables
+  and lists with refs; `snapshot -s` on a heading reads its section), `get` for one element's
   text, HTML, value, attribute, styles or box, and frames of the page's origin (a CSS selector
-  reaches into one as `frame=<ref|css> >> <css>`, and `wait --frame` looks there).
+  reaches into one as `frame=<ref|css> >> <css>`, and `wait --frame` looks there). A control
+  with no name, or one sharing its name, carries a short hint (icon, test id, the row it's in); a
+  `<select>` lists its first options; a snapshot past its size keeps the page's end after the cut
+  line, where a dialog's Submit usually is. `wait --text` counts only text that shows, not a
+  toast drawn at opacity 0 ahead of time.
 - **Screenshots** at the page's own size, of the viewport, one element, a clip or (`--full`) the
   whole page in up to five pictures of 2000 px, with `--refs` to draw each control's ref on the
   picture.
 - **Popups and downloads.** `window.open` and `target=_blank` open as tabs of the same pane, keeping
   `window.opener`, so sign-in and payment windows that talk back work. A download lands in a folder
   of the tab's own, its path in the agent's reply. `upload` answers a file chooser.
+- **Responsive checks.** `device <name>` shows the page as a phone or tablet (`--landscape` turns
+  it) or `device WxH` at a size, the same as Device mode. When the page is wider than its
+  viewport, the `device` reply and every `snapshot` end with a ⚠ line naming the elements that
+  pass its right edge (the cause, not the containers they stretched), and on a phone or tablet a
+  page with no `<meta name=viewport content="width=device-width">` gets one too: a real phone lays
+  it out 980 px wide.
 - **DevTools for the agent.** `console` shows the page's lines, and `network` lists fetches, XHRs
   and WebSockets, each in full with headers, bodies and WebSocket frames. The log stays in memory.
 - **Safe by default.** Page text comes back between marks naming its origin so an agent can tell it

@@ -79,6 +79,11 @@ function repainted(was) {
   return animating ? "animating" : null;
 }
 
+/** The open shadow roots in `root`, however deep: a click in one read as `no DOM change`. */
+function shadowRoots(root) {
+  return [...(root.querySelectorAll?.("*") ?? [])].flatMap((el) => (el.shadowRoot ? [el.shadowRoot, ...shadowRoots(el.shadowRoot)] : []));
+}
+
 /** The page's document and each same-origin frame's, however deep. */
 function documents(doc = document) {
   const frames = [...(doc.querySelectorAll?.("iframe") ?? [])].map(frameDoc).filter(Boolean);
@@ -167,6 +172,26 @@ function unhidden({ attributeName: name, target: el, oldValue: was }) {
   return name === "aria-expanded" && now === "true" && controls ? docOf(el).getElementById(controls) : null;
 }
 
+// A style attribute counts once per element in this many ms: a menu shown by style.display is a
+// change, a spinner or carousel that writes style every frame reads as one, not hundreds.
+const STYLE_EVERY = 200;
+
+/** Whether attribute record `r` wrote a value other than the one it had. */
+function rewrote(r) {
+  const el = r.target;
+  if (!el?.getAttribute) return true;
+  // Writing an attribute's own value again changes nothing: some pages rewrite a class every frame.
+  const value = el.getAttributeNS && r.attributeNamespace ? el.getAttributeNS(r.attributeNamespace, r.attributeName) : el.getAttribute(r.attributeName);
+  return r.oldValue !== value;
+}
+
+/** Whether a style write on `el` counts; `styled` keeps each element's last style write. */
+function styleCounts(el, styled, now) {
+  const last = styled.get(el);
+  styled.set(el, now);
+  return last === undefined || now - last > STYLE_EVERY;
+}
+
 /** What changes on the page from now, an action's, until `changes` reads it. */
 async function watch() {
   state.watch?.stop();
@@ -174,10 +199,16 @@ async function watch() {
   // A Set: a ticking counter or typing changes one node over and over.
   const seen = { added: 0, removed: 0, texts: 0, attributes: 0, at: Date.now(), nodes: new Set() };
   const keep = (node) => node && seen.nodes.size < KEPT && seen.nodes.add(node);
+  const styled = new WeakMap();
   const count = (records) => {
-    if (records.length) seen.at = Date.now();
+    const now = Date.now();
     for (const r of records) {
       if (r.type === "attributes") {
+        if (!rewrote(r)) continue;
+        // Uncounted, a style write still keeps the page busy: the dialog a JS exit animation
+        // removes 300 ms on is in the reply.
+        seen.at = now;
+        if (r.attributeName === "style" && r.target?.getAttribute && !styleCounts(r.target, styled, now)) continue;
         seen.attributes++;
         keep(unhidden(r));
       } else if (r.type === "characterData") {
@@ -191,16 +222,18 @@ async function watch() {
         }
         for (const n of r.removedNodes) if (n.nodeType === 1) seen.removed++;
       }
+      seen.at = now;
     }
   };
   const observer = new MutationObserver(count);
   // A popover shows with no attribute changing: its toggle event, which doesn't bubble, says so.
   const toggled = (e) => keep(e.target);
   const docs = documents();
-  for (const doc of docs) {
-    observer.observe(doc, { subtree: true, childList: true, characterData: true, attributes: true, attributeOldValue: true });
-    doc.addEventListener("toggle", toggled, true);
+  // A document's observer sees nothing inside its shadow trees: each gets observed too.
+  for (const root of [...docs, ...docs.flatMap(shadowRoots)]) {
+    observer.observe(root, { subtree: true, childList: true, characterData: true, attributes: true, attributeOldValue: true });
   }
+  for (const doc of docs) doc.addEventListener("toggle", toggled, true);
   const stop = () => {
     observer.disconnect();
     for (const doc of docs) doc.removeEventListener("toggle", toggled, true);
@@ -210,14 +243,17 @@ async function watch() {
 }
 
 /**
- * What changed since `watch`, once the page has been still for `quiet` ms or `most` have gone
- * (a spinner never stops); the watch ends. None on another document: the watch went with the old.
+ * What changed since `watch`, once the page has been still for `quiet` ms (since this call, if
+ * `fresh`) or `most` have gone (a spinner never stops); the watch ends. None on another
+ * document: the watch went with the old.
  */
-async function changes({ quiet = 100, most = 500 }) {
+async function changes({ quiet = 100, most = 500, fresh = false }) {
   const w = state.watch;
   if (!w) return { gone: true, state: pageState() };
   const until = Date.now() + most;
-  while (Date.now() < until && Date.now() - w.seen.at < quiet) await new Promise((r) => setTimeout(r, 25));
+  // `fresh`: a request's answer just came, and what it draws comes after this call.
+  const from = fresh ? Date.now() : 0;
+  while (Date.now() < until && Date.now() - Math.max(w.seen.at, from) < quiet) await new Promise((r) => setTimeout(r, 25));
   w.count(w.observer.takeRecords());
   w.stop();
   state.watch = null;

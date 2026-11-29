@@ -64,6 +64,18 @@ const POLL: Duration = Duration::from_millis(100);
 /// How long an action's requests and redraws get to land before its reply says what changed: a
 /// reply sooner would miss the answer to the request a click sent. A load it starts gets LOAD.
 const SETTLE: Duration = Duration::from_millis(500);
+/// How long a write an action sent (POST, PUT, PATCH, DELETE) may run before its reply goes
+/// anyway: a save's answer that came in 700 ms read as `no DOM change`, and the agent spent a
+/// turn waiting and looking.
+const ANSWER: Duration = Duration::from_secs(3);
+
+/// Whether a request changes something on the server: its answer is what the agent acted for.
+fn writes(r: &output::Request) -> bool {
+    matches!(
+        r.method.to_ascii_uppercase().as_str(),
+        "POST" | "PUT" | "PATCH" | "DELETE"
+    )
+}
 /// The page still this long counts as done redrawing.
 const QUIET: Duration = Duration::from_millis(100);
 /// How long a full-page screenshot may take in all.
@@ -934,7 +946,7 @@ impl Tab {
             .transpose()?;
         let input = json!({ "cmd": "snapshot", "interactive": snap.interactive, "scope": snap.scope,
             "depth": snap.depth, "urls": snap.urls, "all": snap.all, "boxes": snap.boxes,
-            "file": file.is_some() });
+            "file": file.is_some(), "phone": self.phone()? });
         let found = self.script(input)?;
         let out = found["out"].as_str().unwrap_or_default();
         let Some(path) = file else {
@@ -1063,10 +1075,12 @@ impl Tab {
     }
 
     /// Once an action's loads, requests (past id `request`) and redraws have landed, or SETTLE
-    /// has gone, a load LOAD: what changed since `at` on the page as it was `before`, and the
-    /// page as it is now.
+    /// has gone (ANSWER for a write, LOAD for a load): what changed since `at` on the page as it
+    /// was `before`, and the page as it is now.
     fn changed(&self, before: &PageState, at: f64, request: u32) -> Res<(output::Changes, String)> {
-        let until = Instant::now() + SETTLE;
+        let start = Instant::now();
+        let until = start + SETTLE;
+        let mut answered = false;
         std::thread::sleep(POLL / 2);
         loop {
             let page = self.page()?.0;
@@ -1075,14 +1089,27 @@ impl Tab {
                 self.loaded(LOAD)?;
                 break;
             }
-            let running = self.requests(request)?.iter().any(|r| r.state == "…");
-            if !running || Instant::now() >= until {
+            let running: Vec<_> = self
+                .requests(request)?
+                .into_iter()
+                .filter(|r| r.state == "…")
+                .collect();
+            // Past SETTLE only a write is waited for: a GET may be a long poll that never ends.
+            let waits = if Instant::now() < until {
+                !running.is_empty()
+            } else {
+                running.iter().any(writes)
+            };
+            if !waits || Instant::now() >= start + ANSWER {
                 break;
             }
+            answered = Instant::now() >= until;
             std::thread::sleep(POLL / 2);
         }
-        let most = until.saturating_duration_since(Instant::now()).max(QUIET);
-        let input = json!({ "cmd": "changes", "quiet": QUIET.as_millis() as u64, "most": most.as_millis() as u64 });
+        // A request that ran past SETTLE: the page gets QUIET from here on to draw its answer.
+        let least = if answered { QUIET * 3 } else { QUIET };
+        let most = until.saturating_duration_since(Instant::now()).max(least);
+        let input = json!({ "cmd": "changes", "quiet": QUIET.as_millis() as u64, "most": most.as_millis() as u64, "fresh": answered });
         // Between documents there's no page to ask: it's another one by then. A dialog the user
         // has open holds this one's scripts instead.
         let seen = match self.script(input) {
@@ -1749,15 +1776,38 @@ impl Tab {
         let shown = screen.as_ref().map_or_else(
             || "itself".into(),
             |s| {
+                let turned = if s.turned { ", landscape" } else { "" };
                 let touch = if s.touch { ", with touch" } else { "" };
-                format!("{} ({}×{}){touch}", s.name, s.w, s.h)
+                format!("{} ({}×{}{turned}){touch}", s.name, s.w, s.h)
             },
+        );
+        let (width, phone) = (
+            screen.as_ref().map(|s| s.w),
+            screen.as_ref().is_some_and(|s| s.touch),
         );
         let id = self.id.clone();
         main(&self.app, move |app| super::agent_device(app, &id, screen))?;
         // Another user agent loads the page again.
         self.loaded(LOAD)?;
-        Ok(Reply::out(format!("Showing the page as {shown}")))
+        // What's too wide shows once the page has its new width.
+        // A dialog the user has open holds the page's scripts: the device is chosen all the same.
+        let warned = self
+            .said(json!({ "cmd": "layout", "width": width, "phone": phone }))
+            .unwrap_or_default();
+        let warned = if warned.is_empty() {
+            String::new()
+        } else {
+            format!("\n{warned}")
+        };
+        Ok(Reply::out(format!("Showing the page as {shown}{warned}")))
+    }
+
+    /// The tab shows its page as a phone or a tablet, whoever chose it.
+    fn phone(&self) -> Res<bool> {
+        let id = self.id.clone();
+        main(&self.app, move |_| {
+            Ok(super::page_device(&id).is_some_and(|d| d.touch))
+        })
     }
 
     /// The tab's login: the cookies of its own store, and its page's storage and IndexedDB, and
@@ -2393,5 +2443,21 @@ mod tests {
             .unwrap()
             .contains("Out of time at step 2 of 2: step 2 didn't run"));
         assert!(longest(&Command::Url, true) > longest(&Command::Url, false));
+    }
+
+    #[test]
+    fn only_a_write_holds_an_actions_reply_past_the_settle() {
+        let req = |method: &str| output::Request {
+            method: method.into(),
+            url: "http://localhost/api".into(),
+            state: "…".into(),
+            failed: false,
+        };
+        for m in ["POST", "put", "PATCH", "DELETE"] {
+            assert!(writes(&req(m)), "{m}");
+        }
+        for m in ["GET", "HEAD", "OPTIONS", "WS"] {
+            assert!(!writes(&req(m)), "{m}");
+        }
     }
 }

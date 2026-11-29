@@ -102,7 +102,10 @@ class Observer {
   constructor(fn: (records: Mutation[]) => void) {
     this.fn = fn;
   }
-  observe() {
+  // What it was told to watch: a document, a shadow root.
+  targets: unknown[] = [];
+  observe(target: unknown) {
+    this.targets.push(target);
     Observer.live = this;
   }
   disconnect() {
@@ -218,13 +221,98 @@ test("a selector that matches several elements acts on none and names them with 
   assert.equal((await run(p, { cmd: "click", target: ref })).out, 'Clicked button "Quit"');
 });
 
+test("text= and role= name a control by what shows: exact before partial, one or none", async () => {
+  const signIn = el("button", {}, ["Sign  in"]);
+  const withEmail = el("button", {}, ["Sign in with email"]);
+  const hidden = el("button", {}, ["Delete"], { style: { display: "none" } });
+  const del = el("a", { href: "/del" }, [el("span", {}, ["Delete"])]);
+  const card = el("div", {}, [el("p", {}, ["Plan: Pro"])]);
+  const p = page([signIn, withEmail, hidden, del, card]);
+  p.hit = signIn;
+  assert.equal((await run(p, { cmd: "click", target: "text=sign in" })).out, 'Clicked button "Sign in"');
+  p.hit = withEmail;
+  assert.equal((await run(p, { cmd: "click", target: 'role=button[name="with email"]' })).out, 'Clicked button "Sign in with email"');
+  // The hidden Delete isn't a candidate; the link's own span is no second one.
+  p.hit = del;
+  assert.equal((await run(p, { cmd: "click", target: 'text="Delete"' })).out, 'Clicked link "Delete"');
+  // No control by that text: the innermost element with it.
+  assert.equal((await run(p, { cmd: "get", what: "text", target: "text=plan: pro" })).out, "Plan: Pro");
+  const two = (await run(p, { cmd: "click", target: "role=button" })).error;
+  assert.match(two, /^2 elements match role=button: use a ref or a selector one matches\n {2}button "Sign in" \[ref=e\d+\]\n {2}button "Sign in with email" \[ref=e\d+\]$/);
+  assert.match((await run(p, { cmd: "click", target: "text=Checkout" })).error, /^Nothing that shows matches text=Checkout/);
+  assert.match((await run(p, { cmd: "click", target: "role=button[name" })).error, /^Not a role target/);
+  const { found, count } = await run(p, { cmd: "exists", css: "text=Sign in with email" });
+  assert.deepEqual([found, count], [true, 1]);
+});
+
+test("text= takes an exact match of any kind before a partial one, and looks into shadow roots and frames", async () => {
+  const price = el("h2", {}, ["Price"]);
+  const sort = el("button", {}, ["Sort by price"]);
+  // Text inside a web component, and in a frame wrapped in a div: textContent misses both.
+  const total = el("span", {}, ["Total: $5"]);
+  const tag = el("price-tag", {}, [], { shadowRoot: { childNodes: [total] } });
+  const shipping = el("p", {}, ["Shipping: free"]);
+  const frame = el("iframe", {}, [], { contentDocument: { body: el("body", {}, [shipping]) } });
+  // A hidden child with the text doesn't stand for its shown parent.
+  const refund = el("p", {}, ["Refund policy", el("span", {}, ["Refund policy"], { style: { display: "none" } })]);
+  const p = page([price, sort, tag, el("div", {}, [frame]), refund]);
+  const text = async (target: string) => (await run(p, { cmd: "get", what: "text", target })).out;
+  assert.equal(await text("text=Price"), "Price");
+  assert.equal(await text("text=sort by"), "Sort by price", "a partial control before a partial text");
+  assert.equal(await text("text=total: $5"), "Total: $5");
+  assert.equal(await text("text=shipping: free"), "Shipping: free");
+  assert.equal(await text("text=refund policy"), "Refund policyRefund policy");
+});
+
+test("role= on thousands of links stays linear", async () => {
+  let checks = 0;
+  const links = Array.from({ length: 3000 }, (_, i) => el("a", { href: `/p/${i}` }, [`Item ${i}`], { contains: () => (checks++, false) }));
+  const p = page([el("ul", {}, links)]);
+  const { count } = await run(p, { cmd: "exists", css: "role=link" });
+  assert.equal(count, 3000);
+  // Each link against every other would be 9 million.
+  assert.ok(checks < 3000, `${checks} contains checks`);
+});
+
+test("a target in a shadow root under a page overlay names the overlay, read once when it fails", async () => {
+  const pay = el("button", {}, ["Pay"]);
+  const root = { childNodes: [pay], host: null as Node | null };
+  const host = el("pay-box", {}, [], { shadowRoot: root });
+  root.host = host;
+  pay.parentNode = root as unknown as Node;
+  const line = el("p", {}, ["Sign up for deals"]);
+  const later = el("button", {}, ["Later"]);
+  const wall = el("div", {}, [line, later], { id: "wall" });
+  let reads = 0;
+  Object.defineProperty(wall, "innerText", { get: () => (reads++, "Sign up for deals\nLater") });
+  const p = page([el("nav", {}, [el("a", { href: "/" }, ["Home"])]), host, wall]);
+  p.document.querySelector = (css: string) => (css === "#pay" ? pay : find(p.document.body, css));
+  p.hit = line;
+  const { error } = await run(p, { cmd: "click", target: "#pay" });
+  assert.match(error, /^button "Pay" is covered by <div#wall> "Sign up for deals Later", which holds button "Later" \[ref=e\d+\]$/);
+  assert.equal(reads, 1, "described once, when it fails, not on every frame of the wait");
+});
+
+test("a cover's controls come with the error, with refs, so it closes without a look", async () => {
+  const pay = el("button", {}, ["Pay"], { id: "pay" });
+  const line = el("p", {}, ["We use cookies"]);
+  const accept = el("button", {}, ["Accept"]);
+  const consent = el("div", {}, [line, el("div", {}, [accept, el("a", { href: "/privacy" }, ["Privacy"])])], { id: "consent", innerText: "We use cookies\nAccept Privacy" });
+  const p = page([pay, consent]);
+  p.hit = line;
+  const { error } = await run(p, { cmd: "click", target: "#pay" });
+  assert.match(error, /^button "Pay" is covered by <div#consent> "We use cookies Accept Privacy", which holds button "Accept" \[ref=e\d+\], link "Privacy" \[ref=e\d+\]$/);
+  p.hit = accept;
+  assert.equal((await run(p, { cmd: "click", target: /"Accept" \[ref=(e\d+)\]/.exec(error)![1] })).out, 'Clicked button "Accept"');
+});
+
 test("a covered element names its cover, and a click inside it or on its label still counts", async () => {
   const pay = el("button", {}, [el("span", {}, ["Pay"])], { id: "pay" });
   const line = el("p", {}, ["We use cookies"]);
   const consent = el("div", {}, [line], { id: "consent", className: "banner fixed  shadow" });
   const p = page([pay, consent]);
   p.hit = line;
-  assert.equal((await run(p, { cmd: "click", target: "#pay" })).error, 'button "Pay" is covered by <div#consent.banner.fixed>');
+  assert.equal((await run(p, { cmd: "click", target: "#pay" })).error, 'button "Pay" is covered by <div#consent.banner.fixed> "We use cookies"');
   assert.deepEqual(pay.events, []);
   p.hit = pay.childNodes[0];
   assert.equal((await run(p, { cmd: "click", target: "#pay" })).out, 'Clicked button "Pay"');
@@ -373,6 +461,18 @@ async function act(p: ReturnType<typeof page>, input: Record<string, unknown>) {
   await run(p, { cmd: "watch" });
   return run(p, input);
 }
+
+test("a watch reaches into open shadow roots, nested ones too", async () => {
+  const deep = { querySelectorAll: () => [] };
+  const inner = el("my-item", {}, [], { shadowRoot: deep });
+  const outer = { querySelectorAll: (css: string) => (css === "*" ? [inner] : []) };
+  const host = el("my-card", {}, [], { shadowRoot: outer });
+  const p = page([host]);
+  p.document.querySelectorAll = (css: string) => (css === "*" ? [p.document.body, host] : []);
+  await run(p, { cmd: "watch" });
+  assert.deepEqual(Observer.live!.targets, [p.document, outer, deep]);
+  await run(p, { cmd: "changes", quiet: 0, most: 0 });
+});
 
 test("an action's changes are counted from just before it until the page holds still", async () => {
   const dialog = el("div", { role: "dialog" }, ["Joined"], { style: { display: "none" } });
@@ -655,4 +755,93 @@ test("refs of what an action took away are dropped by the next action, and the n
   const tree = await run(p, { cmd: "snapshot" });
   assert.deepEqual(tree.removed, ["e1"]);
   assert.deepEqual((await run(p, { cmd: "snapshot" })).removed, [], "said once");
+});
+
+test("an attribute written with the value it has is no change, and a style counts once per element in 200 ms", async () => {
+  const spinner = el("div", { class: "spin", style: "transform: rotate(0deg)" });
+  const go = el("button", {}, ["Go"], { id: "go" });
+  const p = page([go, spinner]);
+  p.hit = go;
+  const settle = async (write: () => void) => {
+    await act(p, { cmd: "click", target: "#go" });
+    const timer = setInterval(write, 5);
+    const started = Date.now();
+    const seen = await run(p, { cmd: "changes", quiet: 50, most: 300 });
+    clearInterval(timer);
+    return { ...seen, took: Date.now() - started };
+  };
+  // A page that rewrites a class with the class it has, every few ms: still all the same.
+  const same = await settle(() => Observer.fire([{ type: "attributes", target: spinner, attributeName: "class", oldValue: "spin" }]));
+  assert.equal(same.attributes, 0);
+  assert.ok(same.took < 200, `settled, not held to the most: ${same.took} ms`);
+  // A spinner turning by its style: one change however long it turns, yet busy till the most.
+  const spun = await settle(() => Observer.fire([{ type: "attributes", target: spinner, attributeName: "style", oldValue: "transform: rotate(9deg)" }]));
+  assert.equal(spun.attributes, 1);
+  assert.ok(spun.took >= 280, `held while it writes: ${spun.took} ms`);
+  // Another attribute of the same element, or another element's style, still counts.
+  await act(p, { cmd: "click", target: "#go" });
+  Observer.fire([
+    { type: "attributes", target: spinner, attributeName: "style", oldValue: "" },
+    { type: "attributes", target: spinner, attributeName: "class", oldValue: "spin idle" },
+    { type: "attributes", target: go, attributeName: "style", oldValue: "" },
+  ]);
+  assert.equal((await run(p, { cmd: "changes", quiet: 0, most: 0 })).attributes, 3);
+});
+
+test("a dialog a script-driven exit animation removes after its style writes is in the reply", async () => {
+  const dialog = el("div", { role: "dialog", style: "opacity: 1" }, ["Saved"]);
+  const close = el("button", {}, ["Close"], { id: "close" });
+  const p = page([close, dialog]);
+  p.hit = close;
+  await act(p, { cmd: "click", target: "#close" });
+  const started = Date.now();
+  const fade = setInterval(() => Observer.fire([{ type: "attributes", target: dialog, attributeName: "style", oldValue: "opacity: 0.5" }]), 10);
+  const gone = setTimeout(() => {
+    clearInterval(fade);
+    Observer.fire([{ type: "childList", removedNodes: [dialog] }]);
+  }, 250);
+  const seen = await run(p, { cmd: "changes", quiet: 100, most: 1000 });
+  clearInterval(fade);
+  clearTimeout(gone);
+  assert.equal(seen.removed, 1, `the removal at 250 ms, seen after ${Date.now() - started} ms`);
+  assert.equal(seen.attributes, 1, "its style writes, one change");
+});
+
+test("wait --text passes on text that shows, not on a toast drawn at opacity 0 ahead of time", async () => {
+  const toast = el("div", { role: "status" }, [el("span", {}, ["Saved"])], { style: { opacity: "0" }, innerText: "Saved" });
+  const wrap = el("div", {}, [toast]);
+  const p = page([el("p", {}, ["Your order"]), wrap]);
+  p.document.body.innerText = "Your order\nSaved";
+  const has = async (text: string) => (await run(p, { cmd: "hasText", text })).found;
+  assert.equal(await has("Saved"), false);
+  assert.equal(await has("order"), true);
+  toast.style.opacity = "1";
+  assert.equal(await has("Saved"), true);
+  // Faded by a box around it: the same.
+  wrap.style.opacity = "0";
+  wrap.innerText = "Saved";
+  assert.equal(await has("Saved"), false);
+  // The same words shown elsewhere on the page still count.
+  p.document.body.innerText = "Saved\nYour order\nSaved";
+  assert.equal(await has("Saved"), true);
+});
+
+test("a target in view under a fixed bar is scrolled to the middle once, then acted on or named as covered", async () => {
+  const save = el("button", {}, ["Save"], { id: "save" });
+  const bar = el("header", {}, [el("p", {}, ["Shop"])], { id: "bar" });
+  const p = page([bar, save]);
+  p.hit = bar.childNodes[0];
+  const centred: unknown[] = [];
+  save.scrollIntoView = (o: unknown) => {
+    centred.push(o);
+    p.hit = save;
+  };
+  assert.equal((await run(p, { cmd: "click", target: "#save" })).out, 'Clicked button "Save"');
+  assert.deepEqual(centred, [{ block: "center", inline: "center", behavior: "instant" }]);
+  // Still under it in the middle: one scroll, then its cover is named.
+  save.scrollIntoView = (o: unknown) => centred.push(o);
+  p.hit = bar.childNodes[0];
+  centred.length = 0;
+  assert.equal((await run(p, { cmd: "click", target: "#save" })).error, 'button "Save" is covered by <header#bar> "Shop"');
+  assert.equal(centred.length, 1);
 });

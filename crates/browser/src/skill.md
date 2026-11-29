@@ -36,8 +36,9 @@ own domain is GitViber's.
 - Read with `snapshot -i`, `snapshot -s`, `find` and `get` before any screenshot. Take one only
   for layout, colour, canvas and images; `screenshot --refs` when you need to see where refs are,
   `--full` for a whole long page (pictures of 2000 px, one file each).
-- Prefer refs to CSS. A CSS selector looks in the top document: inside a same-origin frame use
-  refs, or `frame=<ref|css> >> <css>` (`wait --frame <ref|css> <css>` or `--text`).
+- Prefer refs; without one, `text=Save` or `role=button[name="Save"]` names a control by its
+  name rather than CSS you guess. A CSS selector looks in the top document: inside a same-origin
+  frame use refs, or `frame=<ref|css> >> <css>` (`wait --frame <ref|css> <css>` or `--text`).
   A cross-origin frame can't be read at all; say so rather than guess what's in it.
 - Every action ends with a `→` line of what changed: after a click or a key, `→ no DOM
   change` means no element changed: on a canvas game look for `canvas repainted`, or take a
@@ -94,12 +95,16 @@ Each call costs a turn. Steps that need no look in between go in one call.
   `printf '%s\n' "fill e3 'Ada'" 'check e5' 'click e7 -i' | gitviber browser batch -`.
 - A flow across pages, with CSS you know from the app's source, is one `batch`:
   `printf '%s\n' "open http://localhost:3000/login" "fill '#email' a@b.test" "click '#submit'"
-  'wait --url */home' 'get text h1' 'tab close' | gitviber browser batch -`. A selector that
-  matches several elements fails and lists them with refs; on a page you haven't seen, look first.
+  'wait --url */home' 'get text h1' 'tab close' | gitviber browser batch -`. On a page you
+  haven't seen, name what the task names: `"click 'text=Sign in'"`. A target that matches
+  several elements fails and lists them with refs.
 - Check an outcome with `wait --text "Saved"`, not a new snapshot.
-- On a long page, `find <text>` before a bigger snapshot.
+- On a long page, `find <text>` before a bigger snapshot; `snapshot -s <ref>` reads a heading's
+  section, or a table or list, it shows.
 - A link's URL: `get attr href <ref>`, or `snapshot -u` for every link's.
 - An overview picture: `screenshot --scale 0.5`, a quarter of the pixels.
+- A responsive check: `device <name>` (`--landscape` turns it), then `snapshot`; its ⚠ lines name
+  what's too wide.
 
 ## Commands
 

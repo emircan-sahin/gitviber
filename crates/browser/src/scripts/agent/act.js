@@ -24,14 +24,16 @@ function rectOf(el) {
   return { x, y, width: right - x, height: bottom - y };
 }
 
+/** Scrolled to the middle of the viewport, at once. */
+function centre(el) {
+  const target = styleOf(el).display === "contents" ? el.children?.[0] : el;
+  target?.scrollIntoView?.({ block: "center", inline: "center", behavior: "instant" });
+}
+
 /** Brought into the viewport once, at once, unless it's all there: a smooth scroll asked again each try never lands. */
 function into(el) {
   const shown = (r, view) => r.x >= 0 && r.y >= 0 && r.x + r.width <= view.innerWidth && r.y + r.height <= view.innerHeight;
-  const r = rectOf(el);
-  if (!shown(r, viewOf(el))) {
-    const target = styleOf(el).display === "contents" ? el.children?.[0] : el;
-    target?.scrollIntoView?.({ block: "center", inline: "center", behavior: "instant" });
-  }
+  if (!shown(rectOf(el), viewOf(el))) centre(el);
   // Then each window above, as far as the element's box needs and no further.
   const box = rectOf(el);
   let at = { x: box.x, y: box.y };
@@ -89,16 +91,42 @@ function top(doc, x, y) {
   return hit;
 }
 
-/** Why the top element at `at` (in `el`'s viewport) isn't `el`, or nothing. */
+/** Controls of a cover an error names at most, and characters of its text. */
+const COVER_CONTROLS = 3;
+
+const COVER_TEXT = 60;
+
+/** Up a step, out of a shadow root to its host. */
+const stepUp = (n) => n.parentElement ?? n.parentNode?.host ?? null;
+
+/** Whether `el` is `n` or under it, shadow roots included (contains() stops at one). */
+function isIn(el, n) {
+  for (let at = el; at; at = at.parentNode ?? at.host) if (at === n) return true;
+  return false;
+}
+
+/**
+ * Why the top element at `at` (in `el`'s viewport) isn't `el`, or nothing: a reason, or the
+ * element that covers it (named by coverWhy only once that's the error, not on every frame).
+ */
 function coveredIn(el, at) {
   const over = top(docOf(el), at.x, at.y);
   if (over && reaches(el, over)) return null;
   if (!over) return "is outside the viewport";
-  if (over.contains?.(el)) return "doesn't take the pointer (pointer-events: none?)";
+  if (isIn(el, over)) return "doesn't take the pointer (pointer-events: none?)";
   // The cover itself, not a line of text in it.
   let cover = over;
-  while (cover.parentElement && !cover.parentElement.contains(el)) cover = cover.parentElement;
-  return `is covered by ${tagOf(cover)}`;
+  while (stepUp(cover) && !isIn(el, stepUp(cover))) cover = stepUp(cover);
+  return cover;
+}
+
+/** The error for a cover: what it says and what closes it, so the next call needs no look at it. */
+function coverWhy(cover) {
+  // innerText: its blocks' text apart ("cookies. Accept"), as textContent runs them together.
+  const says = cut(flat(cover.innerText ?? cover.textContent), COVER_TEXT);
+  const holds = controlsUnder(cover).filter(shows).slice(0, COVER_CONTROLS);
+  const tail = holds.length ? `, which holds ${holds.map((c) => `${label(c)} [ref=${refOf(c)}]`).join(", ")}` : "";
+  return `is covered by ${tagOf(cover)}${says ? ` ${quote(says)}` : ""}${tail}`;
 }
 
 /** As coveredIn, and each frame `el` is in on top at that point in the window above it. */
@@ -120,7 +148,7 @@ function covered(el, at) {
 async function point(el, { enabled = true, hit = true } = {}) {
   const until = performance.now() + PATIENCE;
   let why;
-  for (let scrolled = false; ; await frame()) {
+  for (let scrolled = false, centred = false; ; await frame()) {
     why = unready(el, enabled);
     if (!why) {
       if (!scrolled) into(el);
@@ -137,9 +165,14 @@ async function point(el, { enabled = true, hit = true } = {}) {
         const at = { x: (left + right) / 2, y: (high + low) / 2 };
         if (right <= left || low <= high) why = "is outside the viewport";
         else if (!hit || !(why = covered(el, at))) return at;
+        // In view under a fixed header or footer: the middle of the viewport is clear of it.
+        else if (!centred && typeof why !== "string") {
+          centred = true;
+          centre(el);
+        }
       }
     }
-    if (performance.now() >= until) throw new Error(`${label(el)} ${why}`);
+    if (performance.now() >= until) throw new Error(`${label(el)} ${typeof why === "string" ? why : coverWhy(why)}`);
   }
 }
 

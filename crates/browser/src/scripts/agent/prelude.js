@@ -137,6 +137,12 @@ function resolve(target) {
     throw new Error(`${name} is stale: take a new snapshot`);
   }
   const { doc, css } = scopeOf(target);
+  const by = byName(css, doc);
+  if (by) {
+    if (!by.length) throw new Error(`Nothing that shows matches ${target}: find <text> looks through all the page's text`);
+    if (by.length > 1) throw new Error(several(by, target));
+    return by[0];
+  }
   let el, all;
   try {
     el = doc.querySelector(css);
@@ -149,6 +155,113 @@ function resolve(target) {
   // than meant. The candidates come with refs, so the next call needs no snapshot.
   if (all.length > 1) throw new Error(several(all, target));
   return el;
+}
+
+/**
+ * What `text=<name>` or `role=<role>[name="<name>"]` names in `doc`, only what shows; null for
+ * CSS. A name matches as a snapshot line has it, in any case: an exact one first, else one that
+ * holds it, so "Sign in" passes over "Sign in with email" when both show. text= is an exact
+ * control, else the innermost element with exactly that text, then the same two holding it.
+ * Each found once: a button in a link that also matches counts as the button.
+ */
+function byName(target, doc) {
+  const m = /^(text|role)=([^]*)$/.exec(target.trim());
+  if (!m) return null;
+  let [role, name] = [null, m[2]];
+  if (m[1] === "role") {
+    const r = /^([a-z]+)\s*(?:\[\s*name\s*=([^]*)\])?$/i.exec(m[2].trim());
+    if (!r) throw new Error(`Not a role target: ${target}: role=<role> or role=<role>[name="<name>"]`);
+    [role, name] = [r[1].toLowerCase(), r[2] ?? null];
+  }
+  const want = name === null ? null : flat(name.trim().replace(/^(["'])([^]*)\1$/, "$2")).toLowerCase();
+  if (want === "") throw new Error(`No name in ${target}`);
+  const top = doc.body ?? doc.documentElement;
+  if (!top) return [];
+  const controls = controlsUnder(top, role).filter(shows);
+  if (want === null) return innermost(controls);
+  const named = controls.map((el) => [el, flat(nameOf(el, LEAF.has(roleOf(el)) || TITLES.has(roleOf(el)))).toLowerCase()]);
+  const exact = named.filter(([, n]) => n === want).map(([el]) => el);
+  if (exact.length) return innermost(exact);
+  const partial = named.filter(([, n]) => n.includes(want)).map(([el]) => el);
+  if (role) return innermost(partial);
+  // "Price" is the heading Price before the button "Sort by price".
+  const texts = textsWith(top, want).map((el) => [el, flat(el.textContent).toLowerCase()]);
+  const exactText = texts.filter(([, n]) => n === want).map(([el]) => el);
+  if (exactText.length) return exactText;
+  if (partial.length) return innermost(partial);
+  return texts.map(([el]) => el);
+}
+
+/** Of `els`, those with none of the others inside them: one ancestor walk each, O(n). */
+function innermost(els) {
+  const set = new Set(els);
+  const outer = new Set();
+  const seen = new Set();
+  for (const el of els) {
+    for (let n = el.parentNode ?? el.host; n && !seen.has(n); n = n.parentNode ?? n.host) {
+      seen.add(n);
+      if (set.has(n)) outer.add(n);
+    }
+  }
+  return els.filter((el) => !outer.has(el));
+}
+
+/** The innermost elements under `top` that show and whose text holds `want` (lower case). */
+function textsWith(top, want) {
+  // textContent stops at a shadow root and a frame: whatever holds one is looked into anyway.
+  const around = new Set();
+  const mark = (el) => {
+    for (const child of kidsOf(el)) {
+      if (child.shadowRoot || child.localName === "iframe") {
+        for (let n = child; n && !around.has(n); n = n.parentNode ?? n.host) around.add(n);
+      }
+      mark(child);
+    }
+  };
+  mark(top);
+  const texts = [];
+  const look = (el) => {
+    let any = false;
+    for (const child of kidsOf(el)) {
+      const has = flat(child.textContent).toLowerCase().includes(want);
+      // A hidden child with the text is passed over before it can stand for its shown parent.
+      if (!(has || around.has(child)) || !shows(child)) continue;
+      if (look(child)) any = true;
+      else if (has) {
+        texts.push(child);
+        any = true;
+      }
+    }
+    return any;
+  };
+  look(top);
+  return texts;
+}
+
+/**
+ * An element's child elements, its shadow root's first, past those a tree never shows; a
+ * same-origin frame's are its page's body, as a snapshot reads it.
+ */
+function kidsOf(el) {
+  if (el.localName === "iframe") {
+    const body = frameDoc(el)?.body;
+    return body ? [body] : [];
+  }
+  return [...(el.shadowRoot?.childNodes ?? []), ...el.childNodes].filter((c) => c.nodeType === 1 && !SKIP.has(c.localName));
+}
+
+/** The controls under `root` in page order (those of `role`, if given). */
+function controlsUnder(root, role = null) {
+  const found = [];
+  const visit = (el) => {
+    for (const child of kidsOf(el)) {
+      const own = roleOf(child);
+      if (role ? own === role : INTERACTIVE.has(own)) found.push(child);
+      visit(child);
+    }
+  };
+  visit(root);
+  return found;
 }
 
 /** The error for a selector several elements match: each named, with a ref to pick it by. */

@@ -276,9 +276,10 @@ test("a big page stops at its line limit and says how much it left out", async (
   const { out } = await run(p as never, { cmd: "snapshot" });
   const lines: string[] = out.split("\n");
   assert.equal(lines.length, 1501);
-  assert.equal(lines[1499], '- img "1499"');
-  // Past the limit the rest is only counted.
-  assert.equal(lines.at(-1), "- … past the size limit, 2499 elements not shown: narrow it with -s, -d, -i or find");
+  assert.equal(lines[1199], '- img "1199"');
+  // Past the head the rest is only counted, all but its end, which the last of the budget shows.
+  assert.equal(lines[1200], "- … past the size limit, 2500 elements not shown: narrow it with -s, -d, -i or find");
+  assert.deepEqual([lines[1201], lines.at(-1)], ['- img "3700"', '- img "3999"']);
   // Written to a file, it all goes.
   const file = (await run(p as never, { cmd: "snapshot", file: true })).out.split("\n");
   assert.equal(file.length, 4000);
@@ -289,13 +290,23 @@ test("a cut names the regions it left out, each with a ref to read it with -s", 
   const entries = Array.from({ length: 300 }, (_, i) => el("li", {}, [`${i}`]));
   const p = around([el("nav", { "aria-label": "Site" }, items(1400)), el("main", {}, [el("ul", {}, entries)]), el("footer", {}, items(20)), el("dialog", {}, [], { getClientRects: () => [] })]);
   const { out } = await run(p as never, { cmd: "snapshot" });
-  // The list was being walked when the cut came; main and the footer weren't reached.
-  assert.equal(out.split("\n").at(-1), '- … past the size limit, elements not shown: 203 in list [ref=e1], 21 in contentinfo [ref=e2], 1 elsewhere: read one with -s <ref>, or narrow it with -d, -i or find');
-  const list = (await run(p as never, { cmd: "snapshot", scope: "e1" })).out.split("\n");
+  const lines: string[] = out.split("\n");
+  // The nav was being walked when the cut came; the end goes after it, the footer whole and the
+  // list's last entries, its own line and its first entries left out.
+  assert.equal(lines[1200], '- … past the size limit, elements not shown: 201 in navigation "Site" [ref=e1], 23 in list [ref=e2], 1 in main [ref=e3]: read one with -s <ref>, or narrow it with -d, -i or find');
+  assert.deepEqual([lines[1201], lines.at(-21), lines.at(-1)], ['      - text "21"', "- contentinfo", '  - img "19"']);
+  const list = (await run(p as never, { cmd: "snapshot", scope: "e2" })).out.split("\n");
   assert.deepEqual([list.length, list[0], list[300]], [301, "- list", '  - text "299"']);
   // A region's ref is to read in, not one a screenshot labels.
   Object.assign(p.window, { innerWidth: 1280, innerHeight: 800 });
   assert.deepEqual((await run(p as never, { cmd: "view", refs: true })).labels, []);
+});
+
+test("a heading's ref from find is to read in, not one a screenshot labels", async () => {
+  const p = around([el("h2", {}, ["Pricing"]), el("button", {}, ["Buy"])]);
+  Object.assign(p.window, { innerWidth: 1280, innerHeight: 800 });
+  assert.match((await run(p as never, { cmd: "find", pattern: "Pricing" })).out, /heading "Pricing" \[level=2\] \[ref=e1\]/);
+  assert.deepEqual((await run(p as never, { cmd: "view", refs: true })).labels.map((l: { ref: string }) => l.ref), ["e2"]);
 });
 
 test("refs from another snapshot, odd spellings and commands that aren't are refused", async () => {
@@ -340,7 +351,11 @@ test("a snapshot stops at its characters too, before an agent's tool would cut i
   const items = Array.from({ length: 600 }, (_, i) => el("button", {}, [`${"Long name ".repeat(7)}${i}`]));
   const { out } = await run(around(items) as never, { cmd: "snapshot" });
   assert.ok(out.length < 25000, `${out.length}`);
-  assert.match(out.split("\n").at(-1), /^- … past the size limit, \d+ elements not shown: narrow it with -s, -d, -i or find$/);
+  const lines: string[] = out.split("\n");
+  const cut = lines.findIndex((l) => l.startsWith("- … past the size limit"));
+  assert.match(lines[cut], /^- … past the size limit, \d+ elements not shown: narrow it with -s, -d, -i or find$/);
+  assert.ok(cut > 150 && lines.length - cut > 30, `${cut} of ${lines.length}`);
+  assert.match(lines.at(-1), /^- button "(Long name ){7}599" \[ref=e\d+\]$/);
 });
 
 test("--ref reads one element's part of the tree, --boxes where each ref is", async () => {
@@ -424,7 +439,9 @@ test("off screen and past the size limit, each count goes on its own line, and a
   const lines: string[] = out.split("\n");
   assert.ok(out.length <= 25000, `${out.length}`);
   assert.match(lines[0], /^- … 8 elements above \(≈6 screens\): 2 in main "Region with a long \\"quoted\\" n…" \[ref=e\d+\], 2 in navigation .*, 2 elsewhere; scroll up/);
-  assert.match(lines.at(-2), /^- … past the size limit, \d+ elements not shown: narrow it/);
+  assert.ok(lines.some((l) => /^- … past the size limit, \d+ elements not shown: narrow it/.test(l)));
+  // The end of what was walked comes after the cut; what's off screen below stays counted only.
+  assert.match(lines.at(-2), /^- button "(Long name ){7}999" \[ref=e\d+\]$/);
   assert.match(lines.at(-1), /^- … 8 elements below \(≈5 screens\): .*, 2 elsewhere; scroll down/);
 });
 
@@ -434,26 +451,45 @@ test("a page that fits in the viewport and a screen around it reads as it always
   assert.equal((await run(p, { cmd: "snapshot", interactive: true })).out.split("\n").length, 6);
 });
 
-test("find gives the lines that match, each with a line around it, and says when none do", async () => {
+test("find gives the lines that match, each with a line around it, its headings and regions with refs to read on", async () => {
   const p = page();
   const { out, count } = await run(p, { cmd: "find", pattern: "sign in" });
   assert.equal(count, 2);
   assert.equal(
     out,
     [
-      "- main",
-      '  - heading "Sign in" [level=1]',
-      "  - form",
+      "- main [ref=e5]",
+      '  - heading "Sign in" [level=1] [ref=e6]',
+      "  - form [ref=e7]",
       "--",
-      '    - textbox "Password" [ref=e4] value="•••••••"',
-      '    - button "Sign in" [ref=e5]',
-      '    - clickable "Forgot?" [ref=e6]',
+      '    - textbox "Password" [ref=e9] value="•••••••"',
+      '    - button "Sign in" [ref=e10]',
+      '    - clickable "Forgot?" [ref=e11]',
     ].join("\n"),
   );
   const regex = (await run(p, { cmd: "find", pattern: "/^- link \"D/" })).out;
-  assert.equal(regex, ['    - link "Home" [ref=e1] -> /', '    - link "Docs" [ref=e2] -> /docs', "- main"].join("\n"));
+  assert.equal(regex, ['    - link "Home" [ref=e3] -> /', '    - link "Docs" [ref=e4] -> /docs', "- main [ref=e5]"].join("\n"));
   assert.equal((await run(p, { cmd: "find", pattern: "Checkout" })).error, "Nothing on the page matches Checkout");
   assert.equal((await run(p, { cmd: "find", pattern: "/(/" })).error, "Not a regular expression: /(/");
+});
+
+test("-s on a heading reads its section, up to the next heading of its level", async () => {
+  const a = el("h2", {}, ["Release checklist"]);
+  const body = el("body", {}, [
+    el("h2", {}, ["Draft"]),
+    a,
+    el("p", {}, ["Build 4721"]),
+    el("h3", {}, ["Signing"]),
+    el("p", {}, [el("a", { href: "/dl/gv.dmg" }, ["Download"])]),
+    el("h2", {}, ["Later"]),
+    el("p", {}, ["Not this"]),
+  ]);
+  const kids = body.childNodes;
+  kids.forEach((k, i) => Object.assign(k, { parentElement: body, nextElementSibling: kids[i + 1] ?? null }));
+  const document = { body, documentElement: body, getElementById: () => null, querySelector: (css: string) => (css === "#a" ? a : null), querySelectorAll: (css: string) => (css === "#a" ? [a] : []) };
+  const p = { window: {}, document, getComputedStyle: (e: Fake) => e.style };
+  const { out } = await run(p as unknown as ReturnType<typeof page>, { cmd: "snapshot", scope: "#a" });
+  assert.equal(out, ['- heading "Release checklist" [level=2]', '- text "Build 4721"', '- heading "Signing" [level=3]', '- link "Download" [ref=e1]'].join("\n"));
 });
 
 test("get reads one thing of an element, a password's value masked", async () => {
@@ -484,4 +520,60 @@ test("a screenshot takes what shows of the viewport, an element or a clip, and w
   assert.deepEqual(labels[0], { ref: "e1", x: 10, y: 20, w: 100, h: 30 });
   const one = await run(p, { cmd: "view", target: "e5" });
   assert.deepEqual([one.rect, one.labels], [{ x: 10, y: 20, w: 100, h: 30 }, []]);
+});
+
+/** `children` under `parent`, each knowing it: what a hint's `in:` climbs. */
+function adopt(parent: Fake, kids = parent.childNodes) {
+  for (const kid of kids) if (kid.nodeType === 1) (kid.parentElement = parent), adopt(kid);
+  return parent;
+}
+
+test("a control with no name, or a name others share, gets a hint; a unique name gets none", async () => {
+  const icon = el("svg", { class: "lucide lucide-trash-2" }, [], { className: { baseVal: "lucide lucide-trash-2" } });
+  const trash = el("button", { "data-testid": "delete-order" }, [icon], { querySelectorAll: () => [icon] });
+  const row = (n: number, state: string, extra: Fake[] = []) =>
+    el("div", {}, [el("span", {}, [`Order #${n}`]), el("span", {}, [state]), el("button", { id: `edit-${n}` }, ["Edit"]), ...extra], { innerText: `Order #${n}\n${state}\nEdit` });
+  const made = el("button", { id: "btn-83412" }, [], {});
+  const p = around([row(42, "Paid", [trash]), row(43, "Due"), el("button", {}, ["Save"]), made]);
+  adopt(p.document.body);
+  const lines: string[] = (await run(p as never, { cmd: "snapshot", interactive: true })).out.split("\n");
+  assert.deepEqual(lines, [
+    '- button "Edit" [ref=e1] (id: edit-42, in: "Order #42 · Paid")',
+    '- button [ref=e2] (icon: trash-2, testid: delete-order, in: "Order #42 · Paid · Edit")',
+    '- button "Edit" [ref=e3] (id: edit-43, in: "Order #43 · Due")',
+    '- button "Save" [ref=e4]',
+    // An id the page made up says nothing: no hint rather than a wrong one.
+    "- button [ref=e5]",
+  ]);
+});
+
+test("a hint goes on its control's own line, not on page text that reads like its ref", async () => {
+  const trash = el("button", { "data-testid": "delete-order" }, []);
+  const p = around([trash, el("p", {}, ["Press [ref=e1] to delete"]), el("button", {}, ['Copy" [ref=e1]'])]);
+  adopt(p.document.body);
+  const lines: string[] = (await run(p as never, { cmd: "snapshot" })).out.split("\n");
+  assert.deepEqual(lines, ['- button [ref=e1] (testid: delete-order)', '- text "Press [ref=e1] to delete"', '- button "Copy\\" [ref=e1]" [ref=e2]']);
+});
+
+test("a native select's line names its first options, the chosen one marked", async () => {
+  const option = (label: string, selected = false) => ({ ...el("option", {}, [label]), label, selected });
+  const many = ["XS", "S", "M", "L", "XL", "XXL", "3XL"].map((l) => option(l, l === "M"));
+  const few = [option("Card", true), option("Cash")];
+  const p = around([el("select", { "aria-label": "Size" }, many, { options: many, selectedIndex: 2 }), el("select", { "aria-label": "Pay by" }, few, { options: few, selectedIndex: 0 })]);
+  const lines: string[] = (await run(p as never, { cmd: "snapshot" })).out.split("\n");
+  assert.deepEqual(lines, [
+    '- combobox "Size" [ref=e1] value="M" options: "XS", "S", "M" [selected], "L", "XL", … 2 more',
+    '- combobox "Pay by" [ref=e2] value="Card" options: "Card" [selected], "Cash"',
+  ]);
+});
+
+test("a snapshot past its size keeps the end of the page: a long form's Submit still shows", async () => {
+  const fields = Array.from({ length: 2000 }, (_, i) => el("input", { "aria-label": `Field ${i}` }, [], { value: "" }));
+  const p = around([el("dialog", {}, [el("form", {}, [...fields, el("button", {}, ["Submit"])])])]);
+  const lines: string[] = (await run(p as never, { cmd: "snapshot" })).out.split("\n");
+  const cut = lines.findIndex((l) => l.startsWith("- … past the size limit"));
+  assert.ok(cut > 0 && cut < lines.length - 1, `${cut} of ${lines.length}`);
+  assert.match(lines.at(-1), /^ {4}- button "Submit" \[ref=e\d+\]$/);
+  assert.match(lines.at(-2), /textbox "Field 1999"/);
+  assert.ok(lines.length <= 1501);
 });
