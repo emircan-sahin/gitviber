@@ -313,7 +313,7 @@ fn live(app: &Handle, route: &Route, url: &str) -> Res<bool> {
     if made {
         let was = asked(&route.id);
         let look = Look {
-            touch: was.screen.as_ref().is_some_and(|s| s.touch),
+            device: was.screen.as_ref().map(AgentScreen::emulated),
             ua: was.screen.and_then(|s| s.ua),
             zoom: None,
             dark: was.dark,
@@ -724,6 +724,7 @@ pub fn agent_page(id: &str) -> Res<(PageState, bool)> {
 #[derive(Serialize, Clone)]
 struct DeviceChoice {
     name: String,
+    rotated: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     w: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -743,11 +744,12 @@ pub fn agent_device(app: &Handle, id: &str, screen: Option<AgentScreen>) -> Res<
     let v = view(id).ok_or(GONE)?;
     let choice = screen.as_ref().map(|s| DeviceChoice {
         name: s.name.clone(),
+        rotated: s.turned,
         w: s.size.map(|s| s.0),
         h: s.size.map(|s| s.1),
     });
-    let touch = screen.as_ref().is_some_and(|s| s.touch);
-    set_agent(id, screen.as_ref().and_then(|s| s.ua.as_deref()), touch)?;
+    let device = screen.as_ref().map(AgentScreen::emulated);
+    set_agent(id, screen.as_ref().and_then(|s| s.ua.as_deref()), device)?;
     let off = screen.is_none();
     ask(id, |a| a.screen = screen);
     if off && super::can_set_dpr(&v.web) {

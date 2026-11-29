@@ -9,7 +9,7 @@ use crate::marks::{picture_size, place_tag, Cut, Label, Picture, Taken};
 use crate::network;
 use crate::picks::{self, Bounds, Pick};
 use crate::Handle;
-use crate::{cut, epoch_ms};
+use crate::{cut, epoch_ms, Emulated};
 use block2::{DynBlock, RcBlock};
 use gitviber_core::Res;
 use objc2::rc::{Retained, Weak};
@@ -39,7 +39,7 @@ use std::collections::HashMap;
 use std::ptr::NonNull;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
 
 const PICKER: &str = include_str!("../scripts/picker.js");
@@ -48,6 +48,7 @@ const NETWORK: &str = include_str!("../scripts/network.js");
 const COMPONENTS: &str = include_str!("../scripts/components.js");
 const CLIPBOARD: &str = include_str!("../scripts/clipboard.js");
 const TOUCH: &str = include_str!("../scripts/touch.js");
+const SCREEN: &str = include_str!("../scripts/screen.js");
 /// In GitViber's world, in every frame of an agent's tab: whether a password field has focus,
 /// for its panel (panel.rs `settle`). The page can't post to it.
 const SECRET: &str = r#"(() => {
@@ -329,7 +330,7 @@ pub(super) fn install(
     content: &WKUserContentController,
     id: &str,
     agent: Option<&str>,
-    touch: bool,
+    device: Option<Emulated>,
     mtm: MainThreadMarker,
 ) {
     let messages = Messages::alloc(mtm).set_ivars(MessagesIvars { id: id.into() });
@@ -361,20 +362,20 @@ pub(super) fn install(
             );
         }
     }
-    add_scripts(content, agent, touch, mtm);
+    add_scripts(content, agent, device, mtm);
 }
 
 /// network.js in an agent's tab, whatever the console switch says (an agent asks for its
 /// network itself), clipboard.js answering to `agent`'s key only, and SECRET; console.js while
-/// the console is on, and touch.js in a touch device's. Each in every frame: a frame's errors and requests (a payment form's, an
+/// the console is on, screen.js in a device's, and touch.js in a touch device's. Each in every frame: a frame's errors and requests (a payment form's, an
 /// embedded login's) are often what went wrong, and reach the tab's one log tagged with it.
 fn add_scripts(
     content: &WKUserContentController,
     agent: Option<&str>,
-    touch: bool,
+    device: Option<Emulated>,
     mtm: MainThreadMarker,
 ) {
-    for (source, main_frame, world) in scripts(agent, CAPTURE.get(), touch) {
+    for (source, main_frame, world) in scripts(agent, CAPTURE.get(), device) {
         let world = match world {
             World::Page => unsafe { WKContentWorld::pageWorld(mtm) },
             World::Ours => ours(mtm),
@@ -390,7 +391,11 @@ enum World {
 }
 
 /// The scripts `add_scripts` puts in: source, main frame only, and world.
-fn scripts(agent: Option<&str>, console: bool, touch: bool) -> Vec<(String, bool, World)> {
+fn scripts(
+    agent: Option<&str>,
+    console: bool,
+    device: Option<Emulated>,
+) -> Vec<(String, bool, World)> {
     let mut out = vec![];
     if let Some(key) = agent {
         out.push((NETWORK.to_string(), false, World::Page));
@@ -405,11 +410,26 @@ fn scripts(agent: Option<&str>, console: bool, touch: bool) -> Vec<(String, bool
     if console {
         out.push((CONSOLE.to_string(), false, World::Page));
     }
+    if device.is_some() {
+        out.push((screen_script(device), false, World::Page));
+    }
     // Last: its listeners come after the others', as the page's own come after it.
-    if touch {
+    if device.is_some_and(|d| d.touch) {
         out.push((TOUCH.to_string(), false, World::Page));
     }
     out
+}
+
+/// What screen.js's updater answers to: a page that can't name it can't call it.
+static SCREEN_KEY: LazyLock<String> = LazyLock::new(|| NSUUID::new().UUIDString().to_string());
+
+/// screen.js for `device`; for None, run in a page that has it, the real screen back.
+fn screen_script(device: Option<Emulated>) -> String {
+    let device = serde_json::to_string(&device).unwrap_or_else(|_| "null".into());
+    let key = serde_json::to_string(&*SCREEN_KEY).unwrap_or_default();
+    SCREEN
+        .replacen("__GV_SCREEN__", &device, 1)
+        .replacen("__GV_SCREEN_KEY__", &key, 1)
 }
 
 /// `main_frame`: the page's frame alone; else every frame too.
@@ -454,16 +474,18 @@ pub fn capture(on: bool, views: &[View]) {
         unsafe { content.removeAllUserScripts() };
         let routed = super::agent::routed(&v.delegate.ivars().id);
         let key = routed.then_some(&*v.web.ivars().clipboard);
-        add_scripts(&content, key, v.delegate.ivars().touch.get(), mtm);
+        add_scripts(&content, key, v.delegate.ivars().device.get(), mtm);
     }
 }
 
-/// The tab as a touch device (touch.js) or not, from its next load; whether that changed it.
-pub(super) fn touch(v: &View, on: bool) -> bool {
+/// The tab as `device` (screen.js, and touch.js with touch) or as itself, from its next load,
+/// and its screen in the page shown now; whether its touch changed, which only a load brings.
+pub(super) fn device(v: &View, device: Option<Emulated>) -> bool {
     let Ok(mtm) = main_thread() else {
         return false;
     };
-    if v.delegate.ivars().touch.replace(on) == on {
+    let was = v.delegate.ivars().device.replace(device);
+    if was == device {
         return false;
     }
     let content = unsafe { v.web.configuration().userContentController() };
@@ -471,8 +493,12 @@ pub(super) fn touch(v: &View, on: bool) -> bool {
     unsafe { content.removeAllUserScripts() };
     let routed = super::agent::routed(&v.delegate.ivars().id);
     let key = routed.then_some(&*v.web.ivars().clipboard);
-    add_scripts(&content, key, on, mtm);
-    true
+    add_scripts(&content, key, device, mtm);
+    // A turn or a size needs no load, as on a phone: the main frame's page gets it now, its
+    // frames' pages from their next load.
+    let now = NSString::from_str(&screen_script(device));
+    unsafe { v.web.evaluateJavaScript_completionHandler(&now, None) };
+    was.is_some_and(|d| d.touch) != device.is_some_and(|d| d.touch)
 }
 
 /// Turns network.js off in the page that runs it (it checks this).
@@ -493,7 +519,7 @@ pub(super) fn release_network(v: &View) {
         v.web
             .evaluateJavaScript_completionHandler(&NSString::from_str(NETWORK_OFF), None);
     }
-    add_scripts(&content, None, v.delegate.ivars().touch.get(), mtm);
+    add_scripts(&content, None, v.delegate.ivars().device.get(), mtm);
     v.delegate.ivars().network.take();
 }
 
@@ -1082,7 +1108,7 @@ mod tests {
         let has = |all: &[(String, bool, World)], source: &str| {
             all.iter().find(|s| s.0 == source).map(|s| (s.1, s.2))
         };
-        let agents = scripts(Some("made-up-key"), true, false);
+        let agents = scripts(Some("made-up-key"), true, None);
         assert_eq!(has(&agents, CONSOLE), Some((false, World::Page)));
         assert_eq!(has(&agents, NETWORK), Some((false, World::Page)));
         assert_eq!(has(&agents, SECRET), Some((false, World::Ours)));
@@ -1091,16 +1117,49 @@ mod tests {
             agents.iter().all(|s| !s.1),
             "no script for the main frame only"
         );
-        let users = scripts(None, true, false);
+        let users = scripts(None, true, None);
         assert_eq!(users.len(), 1);
         assert_eq!(has(&users, CONSOLE), Some((false, World::Page)));
-        assert!(scripts(None, false, false).is_empty());
-        assert_eq!(scripts(Some("k"), false, false).len(), 3);
-        // A touch device's tab, user's or agent's, has touch.js, after the rest.
-        let phone = scripts(Some("k"), true, true);
+        assert!(scripts(None, false, None).is_empty());
+        assert_eq!(scripts(Some("k"), false, None).len(), 3);
+        // A touch device's tab, user's or agent's, has its screen and touch.js, after the rest.
+        let iphone = Emulated {
+            width: 393.0,
+            height: 852.0,
+            turned: false,
+            touch: true,
+        };
+        let phone = scripts(Some("k"), true, Some(iphone));
         assert_eq!(has(&phone, TOUCH), Some((false, World::Page)));
         assert_eq!(phone.last().map(|s| s.0.as_str()), Some(TOUCH));
-        assert_eq!(scripts(None, false, true).len(), 1);
+        assert_eq!(
+            has(&phone, &screen_script(Some(iphone))),
+            Some((false, World::Page))
+        );
+        assert_eq!(scripts(None, false, Some(iphone)).len(), 2);
+        // A size has its screen, and no touch.
+        let sized = Emulated {
+            width: 1280.0,
+            height: 800.0,
+            touch: false,
+            ..iphone
+        };
+        let size = scripts(None, false, Some(sized));
+        assert_eq!(size.len(), 1);
+        assert!(size[0]
+            .0
+            .contains(r#"{"width":1280.0,"height":800.0,"turned":false,"touch":false}"#));
+    }
+
+    /// Each device's values, and the updater's key, replace their placeholders; None reads as
+    /// null, to put the real screen back in a page that has it.
+    #[test]
+    fn the_screen_script_takes_the_device_or_null() {
+        assert_eq!(SCREEN.matches("__GV_SCREEN__").count(), 1);
+        assert_eq!(SCREEN.matches("__GV_SCREEN_KEY__").count(), 1);
+        let off = screen_script(None);
+        assert!(!off.contains("__GV_SCREEN"));
+        assert!(off.contains(&format!("(null, \"{}\")", *SCREEN_KEY)));
     }
 
     /// The guard's script is in every frame, about:blank, srcdoc and blob: ones and popups' (which
@@ -1108,7 +1167,7 @@ mod tests {
     /// script that is not for the main frame only into each document it makes, at its start.
     #[test]
     fn the_clipboard_script_is_for_every_frame_at_document_start() {
-        let all = scripts(Some("k"), false, false);
+        let all = scripts(Some("k"), false, None);
         let clipboard = all
             .iter()
             .find(|(s, _, _)| s.contains("__gvClipboard"))

@@ -47,7 +47,7 @@ pub use macos::{
     agent_shown, agent_stitch, agent_tab, agent_tabs, agent_text, agent_upload, agent_upload_done,
     agent_users, appearance, attach_window, cancel_download, clear_data, close, close_all,
     close_root, configure, console_clear, console_entries, create, find, focus, go, hide, inspect,
-    keep_data_in_memory, key_to_page, navigate, network_log, pick, place, reader_mode,
+    keep_data_in_memory, key_to_page, navigate, network_log, page_device, pick, place, reader_mode,
     reader_style, set_agent, snapshot, snapshot_then, zoom,
 };
 #[cfg(not(target_os = "macos"))]
@@ -59,7 +59,7 @@ pub use other::{
     agent_shown, agent_stitch, agent_tab, agent_tabs, agent_text, agent_upload, agent_upload_done,
     agent_users, appearance, attach_window, cancel_download, clear_data, close, close_all,
     close_root, configure, console_clear, console_entries, create, find, focus, go, hide, inspect,
-    keep_data_in_memory, key_to_page, navigate, network_log, pick, place, reader_mode,
+    keep_data_in_memory, key_to_page, navigate, network_log, page_device, pick, place, reader_mode,
     reader_style, set_agent, snapshot, snapshot_then, zoom,
 };
 pub use sessions::Shelf;
@@ -94,15 +94,26 @@ pub struct PageState {
     pub readerable: bool,
 }
 
-/// How a tab shows its page from its first load: its device's user agent and whether it has
-/// touch, its zoom (outside device mode) and light or dark (None: as the app).
+/// How a tab shows its page from its first load: its device's user agent and the device it
+/// shows the page as, its zoom (outside device mode) and light or dark (None: as the app).
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(default)]
 pub struct Look {
     pub ua: Option<String>,
-    pub touch: bool,
+    pub device: Option<Emulated>,
     pub zoom: Option<f64>,
     pub dark: Option<bool>,
+}
+
+/// A device as its page finds it (scripts/screen.js): its screen in CSS px as turned, whether
+/// it's turned on its side, and touch for a phone or tablet (scripts/touch.js).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Emulated {
+    pub width: f64,
+    pub height: f64,
+    pub turned: bool,
+    pub touch: bool,
 }
 
 /// A view made, or found open: its page, and the picture from when it parked, which stands in
@@ -430,8 +441,11 @@ mod other {
     ) -> Res<()> {
         Err(UNSUPPORTED.into())
     }
-    pub fn set_agent(_: &str, _: Option<&str>, _: bool) -> Res<()> {
+    pub fn set_agent(_: &str, _: Option<&str>, _: Option<super::Emulated>) -> Res<()> {
         Err(UNSUPPORTED.into())
+    }
+    pub fn page_device(_: &str) -> Option<super::Emulated> {
+        None
     }
     pub fn hide(_: &str, _: bool) {}
     pub fn attach_window(_: std::ptr::NonNull<std::ffi::c_void>) {}

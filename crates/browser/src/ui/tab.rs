@@ -529,7 +529,7 @@ impl BrowserTab {
                 .as_ref()
                 .map(|(d, _)| d.ua.clone())
                 .filter(|u| !u.is_empty()),
-            touch: device.as_ref().is_some_and(|(d, _)| d.touch()),
+            device: device.as_ref().map(|(d, c)| d.emulated(c.rotated)),
             zoom: Some(self.saved.zoom),
             dark: self.saved.scheme.map(|s| s == Scheme::Dark),
         };
@@ -1078,7 +1078,8 @@ impl BrowserTab {
         }
     }
 
-    /// The device's user agent and touch: the page loads again under them.
+    /// The device's user agent and touch: the page loads again under them; its screen, turned
+    /// or resized, reaches the page as it is.
     fn apply_device(&self) {
         if self.made.is_none() {
             return;
@@ -1088,8 +1089,8 @@ impl BrowserTab {
             .as_ref()
             .map(|(d, _)| d.ua.clone())
             .filter(|u| !u.is_empty());
-        let touch = device.as_ref().is_some_and(|(d, _)| d.touch());
-        let _ = crate::set_agent(&self.saved.id, ua.as_deref(), touch);
+        let shown = device.as_ref().map(|(d, c)| d.emulated(c.rotated));
+        let _ = crate::set_agent(&self.saved.id, ua.as_deref(), shown);
         if device.is_none() {
             let _ = crate::zoom(&self.saved.id, self.saved.zoom);
         }

@@ -127,7 +127,7 @@ fn open_for_user(opener: &Delegate, config: &WKWebViewConfiguration, url: &str) 
     // A phone's popup is a phone's page too.
     let look = Look {
         dark: was.dark,
-        touch: d.touch.get(),
+        device: d.device.get(),
         ..Look::default()
     };
     give(opener, config);

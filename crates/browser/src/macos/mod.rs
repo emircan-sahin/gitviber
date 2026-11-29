@@ -632,8 +632,8 @@ struct DelegateIvars {
     hidden_at: Cell<Option<Instant>>,
     /// The device it shows (device mode), as last placed.
     screen: Cell<Option<Screen>>,
-    /// The device has touch (scripts/touch.js is in its page scripts).
-    touch: Cell<bool>,
+    /// The device the page is shown as (scripts/screen.js, and touch.js with touch).
+    device: Cell<Option<crate::Emulated>>,
     /// What the page logged (scripts/console.js), and whether a `browser-console` is on its way.
     console: RefCell<Log>,
     console_pending: Cell<bool>,
@@ -1041,7 +1041,7 @@ impl Delegate {
             timer: RefCell::default(),
             hidden_at: Cell::new(None),
             screen: Cell::new(None),
-            touch: Cell::new(false),
+            device: Cell::new(None),
             console: RefCell::default(),
             console_pending: Cell::new(false),
             network: RefCell::default(),
@@ -1320,7 +1320,7 @@ pub fn create(
         }
         // Its own, so no other tab's scripts reach this page.
         let content = WKUserContentController::new(mtm);
-        page_tools::install(&content, id, agent.then_some(&*clipboard), look.touch, mtm);
+        page_tools::install(&content, id, agent.then_some(&*clipboard), look.device, mtm);
         config.setUserContentController(&content);
         let preferences = config.preferences();
         preferences.setJavaScriptCanOpenWindowsAutomatically(false);
@@ -1356,7 +1356,7 @@ pub fn create(
         NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
     );
     let delegate = Delegate::new(mtm, id, app.clone(), &web);
-    delegate.ivars().touch.set(look.touch);
+    delegate.ivars().device.set(look.device);
     agent::mute_new(&web, id);
     unsafe {
         web.setNavigationDelegate(Some(ProtocolObject::from_ref(&*delegate)));
@@ -1486,9 +1486,10 @@ fn shape(v: &View, screen: Option<Screen>) {
     round(&v.host, radius, screen.map_or(every, |s| s.corners));
 }
 
-/// The device's user agent, or WebKit's own (None), and whether it has touch; a change loads
-/// the page again, as a server may answer another one and touch.js goes in at a document's start.
-pub fn set_agent(id: &str, ua: Option<&str>, touch: bool) -> Res<()> {
+/// The device's user agent, or WebKit's own (None), and the device; a change of agent or touch
+/// loads the page again, as a server may answer another one and touch.js goes in at a
+/// document's start.
+pub fn set_agent(id: &str, ua: Option<&str>, device: Option<crate::Emulated>) -> Res<()> {
     main_thread()?;
     let v = view(id).ok_or(GONE)?;
     let now = unsafe { v.web.customUserAgent() }.map(|s| s.to_string());
@@ -1499,10 +1500,16 @@ pub fn set_agent(id: &str, ua: Option<&str>, touch: bool) -> Res<()> {
                 .setCustomUserAgent(ua.map(NSString::from_str).as_deref())
         };
     }
-    if (page_tools::touch(&v, touch) || changed) && loadable(&url_text(unsafe { v.web.URL() })) {
+    if (page_tools::device(&v, device) || changed) && loadable(&url_text(unsafe { v.web.URL() })) {
         unsafe { drop(v.web.reload()) };
     }
     Ok(())
+}
+
+/// The device the tab shows its page as, whoever chose it (an agent, or device mode).
+pub fn page_device(id: &str) -> Option<crate::Emulated> {
+    main_thread().ok()?;
+    view(id)?.delegate.ivars().device.get()
 }
 
 /// Hidden, WebKit slows its timers and animation frames. Out of its tab's sight (not just

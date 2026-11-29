@@ -57,6 +57,21 @@ impl Device {
     pub fn touch(&self) -> bool {
         self.platform != "web"
     }
+
+    /// The device as its page finds it (scripts/screen.js), turned as `fit` turns it.
+    pub fn emulated(&self, rotated: bool) -> crate::Emulated {
+        let (width, height) = if rotated {
+            (self.h, self.w)
+        } else {
+            (self.w, self.h)
+        };
+        crate::Emulated {
+            width,
+            height,
+            turned: rotated,
+            touch: self.touch(),
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -277,6 +292,34 @@ pub fn zoom_label(zoom: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What an agent's `device` and device mode give a page are one: its screen, turned, and
+    /// the viewport the tab lays it out in.
+    #[test]
+    fn a_page_finds_the_same_device_from_an_agent_and_from_device_mode() {
+        for d in DEVICES.iter() {
+            for rotated in [false, true] {
+                let agent = crate::control::device(&d.name, rotated).unwrap().unwrap();
+                assert_eq!(
+                    agent.emulated(),
+                    d.emulated(rotated),
+                    "{} {rotated}",
+                    d.name
+                );
+                let f = fit(d, rotated, (100_000.0, 100_000.0));
+                assert_eq!((agent.w, agent.h), f.viewport, "{} {rotated}", d.name);
+            }
+        }
+        let r = device_of(&DeviceChoice {
+            name: RESPONSIVE.into(),
+            w: Some(768.0),
+            h: Some(1024.0),
+            ..DeviceChoice::default()
+        })
+        .unwrap();
+        let agent = crate::control::device("768x1024", false).unwrap().unwrap();
+        assert_eq!(agent.emulated(), r.emulated(false));
+    }
 
     #[test]
     fn every_device_reads_and_responsive_is_a_bare_screen() {
