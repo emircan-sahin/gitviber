@@ -294,8 +294,8 @@ every command, and `gitviber browser help <command>` prints one alone (`help cli
   Agent tabs drawing at once (4 to 24, 12 by default) sets how many; past it the one used longest
   ago sleeps.
 - **A tab nobody touched slows down** after ten minutes (`--idle` sets it), and one unused for an
-  hour closes, unless it's on show. When the Mac runs low on memory, sleeping tabs give theirs back
-  at once.
+  hour closes, unless it's on show. When the Mac runs low on memory, hidden tabs give theirs back
+  at once, all but the one you left last (that one too once memory is critical).
 - **No second browser.** The tabs are the system's WebKit, so there is nothing extra to launch.
 - **Fewer turns.** `batch` runs several commands in one call. Past a new page it goes on when
   the agent says where it lands (the step was `open`, or a wait for an address or an element
