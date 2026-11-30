@@ -1262,12 +1262,25 @@ fn app_page(host: &NSView) -> Option<Retained<NSView>> {
     })
 }
 
-/// Focus back to the app page, when it was in this view's page.
+/// Focus back to the app page, when it was in this view's page. Also from a view inside the page
+/// (a PDF's) or from the window itself, where AppKit leaves it when a focused view goes: either
+/// way the app page got its bound keys but no typing.
 fn release_focus(view: &View) {
-    if view.web.focused() {
-        if let (Some(window), Some(page)) = (view.web.window(), app_page(&view.host)) {
-            window.makeFirstResponder(Some(&page));
-        }
+    let (Some(window), Some(page)) = (view.web.window(), app_page(&view.host)) else {
+        return;
+    };
+    let Some(responder) = window.firstResponder() else {
+        return;
+    };
+    let in_page = responder
+        .downcast_ref::<NSView>()
+        .is_some_and(|r| r.isDescendantOf(&view.web));
+    let on_window = std::ptr::eq(
+        Retained::as_ptr(&responder).cast::<u8>(),
+        Retained::as_ptr(&window).cast(),
+    );
+    if in_page || on_window {
+        window.makeFirstResponder(Some(&page));
     }
 }
 

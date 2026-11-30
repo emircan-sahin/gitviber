@@ -73,3 +73,12 @@ trimmed layer.
 Checked: `metal_frames::gitviber_tests` (pause only when GPUI neither drew nor asked again; a
 wake or a link replaced during the update keeps it running). Frame time, idle CPU, resize, displays and
 fullscreen need the running app.
+
+## 5. The view takes first responder on a click (`src/window.rs`)
+
+Why: GPUIView kept NSView's `acceptsFirstResponder` (NO), so a click never took the keys back
+from a native view beside it (a browser tab's WKWebView, or the window itself once a focused page
+went away without giving them back). Keys then reached GPUI only as key equivalents: bound keys
+(↵, ⌘V) worked, typed letters went nowhere, in every field and terminal, until a restart.
+
+The change: `acceptsFirstResponder` returns YES, so AppKit makes the clicked view first responder.

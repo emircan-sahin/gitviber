@@ -285,6 +285,12 @@ unsafe fn build_classes() {
                 sel!(acceptsFirstMouse:),
                 accepts_first_mouse as extern "C" fn(&Object, Sel, id) -> BOOL,
             );
+            // GitViber: a click takes the keys back from a native view beside this one (a page's
+            // WKWebView); without it typing died while bound keys still came by key equivalent.
+            decl.add_method(
+                sel!(acceptsFirstResponder),
+                accepts_first_responder as extern "C" fn(&Object, Sel) -> BOOL,
+            );
 
             decl.add_method(
                 sel!(_opaqueRectForWindowMoveWhenInTitlebar),
@@ -3662,6 +3668,10 @@ extern "C" fn view_did_change_effective_appearance(this: &Object, _: Sel) {
         // applying a new appearance, so reapply GPUI's custom position.
         state.lock().move_traffic_light();
     }
+}
+
+extern "C" fn accepts_first_responder(_: &Object, _: Sel) -> BOOL {
+    YES
 }
 
 extern "C" fn accepts_first_mouse(this: &Object, _: Sel, _: id) -> BOOL {
