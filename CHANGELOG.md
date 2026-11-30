@@ -6,6 +6,12 @@ on GitHub are its section below.
 
 ## [Unreleased]
 
+## [0.1.29] - 2026-12-01
+
+### Fixed
+
+- **Typing no longer stops for good after using a browser tab.** After a page had the keyboard, letters could stop reaching the terminal, the address bar and every other field while ↵ and paste still worked, until GitViber restarted. A click now takes the keys back, and closing, hiding or leaving a page gives them back too.
+
 ## [0.1.28] - 2026-11-29
 
 ### Added
