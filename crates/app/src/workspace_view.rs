@@ -938,12 +938,12 @@ impl Render for WorkspaceView {
         self.drawn = true;
         let status = status_bar(&ctx, &self.open_in, window, cx);
         let viewport = window.viewport_size();
-        let (ws_has_project, left_open, right_open, bottom_open, maximized) = {
+        let (ws_has_project, left_shown, right_shown, bottom_open, maximized) = {
             let ws = self.workspace.read(cx);
             (
                 ws.project().is_some(),
-                ws.is_open(Slot::Left),
-                ws.is_open(Slot::Right),
+                ws.is_shown(Slot::Left),
+                ws.is_shown(Slot::Right),
                 ws.is_open(Slot::Bottom),
                 ws.terminal_maximized(),
             )
@@ -967,21 +967,45 @@ impl Render for WorkspaceView {
                     .into_any_element(),
                 None => welcome::no_project(window, cx),
             }
-        } else if maximized {
-            self.bottom(None, window, cx)
         } else {
             let (left_w, right_w) = layout::fit_sides(
                 f32::from(viewport.width),
-                left_open.then_some(self.sizes.left.size),
-                right_open.then_some(self.sizes.right.size),
+                left_shown.then_some(self.sizes.left.size),
+                right_shown.then_some(self.sizes.right.size),
             );
             self.drawn_sides = (left_w, right_w);
-            let bottom_h = bottom_open
-                .then(|| layout::fit_bottom(column, self.sizes.bottom.size.unwrap_or(0.)));
             let left = left_w.map(|w| self.side(Slot::Left, w, window, cx));
             let right = right_w.map(|w| self.side(Slot::Right, w, window, cx));
-            let center = self.center(window, cx);
-            let bottom = bottom_h.map(|h| self.bottom(Some(h), window, cx));
+            let center_col = if maximized {
+                div()
+                    .id("column")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .child(self.bottom(None, window, cx))
+            } else {
+                let bottom_h = bottom_open
+                    .then(|| layout::fit_bottom(column, self.sizes.bottom.size.unwrap_or(0.)));
+                let center = self.center(window, cx);
+                let bottom = bottom_h.map(|h| self.bottom(Some(h), window, cx));
+                div()
+                    .id("column")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .on_drag_move(cx.listener(|this, e: &DragMoveEvent<ResizeBottom>, _, cx| {
+                        let total = f32::from(e.bounds.size.height);
+                        let want = f32::from(e.bounds.bottom() - e.event.position.y);
+                        this.sizes.bottom.size = Some(layout::fit_bottom(total, want.round()));
+                        this.save_sizes(cx);
+                        cx.notify();
+                    }))
+                    .child(center)
+                    .children(bottom)
+            };
             div()
                 .id("body")
                 .flex()
@@ -998,26 +1022,7 @@ impl Render for WorkspaceView {
                     this.drag_side(Slot::Right, want, f32::from(e.bounds.size.width), from, cx);
                 }))
                 .children(left)
-                .child(
-                    div()
-                        .id("column")
-                        .flex()
-                        .flex_col()
-                        .flex_1()
-                        .min_w_0()
-                        .on_drag_move(cx.listener(
-                            |this, e: &DragMoveEvent<ResizeBottom>, _, cx| {
-                                let total = f32::from(e.bounds.size.height);
-                                let want = f32::from(e.bounds.bottom() - e.event.position.y);
-                                this.sizes.bottom.size =
-                                    Some(layout::fit_bottom(total, want.round()));
-                                this.save_sizes(cx);
-                                cx.notify();
-                            },
-                        ))
-                        .child(center)
-                        .children(bottom),
-                )
+                .child(center_col)
                 .children(right)
                 .into_any_element()
         };
@@ -2443,24 +2448,148 @@ mod tests {
         }
 
         #[gpui_kit::test]
-        fn a_side_toggle_or_the_code_view_leaves_a_maximized_terminal(cx: &mut TestAppContext) {
-            let project = setup("unmaximize", cx);
+        fn toggling_sidebars_keeps_maximized_terminal_full_height_while_code_view_leaves_it(
+            cx: &mut TestAppContext,
+        ) {
+            let project = setup("maximized-sidebar", cx);
             let cx = &mut launch(Some(project), START, cx);
             keys(cx, "secondary-j");
+            let normal_height = drawn(cx)[B];
+            let full_height = Some(column(START.1));
             let ws = workspace(cx);
-            for key in ["secondary-b", "alt-secondary-b", "secondary-1"] {
-                // As the terminal's Maximize leaves it: focus in the terminal.
-                cx.update(|window, cx| {
-                    ws.update(cx, |ws, cx| {
-                        ws.set_terminal_maximized(true, cx);
-                        ws.focus_slot(Slot::Bottom, window, cx);
-                    })
-                });
-                keys(cx, key);
-                let ws = cx.update(|_, cx| ws.read(cx).terminal_maximized());
-                assert!(!ws, "{key} left the terminal maximized");
-            }
+
+            // Maximize terminal with focus inside it.
+            cx.update(|window, cx| {
+                ws.update(cx, |ws, cx| {
+                    ws.set_terminal_maximized(true, cx);
+                    ws.focus_slot(Slot::Bottom, window, cx);
+                })
+            });
+            draw(cx);
+            assert!(cx.update(|_, cx| ws.read(cx).terminal_maximized()));
+            assert_eq!(drawn(cx), [None, None, full_height]);
+            assert!(cx.debug_bounds("center").is_none());
+
+            // ⌘B opens the left sidebar beside the full-height maximized terminal.
+            keys(cx, "secondary-b");
+            assert!(
+                cx.update(|_, cx| ws.read(cx).terminal_maximized()),
+                "Cmd+B must not exit maximized terminal"
+            );
+            assert_eq!(drawn(cx), [Some(320.), None, full_height]);
+            assert!(cx.debug_bounds("center").is_none());
+            let left_b = bounds(cx, L).expect("left sidebar drawn");
+            let term_b = bounds(cx, B).expect("terminal drawn");
+            assert_eq!(f32::from(term_b.size.width), START.0 - 320.);
+            assert_eq!(term_b.left(), left_b.right());
+            assert_eq!(
+                cx.update(|window, cx| ws.read(cx).focused_part(window, cx)),
+                Some(Part::Slot(Slot::Bottom)),
+                "focus stays in the maximized terminal"
+            );
+
+            // Switching tabs inside the left sidebar while maximized keeps terminal full-height.
+            cx.update(|_, cx| ws.update(cx, |ws, cx| ws.show_panel("history", cx)));
+            draw(cx);
+            assert!(cx.update(|_, cx| ws.read(cx).terminal_maximized()));
+            assert_eq!(drawn(cx), [Some(320.), None, full_height]);
+
+            // ⌘B again closes the left sidebar while keeping the terminal maximized.
+            keys(cx, "secondary-b");
+            assert!(
+                cx.update(|_, cx| ws.read(cx).terminal_maximized()),
+                "closing left sidebar with Cmd+B must keep terminal maximized"
+            );
+            assert_eq!(drawn(cx), [None, None, full_height]);
+            assert_eq!(f32::from(bounds(cx, B).unwrap().size.width), START.0);
+
+            // ⌥⌘B opens and closes the right sidebar beside the full-height maximized terminal.
+            keys(cx, "alt-secondary-b");
+            assert!(cx.update(|_, cx| ws.read(cx).terminal_maximized()));
+            assert_eq!(drawn(cx), [None, Some(260.), full_height]);
+            keys(cx, "alt-secondary-b");
+            assert!(cx.update(|_, cx| ws.read(cx).terminal_maximized()));
+            assert_eq!(drawn(cx), [None, None, full_height]);
+
+            // Focusing the left sidebar and hiding it with ⌘B returns focus to the maximized
+            // terminal instead of unmaximizing into the code view.
+            keys(cx, "secondary-b");
+            cx.update(|window, cx| ws.update(cx, |ws, cx| ws.focus_slot(Slot::Left, window, cx)));
+            draw(cx);
+            assert_eq!(
+                cx.update(|window, cx| ws.read(cx).focused_part(window, cx)),
+                Some(Part::Slot(Slot::Left))
+            );
+            keys(cx, "secondary-b");
+            assert!(cx.update(|_, cx| ws.read(cx).terminal_maximized()));
+            assert_eq!(drawn(cx), [None, None, full_height]);
+            assert_eq!(
+                cx.update(|window, cx| ws.read(cx).focused_part(window, cx)),
+                Some(Part::Slot(Slot::Bottom))
+            );
+
+            // Asking for the code view (⌘1) leaves maximized mode and restores the normal layout.
+            keys(cx, "secondary-1");
+            assert!(!cx.update(|_, cx| ws.read(cx).terminal_maximized()));
+            assert_eq!(drawn(cx), [Some(320.), Some(260.), normal_height]);
             assert_eq!(open(cx), [true, true, true]);
+        }
+
+        #[gpui_kit::test]
+        fn opening_a_tab_from_a_sidebar_leaves_maximized_terminal_and_keeps_the_sidebar(
+            cx: &mut TestAppContext,
+        ) {
+            let project = setup("maximized-open-file", cx);
+            cx.update(|cx| {
+                gitviber_ui::workspace::register_opener(cx, "file", |_, _, cx| {
+                    Some(gitviber_ui::workspace::TabHandle::new(cx.new(|cx| Tab {
+                        focus: cx.focus_handle(),
+                        finds: false,
+                        found: Rc::default(),
+                    })))
+                });
+            });
+            let cx = &mut launch(Some(project), START, cx);
+            // Start with left sidebar closed and terminal open.
+            keys(cx, "secondary-b secondary-j");
+            assert_eq!(drawn(cx)[L], None);
+            let ws = workspace(cx);
+
+            // Maximize terminal, then open left sidebar beside it via ⌘B.
+            cx.update(|window, cx| {
+                ws.update(cx, |ws, cx| {
+                    ws.set_terminal_maximized(true, cx);
+                    ws.focus_slot(Slot::Bottom, window, cx);
+                })
+            });
+            draw(cx);
+            keys(cx, "secondary-b");
+            assert!(cx.update(|_, cx| ws.read(cx).terminal_maximized()));
+            assert_eq!(drawn(cx), [Some(320.), None, Some(column(START.1))]);
+
+            // Resizing while maximized with left sidebar open keeps terminal full-height.
+            resize(cx, (1200., 760.));
+            assert!(cx.update(|_, cx| ws.read(cx).terminal_maximized()));
+            assert_eq!(drawn(cx), [Some(320.), None, Some(column(760.))]);
+
+            // Opening a file selection (as clicking in the sidebar does) exits maximized mode so
+            // the file tab is visible, while keeping the left sidebar open.
+            cx.update(|window, cx| {
+                ws.update(cx, |ws, cx| {
+                    assert!(ws.open(
+                        Selection::File {
+                            path: "README.md".into(),
+                        },
+                        true,
+                        window,
+                        cx,
+                    ));
+                })
+            });
+            draw(cx);
+            assert!(!cx.update(|_, cx| ws.read(cx).terminal_maximized()));
+            assert!(cx.debug_bounds("center").is_some());
+            assert_eq!(drawn(cx)[L], Some(320.));
         }
 
         /// ⌘B ⌘J show a panel leaving focus where it is, unless nothing has it, and hide it
