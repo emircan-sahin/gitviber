@@ -58,9 +58,6 @@ pub const DIALOG_ALERT: c_uint = 0;
 pub const DIALOG_CONFIRM: c_uint = 1;
 pub const DIALOG_PROMPT: c_uint = 2;
 pub const DIALOG_BEFORE_UNLOAD: c_uint = 3;
-// WebKitHitTestResultContext
-pub const HIT_LINK: c_uint = 1 << 2;
-pub const HIT_EDITABLE: c_uint = 1 << 5;
 // WebKitWebProcessTerminationReason
 pub const WEB_PROCESS_CRASHED: c_uint = 0;
 pub const WEB_PROCESS_EXCEEDED_MEMORY_LIMIT: c_uint = 1;
@@ -71,6 +68,22 @@ pub const CACHE_MODEL_DOCUMENT_BROWSER: c_uint = 2;
 // Errors that aren't a page failing: a load stopped, or one our policy turned away.
 pub const NETWORK_ERROR_CANCELLED: c_int = 302;
 pub const POLICY_ERROR_INTERRUPTED: c_int = 102;
+
+/// Matches `struct _WPEViewClass` in `<wpe/WPEView.h>` (WPEPlatform 2.0 ABI) up through its
+/// cursor vfuncs, which `WPEViewHeadless` leaves null.
+#[repr(C)]
+pub struct WPEViewClass {
+    pub parent_class: glib::gobject_ffi::GObjectClass,
+    pub buffers_changed: Option<unsafe extern "C" fn(Ptr, *mut Ptr, c_uint)>,
+    pub render_buffer:
+        Option<unsafe extern "C" fn(Ptr, Ptr, Ptr, c_uint, *mut *mut glib::ffi::GError) -> c_int>,
+    pub lock_pointer: Option<unsafe extern "C" fn(Ptr) -> c_int>,
+    pub unlock_pointer: Option<unsafe extern "C" fn(Ptr) -> c_int>,
+    pub set_cursor_from_name: Option<unsafe extern "C" fn(Ptr, *const c_char)>,
+    pub set_cursor_from_bytes: Option<
+        unsafe extern "C" fn(Ptr, *mut glib::ffi::GBytes, c_uint, c_uint, c_uint, c_uint, c_uint),
+    >,
+}
 
 /// The library's soname; the package that brings it is named by `missing()`.
 const LIBRARY: &str = "libWPEWebKit-2.0.so.1";
@@ -184,7 +197,6 @@ api! {
     wpe_clipboard_content_set_text: fn(Ptr, *const c_char);
     wpe_clipboard_set_content: fn(Ptr, Ptr);
     wpe_clipboard_content_unref: fn(Ptr);
-    webkit_hit_test_result_get_context: fn(Ptr) -> c_uint;
     webkit_user_content_manager_new: fn() -> Ptr;
     webkit_user_content_manager_register_script_message_handler:
         fn(Ptr, *const c_char, *const c_char) -> c_int;
@@ -337,4 +349,23 @@ pub fn missing() -> String {
          (Arch) or your distribution's WPE WebKit 2.0. ({})",
         api().err().unwrap_or_default()
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wpe_view_class_cursor_vfunc_offsets_match_header() {
+        let base = std::mem::size_of::<glib::gobject_ffi::GObjectClass>();
+        let ptr = std::mem::size_of::<usize>();
+        assert_eq!(
+            std::mem::offset_of!(WPEViewClass, set_cursor_from_name),
+            base + 4 * ptr
+        );
+        assert_eq!(
+            std::mem::offset_of!(WPEViewClass, set_cursor_from_bytes),
+            base + 5 * ptr
+        );
+    }
 }

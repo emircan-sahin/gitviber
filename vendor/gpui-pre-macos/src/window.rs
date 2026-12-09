@@ -2648,8 +2648,124 @@ extern "C" fn reset_cursor_rects(this: &Object, _: Sel) {
         };
 
         let bounds = NSView::bounds(this as *const Object as id);
-        let _: () = msg_send![this, addCursorRect: bounds cursor: cursor];
+        let occluders = sibling_occluders(this);
+        for rect in subtract_rects(bounds, &occluders) {
+            let _: () = msg_send![this, addCursorRect: rect cursor: cursor];
+        }
     }
+}
+
+/// Frames (in `this`'s coordinates) of visible sibling views layered above `this` in its
+/// superview (e.g. a browser `WKWebView` host or native media view). Excluding them from
+/// `GPUIView`'s cursor rects lets AppKit clear `[NSApp _cursorRectCursor]` when the pointer
+/// moves over those views so WebKit/AppKit native cursors (`pointer`, `text`, `grab`, etc.)
+/// apply without clobbering, and immediately restores GPUI's cursor when the pointer leaves.
+unsafe fn sibling_occluders(this: &Object) -> Vec<NSRect> {
+    unsafe {
+        let mut occluders = Vec::new();
+        let superview: id = msg_send![this, superview];
+        if superview.is_null() {
+            return occluders;
+        }
+        let subviews: id = msg_send![superview, subviews];
+        if subviews.is_null() {
+            return occluders;
+        }
+        let count: usize = msg_send![subviews, count];
+        let this_ptr = this as *const Object as id;
+        let mut above_this = false;
+        for i in 0..count {
+            let subview: id = msg_send![subviews, objectAtIndex: i];
+            if !above_this {
+                if subview == this_ptr {
+                    above_this = true;
+                }
+                continue;
+            }
+            let hidden: BOOL = msg_send![subview, isHidden];
+            if hidden != NO {
+                continue;
+            }
+            let alpha: f64 = msg_send![subview, alphaValue];
+            if alpha <= 0.0 {
+                continue;
+            }
+            let frame = NSView::frame(subview);
+            if frame.size.width <= 0.0 || frame.size.height <= 0.0 {
+                continue;
+            }
+            let local: NSRect = msg_send![this, convertRect: frame fromView: superview];
+            occluders.push(local);
+        }
+        occluders
+    }
+}
+
+fn subtract_rect(base: NSRect, cut: NSRect, out: &mut Vec<NSRect>) {
+    const EPS: f64 = 1e-3;
+    let bx0 = base.origin.x;
+    let by0 = base.origin.y;
+    let bx1 = bx0 + base.size.width;
+    let by1 = by0 + base.size.height;
+    if bx1 - bx0 <= EPS || by1 - by0 <= EPS {
+        return;
+    }
+
+    let cx0 = cut.origin.x.max(bx0).min(bx1);
+    let cy0 = cut.origin.y.max(by0).min(by1);
+    let cx1 = (cut.origin.x + cut.size.width).max(bx0).min(bx1);
+    let cy1 = (cut.origin.y + cut.size.height).max(by0).min(by1);
+
+    if cx1 - cx0 <= EPS || cy1 - cy0 <= EPS {
+        out.push(base);
+        return;
+    }
+
+    if cy0 - by0 > EPS {
+        out.push(NSRect::new(
+            NSPoint::new(bx0, by0),
+            NSSize::new(bx1 - bx0, cy0 - by0),
+        ));
+    }
+    if by1 - cy1 > EPS {
+        out.push(NSRect::new(
+            NSPoint::new(bx0, cy1),
+            NSSize::new(bx1 - bx0, by1 - cy1),
+        ));
+    }
+    if cx0 - bx0 > EPS {
+        out.push(NSRect::new(
+            NSPoint::new(bx0, cy0),
+            NSSize::new(cx0 - bx0, cy1 - cy0),
+        ));
+    }
+    if bx1 - cx1 > EPS {
+        out.push(NSRect::new(
+            NSPoint::new(cx1, cy0),
+            NSSize::new(bx1 - cx1, cy1 - cy0),
+        ));
+    }
+}
+
+fn subtract_rects(bounds: NSRect, occluders: &[NSRect]) -> Vec<NSRect> {
+    if bounds.size.width <= 0.0 || bounds.size.height <= 0.0 {
+        return Vec::new();
+    }
+    let mut regions = vec![bounds];
+    for &cut in occluders {
+        if cut.size.width <= 0.0 || cut.size.height <= 0.0 {
+            continue;
+        }
+        let mut next = Vec::with_capacity(regions.len() + 3);
+        for region in regions {
+            subtract_rect(region, cut, &mut next);
+        }
+        regions = next;
+        if regions.is_empty() {
+            break;
+        }
+    }
+    regions
 }
 
 extern "C" fn handle_key_equivalent(this: &Object, _: Sel, native_event: id) -> BOOL {
@@ -4089,5 +4205,105 @@ mod tests {
     #[test]
     fn display_id_for_screen_returns_none_for_null_screen() {
         assert_eq!(display_id_for_screen(nil), None);
+    }
+}
+
+#[cfg(test)]
+mod gitviber_tests {
+    use super::*;
+
+    fn rect(x: f64, y: f64, w: f64, h: f64) -> NSRect {
+        NSRect::new(NSPoint::new(x, y), NSSize::new(w, h))
+    }
+
+    fn tuples(rects: &[NSRect]) -> Vec<(f64, f64, f64, f64)> {
+        rects
+            .iter()
+            .map(|r| (r.origin.x, r.origin.y, r.size.width, r.size.height))
+            .collect()
+    }
+
+    fn area(rects: &[NSRect]) -> f64 {
+        rects.iter().map(|r| r.size.width * r.size.height).sum()
+    }
+
+    fn intersects(a: NSRect, b: NSRect) -> bool {
+        let ax1 = a.origin.x + a.size.width;
+        let ay1 = a.origin.y + a.size.height;
+        let bx1 = b.origin.x + b.size.width;
+        let by1 = b.origin.y + b.size.height;
+        a.origin.x.max(b.origin.x) + 1e-6 < ax1.min(bx1)
+            && a.origin.y.max(b.origin.y) + 1e-6 < ay1.min(by1)
+    }
+
+    #[test]
+    fn subtract_rects_keeps_full_bounds_with_no_occluders() {
+        let bounds = rect(0.0, 0.0, 1200.0, 800.0);
+        let out = subtract_rects(bounds, &[]);
+        assert_eq!(tuples(&out), tuples(&[bounds]));
+    }
+
+    #[test]
+    fn subtract_rects_punches_center_hole_into_four_disjoint_strips() {
+        let bounds = rect(0.0, 0.0, 1000.0, 800.0);
+        let host = rect(200.0, 100.0, 600.0, 500.0);
+        let out = subtract_rects(bounds, &[host]);
+        assert_eq!(out.len(), 4);
+        assert!((area(&out) - (1000.0 * 800.0 - 600.0 * 500.0)).abs() < 1e-6);
+        for r in &out {
+            assert!(!intersects(*r, host));
+        }
+        for i in 0..out.len() {
+            for j in (i + 1)..out.len() {
+                assert!(!intersects(out[i], out[j]));
+            }
+        }
+    }
+
+    #[test]
+    fn subtract_rects_handles_corner_occluder_with_two_strips() {
+        let bounds = rect(0.0, 0.0, 1000.0, 800.0);
+        // Browser pane filling bottom-right (AppKit y=0 at bottom) below top chrome and right of sidebar.
+        let host = rect(250.0, 0.0, 750.0, 720.0);
+        let out = subtract_rects(bounds, &[host]);
+        assert_eq!(out.len(), 2);
+        assert!((area(&out) - (1000.0 * 800.0 - 750.0 * 720.0)).abs() < 1e-6);
+        for r in &out {
+            assert!(!intersects(*r, host));
+        }
+    }
+
+    #[test]
+    fn subtract_rects_returns_empty_when_fully_covered() {
+        let bounds = rect(0.0, 0.0, 800.0, 600.0);
+        let out = subtract_rects(bounds, &[rect(-10.0, -10.0, 900.0, 700.0)]);
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn subtract_rects_ignores_disjoint_and_empty_occluders() {
+        let bounds = rect(0.0, 0.0, 800.0, 600.0);
+        let out = subtract_rects(
+            bounds,
+            &[
+                rect(900.0, 0.0, 100.0, 100.0),
+                rect(100.0, 100.0, 0.0, 50.0),
+            ],
+        );
+        assert_eq!(tuples(&out), tuples(&[bounds]));
+    }
+
+    #[test]
+    fn subtract_rects_handles_multiple_split_occluders() {
+        let bounds = rect(0.0, 0.0, 1200.0, 800.0);
+        let left_host = rect(200.0, 0.0, 480.0, 700.0);
+        let right_host = rect(700.0, 0.0, 500.0, 700.0);
+        let out = subtract_rects(bounds, &[left_host, right_host]);
+        let expected = 1200.0 * 800.0 - 480.0 * 700.0 - 500.0 * 700.0;
+        assert!((area(&out) - expected).abs() < 1e-6);
+        for r in &out {
+            assert!(!intersects(*r, left_host));
+            assert!(!intersects(*r, right_host));
+        }
     }
 }

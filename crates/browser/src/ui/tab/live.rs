@@ -50,10 +50,11 @@ mod imp {
     use gitviber_ui::theme::AppTheme;
     use gpui::{
         canvas, div, img, prelude::FluentBuilder as _, px, relative, AnyElement, App, Bounds,
-        ClipboardItem, Context, Div, FocusHandle, FontWeight, InteractiveElement as _, IntoElement,
-        KeyUpEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-        ParentElement as _, PathPromptOptions, Pixels, PromptLevel, RenderImage, ScrollDelta,
-        ScrollWheelEvent, Stateful, StatefulInteractiveElement as _, Styled as _, Task, Window,
+        ClipboardItem, Context, CursorStyle, Div, FocusHandle, FontWeight, InteractiveElement as _,
+        IntoElement, KeyUpEvent, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent,
+        MouseUpEvent, ParentElement as _, PathPromptOptions, Pixels, PromptLevel, RenderImage,
+        ScrollDelta, ScrollWheelEvent, Stateful, StatefulInteractiveElement as _, Styled as _,
+        Task, Window,
     };
     use gpui_kit::assets::IconName;
     use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -80,6 +81,7 @@ mod imp {
         id: String,
         image: Option<Arc<RenderImage>>,
         scale: f32,
+        cursor: Cursor,
         focus: FocusHandle,
         _frames: Option<Task<()>>,
     }
@@ -347,6 +349,7 @@ mod imp {
                 id,
                 image: None,
                 scale: 1.,
+                cursor: Cursor::Arrow,
                 focus,
                 _frames: frames,
             });
@@ -357,6 +360,10 @@ mod imp {
             let Some(inspector) = self.live.inspector.as_mut() else {
                 return;
             };
+            let cursor = linux::cursor(&inspector.id);
+            if std::mem::replace(&mut inspector.cursor, cursor) != cursor {
+                cx.notify();
+            }
             let Some(f) = linux::take_frame(&inspector.id) else {
                 return;
             };
@@ -432,7 +439,7 @@ mod imp {
                         .w(px(size.width.0 as f32 / scale))
                         .h(px(size.height.0 as f32 / scale))
                 }));
-            let area = live_input(area, id.clone(), Cursor::Arrow, cx);
+            let area = live_input(area, id.clone(), inspector.cursor, cx);
             let bar = div()
                 .flex()
                 .items_center()
@@ -469,6 +476,32 @@ mod imp {
         }
     }
 
+    fn cursor_style(cursor: Cursor) -> CursorStyle {
+        match cursor {
+            Cursor::Arrow => CursorStyle::Arrow,
+            Cursor::Pointer => CursorStyle::PointingHand,
+            Cursor::Text => CursorStyle::IBeam,
+            Cursor::VerticalText => CursorStyle::IBeamCursorForVerticalLayout,
+            Cursor::Crosshair => CursorStyle::Crosshair,
+            Cursor::OpenHand => CursorStyle::OpenHand,
+            Cursor::ClosedHand => CursorStyle::ClosedHand,
+            Cursor::NotAllowed => CursorStyle::OperationNotAllowed,
+            Cursor::ResizeLeft => CursorStyle::ResizeLeft,
+            Cursor::ResizeRight => CursorStyle::ResizeRight,
+            Cursor::ResizeLeftRight => CursorStyle::ResizeLeftRight,
+            Cursor::ResizeUp => CursorStyle::ResizeUp,
+            Cursor::ResizeDown => CursorStyle::ResizeDown,
+            Cursor::ResizeUpDown => CursorStyle::ResizeUpDown,
+            Cursor::ResizeUpLeftDownRight => CursorStyle::ResizeUpLeftDownRight,
+            Cursor::ResizeUpRightDownLeft => CursorStyle::ResizeUpRightDownLeft,
+            Cursor::ResizeColumn => CursorStyle::ResizeColumn,
+            Cursor::ResizeRow => CursorStyle::ResizeRow,
+            Cursor::DragLink => CursorStyle::DragLink,
+            Cursor::DragCopy => CursorStyle::DragCopy,
+            Cursor::ContextMenu => CursorStyle::ContextualMenu,
+        }
+    }
+
     /// A live page's area handing page `id` the pointer, wheel and key ups (key downs go
     /// through `page_key`).
     fn live_input(
@@ -479,10 +512,10 @@ mod imp {
     ) -> Stateful<Div> {
         {
             let at = |p: gpui::Point<gpui::Pixels>| (f32::from(p.x) as f64, f32::from(p.y) as f64);
-            let area = match cursor {
-                Cursor::Arrow => area,
-                Cursor::Link => area.cursor_pointer(),
-                Cursor::Text => area.cursor_text(),
+            let area = if cursor == Cursor::Arrow {
+                area
+            } else {
+                area.cursor(cursor_style(cursor))
             };
             let (i1, i2, i3, i4, i5) = (id.clone(), id.clone(), id.clone(), id.clone(), id);
             area.on_mouse_move(cx.listener(move |_, e: &MouseMoveEvent, _, _| {
@@ -675,6 +708,55 @@ mod imp {
             assert_eq!(keyval("shift", None), 0);
             assert_eq!(keyval("capslock", None), 0);
             assert_eq!(keyval("", None), 0);
+        }
+
+        #[test]
+        fn cursor_style_maps_all_linux_browser_cursors() {
+            assert_eq!(cursor_style(Cursor::Arrow), CursorStyle::Arrow);
+            assert_eq!(cursor_style(Cursor::Pointer), CursorStyle::PointingHand);
+            assert_eq!(cursor_style(Cursor::Text), CursorStyle::IBeam);
+            assert_eq!(
+                cursor_style(Cursor::VerticalText),
+                CursorStyle::IBeamCursorForVerticalLayout
+            );
+            assert_eq!(cursor_style(Cursor::Crosshair), CursorStyle::Crosshair);
+            assert_eq!(cursor_style(Cursor::OpenHand), CursorStyle::OpenHand);
+            assert_eq!(cursor_style(Cursor::ClosedHand), CursorStyle::ClosedHand);
+            assert_eq!(
+                cursor_style(Cursor::NotAllowed),
+                CursorStyle::OperationNotAllowed
+            );
+            assert_eq!(cursor_style(Cursor::ResizeLeft), CursorStyle::ResizeLeft);
+            assert_eq!(cursor_style(Cursor::ResizeRight), CursorStyle::ResizeRight);
+            assert_eq!(
+                cursor_style(Cursor::ResizeLeftRight),
+                CursorStyle::ResizeLeftRight
+            );
+            assert_eq!(cursor_style(Cursor::ResizeUp), CursorStyle::ResizeUp);
+            assert_eq!(cursor_style(Cursor::ResizeDown), CursorStyle::ResizeDown);
+            assert_eq!(
+                cursor_style(Cursor::ResizeUpDown),
+                CursorStyle::ResizeUpDown
+            );
+            assert_eq!(
+                cursor_style(Cursor::ResizeUpLeftDownRight),
+                CursorStyle::ResizeUpLeftDownRight
+            );
+            assert_eq!(
+                cursor_style(Cursor::ResizeUpRightDownLeft),
+                CursorStyle::ResizeUpRightDownLeft
+            );
+            assert_eq!(
+                cursor_style(Cursor::ResizeColumn),
+                CursorStyle::ResizeColumn
+            );
+            assert_eq!(cursor_style(Cursor::ResizeRow), CursorStyle::ResizeRow);
+            assert_eq!(cursor_style(Cursor::DragLink), CursorStyle::DragLink);
+            assert_eq!(cursor_style(Cursor::DragCopy), CursorStyle::DragCopy);
+            assert_eq!(
+                cursor_style(Cursor::ContextMenu),
+                CursorStyle::ContextualMenu
+            );
         }
     }
 }

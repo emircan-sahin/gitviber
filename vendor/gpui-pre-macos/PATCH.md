@@ -82,3 +82,21 @@ went away without giving them back). Keys then reached GPUI only as key equivale
 (↵, ⌘V) worked, typed letters went nowhere, in every field and terminal, until a restart.
 
 The change: `acceptsFirstResponder` returns YES, so AppKit makes the clicked view first responder.
+
+## 6. Cursor rects exclude visible sibling views above `GPUIView` (`src/window.rs`)
+
+Why: `GPUIView`'s `resetCursorRects` registered a single cursor rect covering its entire `bounds`,
+including areas covered by sibling native views layered above it (browser `WKWebView` hosts and
+native media views). While the pointer is inside any cursor rect, AppKit keeps
+`[NSApp _cursorRectCursor]` non-nil; WebKit's `PageClientImpl::setCursor` returns early whenever
+`[NSApp _cursorRectCursor]` is non-nil, and `-[NSWindow disableCursorRects]` does not clear an
+already-entered cursor rect, so CSS cursors (`cursor: pointer`, `text`, `grab`, resize cursors,
+etc.) inside `WKWebView` never appeared.
+
+The change, in `reset_cursor_rects`: collect the frames of non-hidden, non-transparent sibling
+subviews positioned above `GPUIView` in its superview (`sibling_occluders`), subtract them from
+`GPUIView`'s `bounds` (`subtract_rects`), and call `addCursorRect:cursor:` only for the uncovered
+regions. When the pointer enters a sibling native view, it exits `GPUIView`'s cursor rect natively
+and AppKit clears `_cursorRectCursor`; when it leaves back to GPUI chrome, it re-enters
+`GPUIView`'s cursor rect and restores GPUI's cursor immediately. Tests: `window::gitviber_tests`
+(`cargo nextest run -p gpui-pre-macos gitviber`).
