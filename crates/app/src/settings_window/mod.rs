@@ -585,7 +585,7 @@ impl SettingsWindow {
     /// a Settings change first, registered at launch) the lines shown stay till its end tells.
     fn show_skill(&mut self, cx: &mut Context<Self>) {
         let s = Settings::get(cx);
-        if !IS_MAC || !s.browser_agent_control {
+        if !cfg!(any(target_os = "macos", target_os = "linux")) || !s.browser_agent_control {
             self.data.skill = None;
         } else if let Some(skill) = SkillStatus::get(cx) {
             self.data.skill = Some(skill_info(skill, s.browser_agent_skill));
@@ -1585,7 +1585,7 @@ mod tests {
 
     /// The skill's lines are the browser's latest sync's, redrawn as it or the switches change:
     /// Settings ran a sync of its own, read before the main window's write was done.
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[gpui_kit::test]
     fn the_skill_shown_is_the_browsers_latest_sync(cx: &mut gpui_kit::TestAppContext) {
         gitviber_ui::test_support::config_dir("settings-skill");

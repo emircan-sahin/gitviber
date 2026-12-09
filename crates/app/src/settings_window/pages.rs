@@ -1164,13 +1164,9 @@ fn minutes(n: u32) -> String {
 }
 
 pub fn browser(w: &SettingsWindow, cx: &App) -> Page {
-    if cfg!(target_os = "linux") {
+    if !cfg!(any(target_os = "macos", target_os = "linux")) {
         return Page::new().group(Group::new().item(Row::custom(|_, cx| {
-            note(
-                "The browser tab needs macOS for now. The settings here are for macOS, \
-                     where each tab has a browser of its own.",
-                cx,
-            )
+            note("The browser tab isn't available on this platform yet.", cx)
         })));
     }
     let s = Settings::get(cx);
