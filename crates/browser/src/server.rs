@@ -84,7 +84,8 @@ pub fn set_enabled(_: &Handle, _: bool) {}
 mod unix {
     use super::*;
     use gitviber_core::local_socket::{private_dir, serve_line};
-    use std::io::{ErrorKind, Write};
+    use std::io::{ErrorKind, Read, Write};
+    use std::net::Shutdown;
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::{UnixListener, UnixStream};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -124,10 +125,26 @@ mod unix {
         }
     }
 
+    /// Delivers a busy/rejection reply cleanly without spawning a worker thread or triggering
+    /// `EPIPE`/`ECONNRESET` on Linux Unix sockets when the peer is still writing its request.
     fn reject_busy(stream: &UnixStream, message: &str) {
+        const DRAIN_CAP: usize = 64 * 1024;
         let _ = stream.set_write_timeout(Some(Duration::from_millis(50)));
         if let Ok(line) = serde_json::to_string(&Reply::error(message)) {
             let _ = (&*stream).write_all((line + "\n").as_bytes());
+        }
+        // Keep the read half open while signaling write EOF so a client calling `write_all`
+        // before `read_line` completes both without `EPIPE` or `ECONNRESET`, then drain briefly
+        // until the peer closes (microseconds for normal clients, bounded for slow ones).
+        let _ = stream.shutdown(Shutdown::Write);
+        let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
+        let mut buf = [0u8; 4096];
+        let mut drained = 0usize;
+        while drained < DRAIN_CAP {
+            match (&*stream).read(&mut buf) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => drained += n,
+            }
         }
     }
 
@@ -476,20 +493,23 @@ mod unix {
                     state = cv.wait(state).unwrap();
                 }
             }
-            let busy: Reply = ask_line(
-                &sock,
-                &make_request(Some(1), "tok", "url", &[]),
-                Some(Duration::from_secs(2)),
-            )
-            .ok()
-            .unwrap();
-            assert!(
-                !busy.ok
-                    && busy
-                        .error
-                        .as_deref()
-                        .is_some_and(|e| e.contains("Too many concurrent"))
-            );
+            // Stress-test the busy rejection path 20 times to ensure zero EPIPE/ECONNRESET races.
+            for _ in 0..20 {
+                let busy: Reply = ask_line(
+                    &sock,
+                    &make_request(Some(1), "tok", "url", &[]),
+                    Some(Duration::from_secs(2)),
+                )
+                .ok()
+                .unwrap();
+                assert!(
+                    !busy.ok
+                        && busy
+                            .error
+                            .as_deref()
+                            .is_some_and(|e| e.contains("Too many concurrent"))
+                );
+            }
 
             // Release holders and verify recovery.
             {
