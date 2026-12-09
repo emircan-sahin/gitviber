@@ -48,10 +48,20 @@ vault's `.obsidian` folder.
 
 ## When agents use the browser
 
-Off until you turn it on in Settings → Browser, on macOS.
+Off until you turn it on in Settings → Browser (macOS, and Linux with WPE WebKit 2.54+).
 
 - **Tabs.** An agent's tabs each keep their cookies in memory, apart from yours, unless the agent
   asks for yours.
+- **Private handoff (`tab show --wait` and `--show`).** When an agent opens a tab for you or hands
+  one over for a sign-in, 2FA or CAPTCHA, the tab enters strict private mode: agent reads, actions,
+  session commands and network recording are paused until you click "Done — give back to agent".
+- **Sensitive fields and redaction.** Passwords, OTP/2FA, payment cards, API keys and
+  `data-sensitive` inputs are masked in snapshots and read-backs, `--secret <ENV>` fills secrets
+  from the environment without echoing them, and standalone JWTs, provider API keys,
+  `Bearer`/`Basic` credentials, cookies and WebSocket auth headers are redacted from agent output
+  unless `--reveal` is passed.
+- **Confirmation prompts.** By default, the agent skill asks before irreversible actions on external
+  sites; Settings → Browser → Skip confirmation prompts stays off unless you opt in.
 - **Your clipboard.** An agent never reads or writes it, and a page in its tab can't read it. A
   page's own Copy buttons write to a clipboard of the tab's instead: GitViber replaces the page's
   copy commands in every frame of the tab, and the page can't see how. That stops ordinary pages,

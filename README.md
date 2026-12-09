@@ -75,7 +75,25 @@ Turn it on in Settings → Browser: Claude Code and Codex learn the `gitviber br
   file uploads work.
 - **Sees what you'd see in DevTools.** The page as a tree it can act on, screenshots, the console,
   and every request with headers, bodies and WebSocket frames.
-- **You can step in.** Click or type in an agent's tab and it's yours, until you press Give back.
+- **You can step in, privately.** Click or type in an agent's tab and it's yours, or an agent can
+  hand off a login/2FA/CAPTCHA with `tab show --reason "..." --wait` — bringing the tab forward with
+  agent reads, actions and network recording paused until you press Give back. Sensitive fields,
+  `--secret <ENV>` values, tokens and cookies are redacted automatically.
+
+### Measured: GitViber Browser vs Chrome DevTools MCP
+
+Measured head-to-head on an Apple M2 Pro (macOS 26.7.3, `N = 5` runs, release build vs `chrome-devtools-mcp` v1.16.0 + Chrome 159 running in optimal `includeSnapshot` + `fill_form` mode):
+
+| Metric | GitViber Browser | Chrome DevTools MCP | Comparison |
+| --- | ---: | ---: | --- |
+| **Idle context tax** (browser unused) | 92 tok | 9,151 tok (37 tools) | **99.5× smaller** (-99.0%) |
+| **Upfront context tax** (browser used) | 2,343 tok | 9,151 tok | **3.9× fewer tokens** (-74.4%) |
+| **8-step workflow tokens** (`batch`, median) | 1,199 tok (3 calls) | 17,238 tok (11 calls) | **14.4× fewer tokens** (-93.0%) |
+| **8-step workflow wall time** (`batch`, median) | 842 ms | 1,570 ms | **1.9× faster** (`2.4×` faster action round-trip) |
+| **1 / 5 tabs idle RAM** (full process tree) | 143.8 / 333.4 MB | 321.9 / 879.1 MB | **2.2×–2.6× lower RAM** |
+| **5 active 60fps canvas tabs** (RAM / CPU) | 308.1 MB · 26.4% CPU | 776.0 MB · 72.8% CPU | **2.5× lower RAM · 2.8× lower CPU** |
+
+Chrome DevTools MCP remains the right tool when you need deep CDP performance traces, V8 heap snapshots, Lighthouse audits, CPU/network throttling emulation, or `--autoConnect` into your existing signed-in Chrome profile. [Full benchmark report & reproducible scripts →](scripts/browser-bench/REPORT.md)
 
 [More: agents driving the browser →](docs/FEATURES.md#agents-drive-the-browser)
 

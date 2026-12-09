@@ -158,9 +158,13 @@ reading.
 - Each pane of a split has a numbered title bar with its name, or the title its program sets.
   `⇧⌘←` / `⇧⌘→` page through them, and `⌘R` names one.
 - A split's tab shows a dot per pane in its agent's state, so an agent at work in another pane
-  stays in sight; hover the dots for a count ("2 agents working, 1 waiting for you"), and past
-  six panes they turn into a count per state. Zoomed to one pane (`⇧⌘↵`), the toolbar shows
-  which one it is.
+  stays in sight; the active tab marks its focused pane dot with a steady accent halo and upward
+  caret pointer (click any dot to focus that pane), hover the dots for a count ("2 agents working,
+  1 waiting for you"), and past six panes they turn into a count per state. Zoomed to one pane
+  (`⇧⌘↵`), the toolbar shows which one it is.
+- Toggling the left or right sidebar (`⌘B` / `⌥⌘B`) while the terminal is maximized opens the
+  sidebar beside the full-height terminal; focusing the code view or opening a file or diff tab
+  exits maximize.
 - In the terminal, `⌃⌘T` puts focus on the tab strip: `←` / `→` switch tabs, `⌥←` / `⌥→` move
   one, `⌘W` closes it, and `↵`, `Esc` or `⌃⌘T` again goes back to the pane.
 - The terminal has its own font, size, line height, cursor and scrollback in Settings. `⌘=` / `⌘−`
@@ -284,6 +288,15 @@ every command, and `gitviber browser help <command>` prints one alone (`help cli
   over. It is yours alone: no agent command reaches it, reading included, but `tab list`; its
   downloads are refused and the popups it opens are yours too. Three at a time a pane, three
   seconds apart. It works with Let agents use the browser off, and nothing else does then.
+- **Private human handoff.** When an agent hits a sign-in, 2FA or CAPTCHA on an existing tab, it
+  runs `tab show [name] [--reason <text>] [--wait] [--timeout <sec>]`: the tab comes to the front
+  even when Show agents' tabs is off, shows a privacy banner, notifies you if the window is
+  unfocused, and pauses agent reads, actions and network recording until you click Done — give back
+  to agent (after which the agent can save the session with `session save`).
+- **Confirmation prompts or autonomous mode.** By default, the agent skill instructs agents to ask
+  before irreversible actions on external sites; Settings → Browser → Skip confirmation prompts
+  (off by default) opts into autonomous multi-step workflows while keeping private `tab show --wait`
+  login handoff intact.
 - **Hide their tabs.** Settings → Browser → Show agents' tabs, off, leaves agent tabs out of the
   tab strip. They keep running and agents' commands still work on them; a tab you took stays in
   the strip, and turning it on brings the rest back.
@@ -293,9 +306,11 @@ every command, and `gitviber browser help <command>` prints one alone (`help cli
 
 **Keeps working, stays light**
 
-- **While GitViber is hidden or minimized,** an agent's tabs keep drawing. Settings → Browser →
-  Agent tabs drawing at once (4 to 24, 12 by default) sets how many; past it the one used longest
-  ago sleeps.
+- **While GitViber is hidden or minimized,** an agent's active tab keeps drawing while idle
+  offscreen sibling agent tabs in the same pane quiesce automatically, cutting background CPU and
+  RAM. Sleeping agent tabs suspend media playback and animations, and background agent tabs block
+  unsolicited autoplay. Settings → Browser → Agent tabs drawing at once (4 to 24, 12 by default)
+  sets how many stay awake; past it the one used longest ago sleeps.
 - **A tab nobody touched slows down** after ten minutes (`--idle` sets it), and one unused for an
   hour closes, unless it's on show. When the machine runs low on memory, hidden tabs give theirs back
   at once, all but the one you left last (that one too once memory is critical).
@@ -351,11 +366,21 @@ every command, and `gitviber browser help <command>` prints one alone (`help cli
   pass its right edge (the cause, not the containers they stretched), and on a phone or tablet a
   page with no `<meta name=viewport content="width=device-width">` gets one too: a real phone lays
   it out 980 px wide.
-- **DevTools for the agent.** `console` shows the page's lines, and `network` lists fetches, XHRs
-  and WebSockets, each in full with headers, bodies and WebSocket frames. The log stays in memory.
+- **Complex web apps.** `scroll` supports horizontal directions (`left`/`right`) and nested scroll
+  containers (`--in <ref|css>`), `click` adds `--force` and `--middle`/`--button`, `drag` supports
+  HTML5 `DragEvent`/`DataTransfer` on `draggable="true"` elements, `type --focused` types at the
+  active caret/selection without resetting it (rich editors and split OTP inputs), `wait --gone`
+  waits for an element to disappear, `dialogs accept [text]` answers `window.prompt()` with custom
+  text, and open portals/popovers (`dialog[open]`, `:popover-open`, menus, listboxes) stay visible
+  in viewport snapshots.
+- **DevTools for the agent.** `console` shows the page's lines (`--filter`, `--json`), and
+  `network` lists fetches, XHRs and WebSockets, each in full with headers, bodies and WebSocket
+  frames. The log stays in memory.
 - **Safe by default.** Page text comes back between marks naming its origin so an agent can tell it
-  from your instructions, and tokens, keys and passwords in addresses, headers and bodies are
-  hidden unless `--reveal`.
+  from your instructions. Sensitive fields (passwords, OTP/2FA, payment cards, API keys,
+  `data-sensitive`) are masked in snapshots and read-backs, `--secret <ENV>` fills values from the
+  environment without exposing them, and standalone JWTs, provider API keys, `Bearer`/`Basic`
+  credentials, WebSocket auth frames, and cookies are redacted unless `--reveal`.
 
 ### Teaching agents the command
 
@@ -515,7 +540,11 @@ worktree.
 
 - **Themes.** Eleven color themes for the whole app, from Nord and Catppuccin to Solarized, a dark
   and a light one to follow the system, and 24 syntax themes.
-- **Type and scale.** Your own interface font, code font, terminal font and interface scale.
+- **Type, zoom and scale.** Trackpad pinch-to-zoom works smoothly across GitHub pull request and
+  issue views, code/diff views, the terminal, Markdown previews and the workspace. Settings →
+  Appearance → Zoom & Text Size puts App zoom, Code & diff size, Terminal size, Reading & Markdown
+  size and a one-click Reset all sizes button in one place, alongside your interface, code and
+  terminal font choices.
 - **Transparency.** On macOS a see-through window, with its opacity yours to set and the desktop
   blurred behind it if you like; Terminal too lets it show through the terminal.
 - **Projects.** The top bar's project list has a filter, pins, folders you name, and last opened or

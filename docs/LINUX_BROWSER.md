@@ -199,8 +199,9 @@ before release.
   has no gpui input handler yet, so only typed keys reach the page. Composed text needs an
   `EntityInputHandler` that hands it on without doubling what `page_key` sends; check it on a
   real machine with an IME.
-- The cursor follows WebKit's hit test (link, text field, else arrow): no I-beam over plain text,
-  no resize cursors. Exact shapes need a WPEView subclass.
+- Settled: native cursor shapes are hooked via `WPEViewClass::{set_cursor_from_name, set_cursor_from_bytes}`
+  for both pages and Web Inspector, mapping all 21 GPUI cursor shapes (`pointer`, `text`, `grab`,
+  resize cursors, `not-allowed`, etc.).
 - The file chooser goes through gpui's `prompt_for_paths` (xdg-desktop-portal). The container
   has no portal, so there it cancels; check it on a real desktop.
 - gpui's own dialog on Linux (alert, confirm, and the app's other prompts) takes no Enter or
