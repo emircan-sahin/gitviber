@@ -10,11 +10,19 @@ on GitHub are its section below.
 
 - **Built-in browser tabs and agent browser control on Linux.** Powered by WPE WebKit 2.54+ loaded at run time (recommended by `.deb`/`.rpm`; the app starts cleanly without it), with offscreen frames drawn in GPUI, persistent cookies, user and agent downloads, inline Web Inspector, element picker, reader mode, device mode, full `gitviber browser` CLI support (isolated sessions, JS eval, screenshots, trusted input, network/console logs, uploads, clipboard isolation), automatic crash recovery, and memory-pressure tab parking.
 - **Open In finds your editors and terminals on Linux.** VS Code, Cursor, Zed, Sublime Text, the JetBrains IDEs and the common terminals (GNOME Terminal, Konsole, kitty, Alacritty, WezTerm, Ghostty, foot) are found on your PATH and open the project or a file at its line.
+- **Faster named tabs and filtered console output for agents.** `gitviber browser tab new` now accepts `-i`/`--snapshot` and `-u` (matching `open`, saving a turn on named tabs), and `gitviber browser console` supports `--filter <text>` and structured `--json` output.
+
+### Changed
+
+- **Faster repository refreshes, diffs, and file trees.** Parallelized repository refresh and diff reads, combined redundant git status/diff-tree/cat-file calls, and removed hot-path allocations in diff emphasis and file tree sorting.
+- **Lighter `gitviber-browser` agent skill.** Trimmed the skill frontmatter and deduplicated rules so every agent session loads fewer tokens while keeping all browser guidance intact.
 
 ### Fixed
 
+- **Split terminal panes stay balanced when splitting, exiting, or minimizing.** Adding panes in a split now scales existing panes proportionally instead of halving only the newest pane, closing or unzooming a pane restores balanced widths cleanly, zoom stays per-tab, and a divider drag cancels if focus leaves the window or a pane closes.
 - **Desktop notifications work on Linux.** They go to the desktop's notification service; before, nothing was posted and Send Test failed.
 - **An address you're typing in a browser tab stays when you switch to another window.** Leaving GitViber to copy a link put the page's address back over what you had typed.
+- **Browser agent tabs on macOS and web-component pages behave cleanly.** `--show` and user-taken tabs keep clipboard access across navigations and open popups visibly, closed WebViews release snapshot timers and script handlers promptly, `type`/`focus`/`aria-labelledby`/`aria-controls`/`dialogs`/synthetic `press` handle shadow DOM and same-origin iframes, and `batch` no longer aborts on non-target text resembling refs or coordinates.
 
 ## [0.1.29] - 2026-12-01
 
