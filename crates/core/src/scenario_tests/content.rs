@@ -442,3 +442,29 @@ fn two_files_of_the_working_tree_diff_against_each_other() {
     .unwrap();
     assert!(!outside.original.exists);
 }
+
+/// A plain folder has no HEAD: an image's before is the file itself, as its text diff's is, so
+/// it doesn't show as added.
+#[test]
+fn a_plain_folders_image_is_its_own_before() {
+    use std::sync::Arc;
+    let sb = Sandbox::new("plainmedia");
+    let dir = sb.path("plain");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("pic.png"), b"\x89PNG").unwrap();
+    let core = crate::Core::new(Arc::new(|_| {}));
+    *core.repo.lock().unwrap() = Some(dir.canonicalize().unwrap());
+    let side = |original| {
+        crate::api::files::media(
+            &core,
+            "worktree".into(),
+            "pic.png".into(),
+            None,
+            None,
+            None,
+            original,
+        )
+    };
+    assert_eq!(side(true).unwrap(), b"\x89PNG");
+    assert_eq!(side(false).unwrap(), b"\x89PNG");
+}

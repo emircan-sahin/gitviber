@@ -54,6 +54,9 @@ pub struct MediaView {
     /// A PDF's, a video's or a song's native viewer (macOS); None draws the open-elsewhere card.
     #[cfg(target_os = "macos")]
     native: Option<crate::native_media::NativeMedia>,
+    /// The file as the native viewer opened it.
+    #[cfg(target_os = "macos")]
+    stamp: Option<crate::raster::Stamp>,
     _subs: Vec<gpui_kit::Subscription>,
     _live: Live,
 }
@@ -95,6 +98,8 @@ impl MediaView {
         MediaView {
             #[cfg(target_os = "macos")]
             native: crate::native_media::NativeMedia::open(&path, kind),
+            #[cfg(target_os = "macos")]
+            stamp: stamp(&path),
             path,
             kind,
             image,
@@ -109,11 +114,29 @@ impl MediaView {
         self.image.as_ref()
     }
 
-    /// The file changed on disk: an image is read again.
+    /// The file changed on disk: an image is read again, a native viewer opens it again. A
+    /// repo change that left the file as it was keeps the viewer, and where it was played to.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         if let Some(image) = &self.image {
             image.update(cx, |i, cx| i.reload(cx));
         }
+        #[cfg(target_os = "macos")]
+        if self.image.is_none() {
+            let now = stamp(&self.path);
+            if now != self.stamp {
+                self.stamp = now;
+                self.native = crate::native_media::NativeMedia::open(&self.path, self.kind);
+                cx.notify();
+            }
+        }
+    }
+
+    /// Whether a native viewer shows the file, placed from this view's paint.
+    pub fn is_native(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        return self.native.is_some();
+        #[cfg(not(target_os = "macos"))]
+        false
     }
 
     #[cfg(target_os = "macos")]
@@ -151,6 +174,13 @@ impl MediaView {
     pub fn focus_handle(&self) -> &FocusHandle {
         &self.focus
     }
+}
+
+#[cfg(target_os = "macos")]
+fn stamp(path: &Path) -> Option<crate::raster::Stamp> {
+    std::fs::metadata(path)
+        .ok()
+        .map(|m| crate::raster::stamp(&m))
 }
 
 impl Render for MediaView {

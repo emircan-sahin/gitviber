@@ -355,7 +355,9 @@ impl StackedDiff {
                 .set_top(self.scroll.top() + (base + extra - before));
         }
         self.dirty = true;
-        cx.notify();
+        // Measured while the list prepaints, when gpui drops a notify: told past the frame.
+        let me = cx.entity_id();
+        cx.defer(move |cx| cx.notify(me));
     }
 
     fn next_id(&mut self) -> u64 {
@@ -1295,14 +1297,22 @@ impl StackedDiff {
         let slot = &self.slots[f];
         let (text, action): (String, Option<&'static str>) = match &slot.body {
             Body::Failed(e) => (format!("Could not load: {e}"), None),
-            Body::Ready(_) if is_media(&slot.file.source.path) => {
+            // Before the media check: an image not downloaded can't be compared until it is.
+            Body::Ready(l)
+                if l.data.placeholder.is_some()
+                    && (l.data.old.lfs_missing.is_some() || l.data.new.lfs_missing.is_some()) =>
+            {
+                (
+                    l.data.placeholder.clone().unwrap_or_default(),
+                    Some("Download with Git LFS"),
+                )
+            }
+            // Only what the opened file shows as pictures; a video there is a binary file too.
+            Body::Ready(_) if crate::image::image_format(&slot.file.source.path).is_some() => {
                 ("Open the file to compare its versions".into(), Some("Open"))
             }
             Body::Held { lines } => (format!("A large diff, {lines} lines"), Some("Show")),
             Body::Ready(l) => match &l.data.placeholder {
-                Some(p) if l.data.old.lfs_missing.is_some() || l.data.new.lfs_missing.is_some() => {
-                    (p.clone(), Some("Download with Git LFS"))
-                }
                 Some(p) => (p.clone(), None),
                 None => (
                     format!("A large diff, {} lines", l.items.len()),

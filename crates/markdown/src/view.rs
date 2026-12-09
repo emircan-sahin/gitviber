@@ -207,11 +207,15 @@ impl MarkdownView {
     }
 
     /// Shows other text (the file changed on disk); the scroll position stays where it can.
+    /// Images that changed on disk since, or failed, are read again.
     pub fn set_source(&mut self, source: &str, cx: &mut Context<Self>) {
         self.reveal = None;
         self.toggled.clear();
         self.state
             .update(cx, |state, cx| state.set_text(source, cx));
+        if self.images.update(cx, |images, cx| images.refresh(cx)) {
+            cx.notify();
+        }
     }
 
     /// Scrolls to where `range` of the markdown renders (an inline view: the `gpui::list` it's

@@ -13,8 +13,8 @@ use gitviber_ui::keymap::media;
 use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::component::v_flex;
 use gpui_kit::{
-    AnyElement, Corners, CursorStyle, Hsla, InteractiveElement as _, KeyDownEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, PinchEvent, ScrollWheelEvent, canvas, fill, point,
+    AnyElement, Corners, CursorStyle, EntityId, Hsla, InteractiveElement as _, KeyDownEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, PinchEvent, ScrollWheelEvent, canvas, fill, point,
     prelude::FluentBuilder as _, relative, rgb,
 };
 use std::time::Duration;
@@ -62,11 +62,18 @@ struct Layer {
     checker: Option<(Option<Hsla>, Hsla)>,
     room: Rc<Cell<Bounds<Pixels>>>,
     painted: Rc<Cell<bool>>,
+    view: EntityId,
 }
 
 impl Layer {
-    fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window) {
-        self.room.set(bounds);
+    fn paint(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+        // The view sizes its pictures from the room in render; a new room (the first paint, a
+        // resize) is only known here, so it renders again, or nothing is decoded until some
+        // other change redraws it. Deferred: gpui drops a notify sent while it paints.
+        if self.room.replace(bounds).size != bounds.size {
+            let view = self.view;
+            cx.defer(move |cx| cx.notify(view));
+        }
         self.painted.set(true);
         let f = Frame {
             room: (bounds.size.width.into(), bounds.size.height.into()),
@@ -159,6 +166,7 @@ impl ImageCompare {
     pub(super) fn drop_crops(&mut self, cx: &mut App) {
         self.asked = [None, None];
         self._crop = Task::ready(());
+        self.crop_job.fetch_add(1, Ordering::Relaxed);
         for crop in self.crops.iter_mut().filter_map(Option::take) {
             // Dropped once this update is over: the window it runs in is out of the app's list
             // until then, and would keep the picture.
@@ -487,16 +495,20 @@ impl ImageCompare {
                 Some((i, job))
             })
             .collect();
+        // Dropping the last task stops it waiting, not a decode it began: a big photo panned in
+        // short moves would decode in full again and again, at once.
+        let ticket = self.crop_job.fetch_add(1, Ordering::Relaxed) + 1;
         if jobs.is_empty() {
             self._crop = Task::ready(());
             return;
         }
-        let svg = cx.svg_renderer();
+        let (svg, current) = (cx.svg_renderer(), self.crop_job.clone());
         self._crop = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(SETTLE).await;
             let drawn = cx
                 .background_spawn(async move {
                     jobs.into_iter()
+                        .take_while(|_| current.load(Ordering::Relaxed) == ticket)
                         .filter_map(|(i, job)| match job {
                             Job::Svg(text, part, (w, h)) => {
                                 let text = crate::model::svg::crop(&text, part, (w, h))?;
@@ -540,6 +552,7 @@ impl ImageCompare {
         overlay: bool,
         clip: Option<(f32, f32)>,
         checker: Option<(Option<Hsla>, Hsla)>,
+        view: EntityId,
     ) -> Option<AnyElement> {
         let Side::Ready(v) = &self.sides[i] else {
             return None;
@@ -563,11 +576,12 @@ impl ImageCompare {
                 self.rooms[i].clone()
             },
             painted: self.painted.clone(),
+            view,
         };
         Some(
             canvas(
                 |_, _, _| {},
-                move |bounds, _, window, _| layer.paint(bounds, window),
+                move |bounds, _, window, cx| layer.paint(bounds, window, cx),
             )
             .absolute()
             .size_full()
@@ -757,7 +771,13 @@ impl ImageCompare {
                             _ => {
                                 let view = cx.weak_entity();
                                 self.room(cell, i, false, cx)
-                                    .children(self.layer(i, false, None, Some(checker)))
+                                    .children(self.layer(
+                                        i,
+                                        false,
+                                        None,
+                                        Some(checker),
+                                        cx.entity_id(),
+                                    ))
                                     .context_menu(move |menu, _, cx| match view.upgrade() {
                                         Some(v) => {
                                             v.read(cx).copy_menu(Some(i), menu, view.clone())
@@ -774,8 +794,8 @@ impl ImageCompare {
                 let d = self.divider;
                 let el = div().id("image-stage").relative().flex_1().min_h_0().m_4();
                 self.room(el, 1, true, cx)
-                    .children(self.layer(0, true, Some((0., d)), Some(checker)))
-                    .children(self.layer(1, true, Some((d, 1.)), Some(checker)))
+                    .children(self.layer(0, true, Some((0., d)), Some(checker), cx.entity_id()))
+                    .children(self.layer(1, true, Some((d, 1.)), Some(checker), cx.entity_id()))
                     .child(
                         div()
                             .absolute()
@@ -810,13 +830,13 @@ impl ImageCompare {
             ImageMode::Onion => {
                 let el = div().id("image-stage").relative().flex_1().min_h_0().m_4();
                 self.room(el, 1, true, cx)
-                    .children(self.layer(0, true, None, Some(checker)))
+                    .children(self.layer(0, true, None, Some(checker), cx.entity_id()))
                     .child(
                         div()
                             .absolute()
                             .size_full()
                             .opacity(self.opacity)
-                            .children(self.layer(1, true, None, None)),
+                            .children(self.layer(1, true, None, None, cx.entity_id())),
                     )
                     .map(|el| self.stage_menu(el, cx))
             }

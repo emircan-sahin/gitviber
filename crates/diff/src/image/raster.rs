@@ -269,6 +269,11 @@ impl Player {
         std::thread::Builder::new()
             .name("gitviber-frames".into())
             .spawn(move || {
+                // Turned as `probe` measured it, or it's stretched into the turned box.
+                let orientation = reader(&bytes)
+                    .and_then(|r| r.into_decoder().map_err(err))
+                    .and_then(|mut d| d.orientation().map_err(err))
+                    .unwrap_or(Orientation::NoTransforms);
                 loop {
                     let Some(all) = animation(&bytes) else { return };
                     let mut shown = false;
@@ -280,7 +285,9 @@ impl Player {
                         } else {
                             delay
                         };
-                        let image = render_image(shrunk(frame.into_buffer(), size));
+                        let mut turned = DynamicImage::ImageRgba8(frame.into_buffer());
+                        turned.apply_orientation(orientation);
+                        let image = render_image(shrunk(turned.into_rgba8(), size));
                         // The view is gone.
                         if tx.send((image, delay)).is_err() {
                             return;

@@ -28,7 +28,11 @@ const MAX_BYTES: u64 = 256 << 20;
 
 /// The file's length and modification time, as read: a refresh that finds them the same
 /// decodes nothing.
-type Stamp = (u64, Option<SystemTime>);
+pub(crate) type Stamp = (u64, Option<SystemTime>);
+
+pub(crate) fn stamp(meta: &std::fs::Metadata) -> Stamp {
+    (meta.len(), meta.modified().ok())
+}
 
 /// What a whole-image request gives back.
 enum Whole {
@@ -77,7 +81,7 @@ impl Zoomable for ImagePreview {
 /// The file's stamp and what its header says; None while it's still `known`.
 fn read(path: &Path, known: Option<Stamp>) -> Option<(Option<Stamp>, Result<Probe, String>)> {
     let meta = std::fs::metadata(path);
-    let stamp = meta.as_ref().ok().map(|m| (m.len(), m.modified().ok()));
+    let stamp = meta.as_ref().ok().map(stamp);
     if stamp.is_some() && stamp == known {
         return None;
     }

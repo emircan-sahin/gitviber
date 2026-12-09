@@ -22,6 +22,7 @@ use gpui_kit::{
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 /// The image formats the compare view decodes.
@@ -133,6 +134,8 @@ pub struct ImageCompare {
     /// The part on screen of a zoomed side, drawn sharp, and what the last one asked for was.
     crops: [Option<stage::Crop>; 2],
     asked: [Option<stage::CropKey>; 2],
+    /// Bumped as a crop job is replaced: one already decoding skips the sides it hasn't begun.
+    crop_job: Arc<AtomicU64>,
     /// The size each image side's whole picture was last asked at.
     sized: [Option<(u32, u32)>; 2],
     /// An animated side's frames, and when its next one is due.
@@ -181,6 +184,7 @@ impl ImageCompare {
             rooms: Default::default(),
             crops: [None, None],
             asked: [None, None],
+            crop_job: Arc::default(),
             sized: [None, None],
             players: [None, None],
             painted: Rc::default(),
@@ -269,9 +273,16 @@ impl ImageCompare {
             if let Side::Ready(old) = std::mem::replace(&mut self.sides[i], side)
                 && let Some(image) = old.image
             {
-                // Dropped once this update is over: the window it runs in is out of the app's list
-                // until then, and would keep the picture.
-                cx.defer(move |cx| cx.drop_image(image, None));
+                match &mut self.sides[i] {
+                    // A new version as big as the last shows the last until its own is decoded,
+                    // not an empty checkerboard.
+                    Side::Ready(new) if new.image.is_none() && new.natural == old.natural => {
+                        new.image = Some(image)
+                    }
+                    // Dropped once this update is over: the window it runs in is out of the app's
+                    // list until then, and would keep the picture.
+                    _ => cx.defer(move |cx| cx.drop_image(image, None)),
+                }
             }
             self.sized[i] = None;
             self._sized[i] = Task::ready(());
@@ -333,6 +344,13 @@ impl ImageCompare {
                                 }),
                                 Err(e) => Side::Failed(e),
                             },
+                            // There, but not to be shown: say why, not "Not on this side".
+                            Err(e)
+                                if e.starts_with("LFS object not downloaded")
+                                    || e.contains("too large") =>
+                            {
+                                Side::Failed(e)
+                            }
                             // A side that isn't there (added, deleted) reads as an error.
                             Err(_) => Side::Missing,
                         }
