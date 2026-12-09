@@ -482,8 +482,8 @@ pub fn program_status(data: &str) -> Option<AgentState> {
     }
     match state? {
         "working" => Some(AgentState::Working),
-        "blocked" => Some(AgentState::Waiting),
-        "done" | "idle" | "error" => Some(AgentState::Idle),
+        "blocked" | "waiting" => Some(AgentState::Waiting),
+        "done" | "idle" | "error" | "failed" => Some(AgentState::Idle),
         _ => None,
     }
 }
@@ -1376,6 +1376,8 @@ mod tests {
             ("state=done:app=x:title=aGk=", Some(Idle)),
             ("state=idle", Some(Idle)),
             ("state=error:msg=Ym9vbQ==", Some(Idle)),
+            ("state=waiting:app=agy", Some(Waiting)),
+            ("state=failed:app=agy", Some(Idle)),
             ("state=clear:app=claude-code", None),
             ("state=working:app=claude-code:id=2", None),
             ("state=later", None),

@@ -732,9 +732,10 @@ pub fn terminal(cx: &App) -> Page {
         segmented(
             "resume",
             "Resume agents on restore",
-            "A terminal restored from last session that was running Claude Code, Gemini CLI or \
-             opencode gets the command that resumes its conversation: typed at the prompt for you \
-             to run with Enter, or run at once. An agent you exited isn't resumed.",
+            "A terminal restored from last session that was running Claude Code, Gemini CLI, \
+             Codex, opencode or Antigravity CLI gets the command that resumes its conversation: \
+             typed at the prompt for you to run with Enter, or run at once. An agent you exited \
+             isn't resumed.",
             vec![
                 ("type".into(), "Type it".into()),
                 ("run".into(), "Run it".into()),
@@ -1361,7 +1362,7 @@ pub fn browser(w: &SettingsWindow, cx: &App) -> Page {
             }
         }
         agents.push(switch(
-            "Teach Claude Code and Codex (skill)",
+            "Teach Claude Code, Codex and Antigravity CLI (skill)",
             hint,
             |s| s.browser_agent_skill,
             |s, v| s.browser_agent_skill = v,
@@ -1475,15 +1476,69 @@ pub fn browser(w: &SettingsWindow, cx: &App) -> Page {
             |s| s.browser_console,
             |s, v| s.browser_console = v,
         )),
-        Group::new().title("Data").item(action(
-            "clear-browsing",
-            "Browsing data",
-            "The browser tabs keep their own cookies, site storage and cache, apart from \
-             GitViber's settings. Chrome's sign-ins and cookies don't carry over: the tabs are \
-             WebKit, as Safari is.",
-            "Clear Browsing Data…",
-            |window, cx| window.dispatch_action(Box::new(browser_cmds::ClearData), cx),
-        )),
+        Group::new().title("Data").items([
+            action(
+                "clear-browsing",
+                "Browsing data",
+                "The browser tabs keep their own cookies, site storage and cache, apart from \
+                 GitViber's settings. Saved agent sessions are encrypted at rest (AES-256-GCM) \
+                 and also cleared here.",
+                "Clear Browsing Data…",
+                |window, cx| window.dispatch_action(Box::new(browser_cmds::ClearData), cx),
+            ),
+            Row::custom(|_, cx| {
+                const IMPORT_CMD: &str =
+                    "gitviber browser session import <name> <cookies.json> --delete-source";
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .w_full()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().flex_1().min_w_0().child(note(
+                                "How to import logins from Chrome, Safari, Firefox, Edge, Brave or \
+                                 Arc:\n\
+                                 1. Export the site's cookies as JSON (e.g. Cookie-Editor or \
+                                 EditThisCookie extension → Export → JSON, or Playwright \
+                                 storageState).\n\
+                                 2. In any Browser tab, click the lock icon (Sessions) → \"Import \
+                                 Cookies JSON…\", or run the command below (`--delete-source` \
+                                 deletes the plaintext export right after encrypting).\n\
+                                 3. Logins handed back via \"Done — give back to agent\" are also \
+                                 auto-saved encrypted (AES-256-GCM) and updated on tab close.",
+                                cx,
+                            )))
+                            .child(
+                                Button::new("copy-session-import")
+                                    .small()
+                                    .outline()
+                                    .label("Copy")
+                                    .on_click(move |_, _, cx| {
+                                        cx.write_to_clipboard(
+                                            gpui_kit::ClipboardItem::new_string(IMPORT_CMD.into()),
+                                        );
+                                        crate::help::toast(
+                                            gitviber_ui::workspace::Toast::success(
+                                                "Replace <name> and <cookies.json> in a GitViber terminal.",
+                                            )
+                                            .title("Copied"),
+                                            cx,
+                                        );
+                                    }),
+                            ),
+                    )
+                    .child(pre(IMPORT_CMD, cx))
+                    .into_any_element()
+            })
+            .keywords([
+                "session", "cookie", "cookies", "import", "export", "chrome", "safari", "firefox",
+                "json", "encrypt",
+            ]),
+        ]),
     ])
 }
 

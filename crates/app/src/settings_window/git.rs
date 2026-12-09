@@ -866,7 +866,7 @@ pub fn review(w: &SettingsWindow, cx: &App) -> Page {
                              question, or Skip, then opens a new terminal tab where Claude Code \
                              starts with that part of the review and the question sent, with this \
                              page's model and effort; Send to Agent sends a risk right away. \
-                             codex, opencode and pi start with it on the clipboard.",
+                             codex, agy, opencode and pi start with it on the clipboard.",
                         cx,
                     ))
                     .child(disclosure("review-prompt", 1, open, &weak))

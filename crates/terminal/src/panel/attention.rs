@@ -573,15 +573,27 @@ impl TerminalPanel {
     pub(super) fn apply_agent(
         &mut self,
         id: PaneId,
-        read: Option<PaneAgent>,
+        mut read: Option<PaneAgent>,
         live: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(slot) = self.panes.get(&id) else {
+        let Some(slot) = self.panes.get_mut(&id) else {
             return;
         };
+        let mut applied_pending = false;
+        if let Some(agent) = read.as_mut() {
+            if !live
+                && agent.state.is_none()
+                && let Some(pending) = slot.pending_state.take()
+            {
+                agent.state = Some(pending);
+                applied_pending = true;
+            }
+        } else {
+            slot.pending_state = None;
+        }
         let prev = slot.agent.clone();
-        let next = next_agent(prev.as_ref(), read, live);
+        let next = next_agent(prev.as_ref(), read, live || applied_pending);
         if !next.changed && next.note.is_none() {
             return;
         }
@@ -593,6 +605,9 @@ impl TerminalPanel {
         }
         if next.agent.as_ref().map(|a| &a.name) != prev.as_ref().map(|a| &a.name) {
             slot.in_band = false;
+        }
+        if applied_pending {
+            slot.in_band = true;
         }
         slot.agent = next.agent.clone();
         // Woken (its background shell exited) before its finish was seen: that news is old, and
@@ -712,11 +727,13 @@ impl TerminalPanel {
                     cx,
                 )
             }
-            None if slot.asked.is_none_or(|t| t.elapsed() >= AGENT_ASK_GAP) => {
-                slot.asked = Some(std::time::Instant::now());
-                self.refresh_agents(Some(vec![id]), cx)
+            None => {
+                slot.pending_state = Some(state);
+                if slot.asked.is_none_or(|t| t.elapsed() >= AGENT_ASK_GAP) {
+                    slot.asked = Some(std::time::Instant::now());
+                    self.refresh_agents(Some(vec![id]), cx);
+                }
             }
-            None => {}
         }
     }
 
@@ -747,6 +764,9 @@ impl TerminalPanel {
 
     /// The shell prompts again: the agent there exited, and isn't one to resume.
     pub(super) fn agent_prompted(&mut self, id: PaneId, cx: &mut Context<Self>) {
+        if let Some(slot) = self.panes.get_mut(&id) {
+            slot.pending_state = None;
+        }
         if self.panes.get(&id).is_some_and(|s| s.agent.is_some()) {
             self.apply_agent(id, None, false, cx);
             // So core stops watching its state file.

@@ -108,6 +108,9 @@ struct PaneSlot {
     /// Its agent reports its state in-band, in order with its output: its state file's changes,
     /// read on another thread, can arrive out of turn and only say it's gone.
     in_band: bool,
+    /// An in-band OSC 7501 state reported before the async process walk identified the agent;
+    /// applied as soon as `refresh_agents` discovers it so the initial state isn't dropped.
+    pending_state: Option<crate::agent::AgentState>,
     /// When an in-band report last asked which agent runs here: ssh or an agent not in the table
     /// reports on and on, and a lookup is a process walk.
     asked: Option<std::time::Instant>,
@@ -1086,6 +1089,7 @@ impl TerminalPanel {
                 told: false,
                 agent: None,
                 in_band: false,
+                pending_state: None,
                 asked: None,
                 since: 0.,
                 history_file: None,

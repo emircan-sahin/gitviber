@@ -163,5 +163,40 @@
       "-h", "--help", "-V", "--version",
       "apply", "a", "app-server", "cloud", "completion", "debug", "e", "exec", "login", "logout", "mcp", "mcp-server", "sandbox"
     ]
+  },
+  {
+    "name": "Antigravity CLI",
+    "note": "1.5.x, native binary (argv[0] \"agy\"). Reports live status over OSC 7501 (working, blocked, done, error). Conversations live in ~/.gemini/antigravity-cli/conversations/<uuid>.db (SQLite), so `--continue` resumes the most recent conversation.",
+    "programs": ["agy"],
+    "session": { "kind": "continue" },
+    "resume": ["agy", "{flags}", "--continue"],
+    "flags": {
+      "--add-dir": "1",
+      "--agent": "1",
+      "--conversation": "?",
+      "--effort": "1",
+      "-i": "1",
+      "--input-format": "1",
+      "--json-schema": "1",
+      "--log-file": "1",
+      "--mode": "1",
+      "--model": "1",
+      "--output-format": "1",
+      "-p": "1",
+      "--print": "1",
+      "--print-timeout": "1",
+      "--project": "1",
+      "--prompt": "1",
+      "--prompt-interactive": "1",
+      "-r": "?",
+      "--resume": "?",
+      "--settings": "1"
+    },
+    "drop": ["-c", "--continue", "-r", "--resume", "--conversation", "-i", "--prompt-interactive", "--new-project"],
+    "skip": [
+      "-p", "--print", "--prompt", "-h", "--help", "-v", "--version",
+      "acp", "agent", "agents", "changelog", "conversations", "help", "install", "mcp", "mic-serve",
+      "models", "plugin", "plugins", "remote-control", "update", "usage"
+    ]
   }
 ]

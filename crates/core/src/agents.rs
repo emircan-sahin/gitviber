@@ -739,7 +739,16 @@ mod tests {
     #[test]
     fn the_table_parses_and_refuses_a_field_it_doesnt_know() {
         let names: Vec<&str> = adapters().iter().map(|a| a.name.as_str()).collect();
-        assert_eq!(names, ["Claude Code", "Gemini CLI", "opencode", "Codex"]);
+        assert_eq!(
+            names,
+            [
+                "Claude Code",
+                "Gemini CLI",
+                "opencode",
+                "Codex",
+                "Antigravity CLI"
+            ]
+        );
         for a in adapters() {
             assert!(
                 a.resume.iter().filter(|w| *w == "{flags}").count() == 1,
@@ -829,8 +838,8 @@ mod tests {
 
     #[test]
     fn the_other_agents_resume_their_own_way() {
-        let [_, gemini, opencode, codex] = adapters() else {
-            panic!("four agents");
+        let [_, gemini, opencode, codex, agy] = adapters() else {
+            panic!("five agents");
         };
         let resume = |a: &Adapter, input: &[&str], id: Option<&str>| rewrite(a, &args(input), id);
         assert_eq!(
@@ -858,6 +867,23 @@ mod tests {
             Some("codex resume --last --full-auto -m o3")
         );
         assert_eq!(resume(codex, &["exec", "do it"], None), None);
+        assert_eq!(
+            resume(
+                agy,
+                &[
+                    "--dangerously-skip-permissions",
+                    "--model",
+                    "pro",
+                    "-i",
+                    "hello"
+                ],
+                None
+            )
+            .as_deref(),
+            Some("agy --dangerously-skip-permissions --model pro --continue")
+        );
+        assert_eq!(resume(agy, &["-p", "one-shot"], None), None);
+        assert_eq!(resume(agy, &["conversations", "list"], None), None);
     }
 
     #[test]
