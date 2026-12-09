@@ -6,6 +6,24 @@ on GitHub are its section below.
 
 ## [Unreleased]
 
+## [0.1.31] - 2026-12-10
+
+### Added
+
+- **Automatic encrypted browser session saving.** Private agent tabs handed off with `tab show` now automatically save their login cookies and storage encrypted at rest (AES-256-GCM with per-file nonces and repository-bound authentication) as soon as you click "Done — give back to agent", and session-backed tabs refresh their saved session before `tab close` so logins are never lost when an agent forgets to run `session save`.
+- **Import browser cookies JSON from Chrome, Safari, Firefox, Edge, Brave, Arc, and Playwright.** Use the new lock-icon **Sessions** menu in the browser toolbar (`Import Cookies JSON…`) or `gitviber browser session import <name> <file|-> [--origin <url>] [--force] [--delete-source]` to store exported cookies encrypted at rest, with step-by-step export/import instructions in `Settings → Browser → Data`.
+- **First-class Antigravity CLI (`agy`) support.** Terminal tabs now detect `agy`, show live working/waiting/done status dots and notifications over OSC 7501, resume sessions on restore (`agy --continue`), automatically install the `gitviber-browser` skill for `~/.gemini/antigravity-cli`, and offer Antigravity CLI as a preset for Commit Messages, Guided Review, Find Risks, and Ask Agent.
+
+### Changed
+
+- **Graceful pause when you interact with an active agent tab.** Accidentally pressing a key or clicking in an agent browser tab now shows a clear **Agent paused — you have control of this tab** banner and pauses the agent's next action for up to 60 seconds instead of immediately failing its workflow, resuming seamlessly when you click **Give back to agent**.
+- **Faster browser actions and sticky-header click recovery.** Offscreen agent tabs no longer stall 50 ms per frame check and tighten post-action quiet waits, and clicking an element whose center is covered by a sticky top header or bottom bar now probes uncovered points inside its visible box before failing.
+
+### Fixed
+
+- **Early OSC 7501 agent status updates are no longer dropped.** Agents reporting status over OSC 7501 before the initial process lookup completes now buffer their state and apply it immediately once detected, and `waiting`/`failed` status aliases are recognized alongside `blocked`/`error`.
+- **Restarting after cancelling the quit dialog during an update works.** Clicking **Restart to Update** again after dismissing the "Quit GitViber?" prompt now re-arms relaunch cleanly instead of reporting an error.
+
 ## [0.1.30] - 2026-12-09
 
 ### Added
@@ -945,7 +963,8 @@ with `.deb`, `.rpm` and AppImage builds for Linux.
   repository from the welcome screen.
 - Help → Show Logs and Copy Diagnostics for bug reports. No telemetry.
 
-[Unreleased]: https://github.com/emircan-sahin/gitviber/compare/v0.1.30...HEAD
+[Unreleased]: https://github.com/emircan-sahin/gitviber/compare/v0.1.31...HEAD
+[0.1.31]: https://github.com/emircan-sahin/gitviber/compare/v0.1.30...v0.1.31
 [0.1.30]: https://github.com/emircan-sahin/gitviber/compare/v0.1.29...v0.1.30
 [0.1.29]: https://github.com/emircan-sahin/gitviber/compare/v0.1.28...v0.1.29
 [0.1.28]: https://github.com/emircan-sahin/gitviber/compare/v0.1.27...v0.1.28
