@@ -2,6 +2,7 @@
 //! tab's console badge and panel: the latest few hundred, with a mark where each load began.
 
 use super::cut;
+use super::output;
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 
@@ -27,6 +28,25 @@ pub struct Entry {
     /// The origin of the frame that logged it, when not the page itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frame: Option<String>,
+}
+
+impl Entry {
+    /// A copy of this entry with credentials, tokens, auth headers, and secret URL params hidden.
+    pub fn redacted(&self) -> Self {
+        Self {
+            level: self.level.clone(),
+            msg: output::redact(&self.msg),
+            stack: output::redact(&self.stack),
+            url: output::redact(&self.url),
+            ts: self.ts,
+            frame: self.frame.as_deref().map(output::redact),
+        }
+    }
+}
+
+/// Redact credentials and tokens across a slice of console entries before formatting or display.
+pub fn redact_entries(entries: &[Entry]) -> Vec<Entry> {
+    entries.iter().map(Entry::redacted).collect()
 }
 
 /// What the badge shows: since the panel was last cleared.
@@ -98,6 +118,11 @@ impl Log {
 
     pub fn entries(&self) -> Vec<Entry> {
         self.entries.iter().cloned().collect()
+    }
+
+    /// The log's entries with credentials, tokens, auth headers, and secret URL params hidden.
+    pub fn entries_redacted(&self) -> Vec<Entry> {
+        self.entries.iter().map(Entry::redacted).collect()
     }
 
     pub fn counts(&self) -> Counts {
@@ -264,5 +289,120 @@ mod tests {
         log.counts.errors = u32::MAX;
         assert!(log.add(&line("error", "one more")));
         assert_eq!(log.counts().errors, u32::MAX);
+    }
+
+    #[test]
+    fn redacted_entries_hide_tokens_headers_and_passwords_across_all_fields() {
+        let jwt =
+            "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123def456ghi789";
+        let mut log = Log::default();
+        assert!(log.add(
+            &serde_json::json!({
+                "level": "error",
+                "msg": format!(
+                    "Auth failed:\nAuthorization: Bearer {jwt}\nCookie: sid=c00kie_secret\npassword=hunter22&api_key=sk_live_51AbCdEfGhIjKlMnOp"
+                ),
+                "stack": "at fetch (https://u:pw123@app.test/app.js?access_token=stktok:1:2)",
+                "url": "https://app.test/cb?id_token=urltok123",
+                "frame": "https://frame.test/?refresh_token=frametok456",
+                "ts": 1.0
+            })
+            .to_string()
+        ));
+        assert!(log.add(&line(
+            "warn",
+            "Basic dXNlcjpwYXNz rejected; Basic settings still active; Tokens: 42"
+        )));
+        let cleaned = log.entries_redacted();
+        assert_eq!(cleaned.len(), 2);
+        let first = &cleaned[0];
+        for secret in [
+            jwt,
+            "c00kie_secret",
+            "hunter22",
+            "sk_live_51AbCdEfGhIjKlMnOp",
+            "pw123",
+            "stktok",
+            "urltok123",
+            "frametok456",
+        ] {
+            assert!(
+                !first.msg.contains(secret)
+                    && !first.stack.contains(secret)
+                    && !first.url.contains(secret)
+                    && !first.frame.as_deref().unwrap_or_default().contains(secret),
+                "leaked {secret}: {first:?}"
+            );
+        }
+        assert_eq!(
+            cleaned[1].msg,
+            "Basic [redacted] rejected; Basic settings still active; Tokens: 42"
+        );
+        // Original log retains raw entries for explicit --reveal.
+        assert!(log.entries()[0].msg.contains("hunter22"));
+        assert_eq!(redact_entries(&log.entries()), cleaned);
+    }
+
+    #[test]
+    fn console_pipeline_redacts_both_text_and_json_unless_revealed() {
+        use crate::control::{console_json, console_text, Reply};
+        use crate::output::{finish, Ctx};
+
+        let jwt =
+            "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123def456ghi789";
+        let mut log = Log::default();
+        assert!(log.add(&line("error", &format!("Authorization: Bearer {jwt}"))));
+        assert!(log.add(&line("error", "Set-Cookie: sid=sess_secret_99; HttpOnly")));
+        assert!(log.add(&line(
+            "warn",
+            "Login failed password=my_pw_123 X-Api-Key: key_secret_456"
+        )));
+        assert!(log.add(&line("warn", "We use cookies; Tokens: 42; Basic settings")));
+        let entries = log.entries();
+        let make_reply = || {
+            Reply::data(
+                console_text(&entries, None, None, true),
+                console_json(&entries, None, None, true),
+            )
+        };
+        let secrets = [("ENV_PW".to_string(), "my_pw_123".to_string())];
+        let hidden = finish(
+            make_reply(),
+            &Ctx {
+                marked: true,
+                origin: Some("http://localhost:5173"),
+                nonce: "0123456789abcdef",
+                reveal: false,
+                secrets: &secrets,
+                dialog: None,
+                looped: false,
+            },
+        );
+        let text = hidden.out.unwrap();
+        let data = hidden.data.unwrap().to_string();
+        for secret in [jwt, "sess_secret_99", "my_pw_123", "key_secret_456"] {
+            assert!(
+                !text.contains(secret) && !data.contains(secret),
+                "leaked {secret}\ntext: {text}\ndata: {data}"
+            );
+        }
+        assert!(text.contains("We use cookies; Tokens: 42; Basic settings"));
+
+        // With reveal=true, credentials show while filled --secret still stays hidden.
+        let revealed = finish(
+            make_reply(),
+            &Ctx {
+                marked: true,
+                origin: Some("http://localhost:5173"),
+                nonce: "0123456789abcdef",
+                reveal: true,
+                secrets: &secrets,
+                dialog: None,
+                looped: false,
+            },
+        );
+        let rev_text = revealed.out.unwrap();
+        assert!(rev_text.contains(jwt) && rev_text.contains("sess_secret_99"));
+        assert!(!rev_text.contains("my_pw_123") && rev_text.contains("[secret $ENV_PW]"));
     }
 }

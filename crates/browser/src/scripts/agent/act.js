@@ -306,7 +306,8 @@ function holdsText(el, kind, now, text) {
 async function fill({ target, text, secret = false }) {
   const el = control(resolve(target));
   const kind = writable(el);
-  const what = secret ? "the secret" : quote(cut(text, 120));
+  const hide = secret || isSensitiveInput(el);
+  const what = hide ? "the secret" : quote(cut(text, 120));
   if (kind === "format" && text) {
     const [shape, hint] = FORMATS[typeOf(el)];
     if (!shape.test(text)) throw new Error(`Malformed value for ${label(el)} (a ${typeOf(el)} input): ${what} isn't ${hint}`);
@@ -328,11 +329,11 @@ async function fill({ target, text, secret = false }) {
   el.dispatchEvent(new Event("change", { bubbles: true }));
   const now = holds(el);
   if (holdsText(el, kind, now, text)) return { out: `Filled ${label(el)}` };
-  const it = secret ? "something else" : quote(cut(now, 120));
+  const it = hide ? "something else" : quote(cut(now, 120));
   if (el.maxLength > 0 && text.length > el.maxLength) throw new Error(`${label(el)} didn't take ${what}: it holds ${it} (maxlength ${el.maxLength})`);
   if ((!now && text) || now === before) throw new Error(`${label(el)} didn't take ${what}: it holds ${it}`);
   // Anything else is the page's own format of it (a phone mask, thousands separators).
-  return { out: `Filled ${label(el)}; the page shows ${secret ? "it in its own format" : it}` };
+  return { out: `Filled ${label(el)}; the page shows ${hide ? "it in its own format" : it}` };
 }
 
 const KEYS = { enter: "Enter", return: "Enter", tab: "Tab", esc: "Escape", escape: "Escape", space: " ", backspace: "Backspace", delete: "Delete", up: "ArrowUp", down: "ArrowDown", left: "ArrowLeft", right: "ArrowRight", arrowup: "ArrowUp", arrowdown: "ArrowDown", arrowleft: "ArrowLeft", arrowright: "ArrowRight", home: "Home", end: "End", pageup: "PageUp", pagedown: "PageDown" };

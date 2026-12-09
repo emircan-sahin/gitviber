@@ -563,8 +563,19 @@ fn bytes_text(n: f64) -> String {
     }
 }
 
-fn list_line(e: &Entry) -> String {
-    let frame = e.in_frame.as_ref().map(|f| format!("  (frame {f})"));
+fn list_line_for(e: &Entry, reveal: bool) -> String {
+    let url = if reveal {
+        cut(&e.url, LIST_URL)
+    } else {
+        cut(&output::redact(&e.url), LIST_URL)
+    };
+    let frame = e.in_frame.as_ref().map(|f| {
+        if reveal {
+            format!("  (frame {f})")
+        } else {
+            format!("  (frame {})", output::redact(f))
+        }
+    });
     format!(
         "{:>4}  {:<7} {:>7} {:>8} {:>9}  {}{}",
         e.id,
@@ -572,18 +583,27 @@ fn list_line(e: &Entry) -> String {
         e.state(),
         e.took(),
         e.amount(),
-        cut(&e.url, LIST_URL),
+        url,
         frame.unwrap_or_default()
     )
 }
 
+#[cfg(test)]
+fn list_line(e: &Entry) -> String {
+    list_line_for(e, true)
+}
+
 /// The list as an agent reads it: one line a request, oldest first, and how many weren't kept.
 pub fn list_text(log: &Log, filter: &Filter) -> String {
+    list_text_for(log, filter, true)
+}
+
+fn list_text_for(log: &Log, filter: &Filter, reveal: bool) -> String {
     let shown: Vec<String> = log
         .entries()
         .into_iter()
         .filter(|e| e.shown(filter))
-        .map(list_line)
+        .map(|e| list_line_for(e, reveal))
         .collect();
     let mut out = vec![];
     if log.dropped() > 0 {
@@ -636,6 +656,10 @@ fn body_text(name: &str, b: &Body) -> String {
 
 /// One entry in full, `now` (ms since the epoch) for when it started.
 pub fn entry_text(e: &Entry, now: f64) -> String {
+    entry_text_for(e, now, true)
+}
+
+fn entry_text_for(e: &Entry, now: f64, reveal: bool) -> String {
     let mut out = vec![format!(
         "#{} {} {} ({})",
         e.id,
@@ -682,7 +706,13 @@ pub fn entry_text(e: &Entry, now: f64) -> String {
     ] {
         if !list.is_empty() {
             out.push(format!("{side} headers:"));
-            out.extend(list.iter().map(|(k, v)| format!("  {k}: {v}")));
+            out.extend(list.iter().map(|(k, v)| {
+                if !reveal && output::secret_name(k) {
+                    format!("  {k}: [redacted]")
+                } else {
+                    format!("  {k}: {v}")
+                }
+            }));
         }
         if let Some(b) = b {
             out.push(body_text(&format!("{side} body"), b));
@@ -700,7 +730,12 @@ pub fn entry_text(e: &Entry, now: f64) -> String {
         });
         for f in &e.frames {
             let what = match &f.text {
-                Some(t) => t.replace(['\n', '\t'], " "),
+                Some(t) => {
+                    // Redact multi-line frames before collapsing newlines so header-style lines
+                    // (e.g. STOMP Authorization/Cookie frames) are caught cleanly.
+                    let clean = if reveal { t.clone() } else { output::redact(t) };
+                    clean.replace(['\n', '\t'], " ")
+                }
                 None => "[binary]".into(),
             };
             out.push(format!(
@@ -738,10 +773,10 @@ pub fn answer(log: &mut Log, ask: &Ask, now: f64, reveal: bool) -> Result<(Strin
             let e = log.get(*id).ok_or_else(|| {
                 format!("No request #{id}: `gitviber browser network` lists them")
             })?;
-            Ok(hidden((entry_text(e, now), json!(e)), reveal))
+            Ok(hidden((entry_text_for(e, now, reveal), json!(e)), reveal))
         }
         Ask::List { filter, clear } => {
-            let answer = (list_text(log, filter), list_json(log, filter));
+            let answer = (list_text_for(log, filter, reveal), list_json(log, filter));
             if *clear {
                 log.clear();
             }
@@ -1402,5 +1437,128 @@ mod tests {
                 "{hidden}: {text}"
             );
         }
+    }
+
+    #[test]
+    fn ws_frames_multi_set_cookie_long_urls_and_bodies_are_redacted_in_text_and_json() {
+        let jwt =
+            "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123def456ghi789";
+        let mut log = Log::default();
+        // 1. Multi-header Set-Cookie, Proxy-Authorization, X-Csrf-Token, X_Api_Key, redirect URL, and standalone tokens in bodies.
+        assert!(post(
+            &mut log,
+            json!([{
+                "key": "h1", "kind": "fetch", "method": "POST",
+                "url": "https://alice:s3cr3tpw@api.example.test/v1/login?access_token=qtok1&id_token=idtok2",
+                "to": "https://api.example.test/done?api_key=redkey3",
+                "inFrame": "https://frame.example.test/?refresh_token=frtok4",
+                "start": 1.0, "status": 200,
+                "requestHeaders": [
+                    ["Proxy-Authorization", "Basic dXNlcjpwYXNz"],
+                    ["X-Csrf-Token", "csrf-val-1"],
+                    ["X-Xsrf-Token", "xsrf-val-2"],
+                    ["X_Api_Key", "under-key-3"],
+                    ["Accept", "application/json"]
+                ],
+                "responseHeaders": [
+                    ["Set-Cookie", "sid=cookie_one; HttpOnly"],
+                    ["Set-Cookie", "prefs=cookie_two; Secure"]
+                ],
+                "requestBody": { "text": format!("Using Bearer {jwt}"), "size": 120.0 },
+                "responseBody": { "text": "ok ghp_1234567890abcdef and sk-proj-abc123DEF456ghi789", "type": "text/plain", "size": 60.0 }
+            }])
+        ));
+        // 2. WebSocket with multi-line auth headers, JWT frame, and token in close reason.
+        assert!(post(
+            &mut log,
+            json!([{
+                "key": "ws1", "kind": "ws", "method": "GET",
+                "url": format!("wss://live.example.test/ws/{}/{jwt}", "a".repeat(260)),
+                "start": 2.0, "status": 101
+            }])
+        ));
+        assert!(post(
+            &mut log,
+            json!([{
+                "key": "ws1",
+                "frame": { "n": 1, "out": true, "at": 10.0, "text": "CONNECT\nAuthorization: CustomScheme ws_secret_1\nCookie: sid=ws_cookie_2\nX-Api-Key: ws_key_3\n\n", "size": 90.0 }
+            }])
+        ));
+        assert!(post(
+            &mut log,
+            json!([{
+                "key": "ws1",
+                "frame": { "n": 2, "out": false, "at": 20.0, "text": format!("{{\"msg\":\"hi {jwt}\"}}"), "size": 110.0 }
+            }])
+        ));
+        assert!(post(
+            &mut log,
+            json!([{
+                "key": "ws1",
+                "close": { "code": 1008, "reason": "bad token sk-ant-api03-abc123DEF456", "clean": false }
+            }])
+        ));
+
+        // Detail view of #1 (fetch).
+        let (text1, data1) = answer(&mut log, &Ask::One(1), 10.0, false).unwrap();
+        for secret in [
+            "s3cr3tpw",
+            "qtok1",
+            "idtok2",
+            "redkey3",
+            "frtok4",
+            "dXNlcjpwYXNz",
+            "csrf-val-1",
+            "xsrf-val-2",
+            "under-key-3",
+            "cookie_one",
+            "cookie_two",
+            jwt,
+            "ghp_1234567890abcdef",
+            "sk-proj-abc123DEF456ghi789",
+        ] {
+            assert!(
+                !text1.contains(secret) && !data1.to_string().contains(secret),
+                "leaked {secret}\ntext: {text1}\ndata: {data1}"
+            );
+        }
+        assert!(text1.contains("  Accept: application/json"));
+
+        // Detail view of #2 (WS).
+        let (text2, data2) = answer(&mut log, &Ask::One(2), 30.0, false).unwrap();
+        for secret in [
+            "ws_secret_1",
+            "ws_cookie_2",
+            "ws_key_3",
+            jwt,
+            "sk-ant-api03-abc123DEF456",
+        ] {
+            assert!(
+                !text2.contains(secret) && !data2.to_string().contains(secret),
+                "WS leaked {secret}\ntext: {text2}\ndata: {data2}"
+            );
+        }
+
+        // List view: long WS URL with JWT past LIST_URL must be redacted BEFORE truncation!
+        let (list_t, list_j) = answer(
+            &mut log,
+            &Ask::List {
+                filter: Filter::default(),
+                clear: false,
+            },
+            30.0,
+            false,
+        )
+        .unwrap();
+        for secret in ["s3cr3tpw", "qtok1", "idtok2", "frtok4", "eyJhbGci"] {
+            assert!(
+                !list_t.contains(secret) && !list_j.to_string().contains(secret),
+                "list leaked {secret}\ntext: {list_t}\ndata: {list_j}"
+            );
+        }
+
+        // With reveal=true, values are preserved.
+        let (shown_ws, _) = answer(&mut log, &Ask::One(2), 30.0, true).unwrap();
+        assert!(shown_ws.contains("ws_secret_1") && shown_ws.contains("ws_cookie_2"));
     }
 }
