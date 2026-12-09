@@ -19,7 +19,9 @@ use crate::source::{Compare, DiffSource};
 use crate::style::{DiffOptions, DiffStyle};
 use crate::view::Notice;
 use gitviber_core::Core;
+use gitviber_ui::Settings;
 use gitviber_ui::keymap::scroll::{self, Step};
+use gitviber_ui::settings::PinchZoom;
 use gitviber_ui::widgets::Toggle as _;
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -27,9 +29,9 @@ use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, MouseButton, MouseMoveEvent, ParentElement as _, Pixels,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div,
-    prelude::FluentBuilder as _, px,
+    InteractiveElement as _, IntoElement, MouseButton, MouseMoveEvent, ParentElement as _,
+    PinchEvent, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Task,
+    Window, div, prelude::FluentBuilder as _, px,
 };
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -213,6 +215,7 @@ pub struct StackedDiff {
     placed: HashMap<usize, (usize, Vec<usize>)>,
     /// The overview's marks over every file read so far.
     overview: Rc<Marks>,
+    pinch: PinchZoom,
     reads: u64,
 }
 
@@ -243,6 +246,7 @@ impl StackedDiff {
             ids: 0,
             placed: HashMap::new(),
             overview: Rc::default(),
+            pinch: PinchZoom::new(),
             reads: 0,
         };
         view.set_files(files, cx);
@@ -1507,6 +1511,13 @@ impl Render for StackedDiff {
             .min_h_0()
             .w_full()
             .flex()
+            .on_pinch(cx.listener(|this, e: &PinchEvent, _, cx| {
+                cx.stop_propagation();
+                let dir = this.pinch.step(e);
+                if dir != 0 {
+                    Settings::step_code_font(cx, dir);
+                }
+            }))
             .child(lines)
             // In place of a scrollbar: the changes of every file read so far.
             .child(overview::overview(

@@ -5,6 +5,7 @@
 //! interface's font and size.
 
 use gitviber_ui::keymap::markdown;
+use gitviber_ui::settings::PinchZoom;
 use gitviber_ui::{ActiveAppTheme as _, Settings};
 use gpui_kit::base::text::TextViewStyle;
 use gpui_kit::{
@@ -123,12 +124,9 @@ pub fn style(window: &Window, cx: &App) -> TextViewStyle {
         .with_table(table)
 }
 
-/// Trackpad pinch travel that makes one zoom step, as in the terminal.
-const PINCH_STEP: f32 = 0.08;
-
 thread_local! {
     /// Pinch travel not yet spent on a step: a pinch arrives as many small deltas.
-    static PINCH: std::cell::Cell<f32> = const { std::cell::Cell::new(0.) };
+    static PINCH: std::cell::Cell<PinchZoom> = const { std::cell::Cell::new(PinchZoom::new()) };
 }
 
 /// The zoom keys (bound in [`KEY_CONTEXT`]) and a trackpad pinch step the reading size, which
@@ -138,13 +136,13 @@ pub fn zoom_keys<E: InteractiveElement>(el: E) -> E {
         .on_action(|_: &markdown::ZoomOut, _, cx| Settings::step_reading_size(cx, -1))
         .on_action(|_: &markdown::ZoomReset, _, cx| Settings::step_reading_size(cx, 0))
         .on_pinch(|e: &PinchEvent, _, cx| {
-            let travel = PINCH.get() + e.delta;
-            if travel.abs() < PINCH_STEP {
-                PINCH.set(travel);
-                return;
+            cx.stop_propagation();
+            let mut pinch = PINCH.get();
+            let dir = pinch.step(e);
+            PINCH.set(pinch);
+            if dir != 0 {
+                Settings::step_reading_size(cx, dir);
             }
-            PINCH.set(0.);
-            Settings::step_reading_size(cx, if travel > 0. { 1 } else { -1 });
         })
 }
 

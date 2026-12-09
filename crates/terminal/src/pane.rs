@@ -1584,8 +1584,20 @@ impl TerminalPane {
     }
 
     pub(crate) fn pinched(&mut self, e: &PinchEvent, _: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
+        match e.phase {
+            gpui_kit::TouchPhase::Started => self.pinch = 0.,
+            gpui_kit::TouchPhase::Cancelled => {
+                self.pinch = 0.;
+                return;
+            }
+            gpui_kit::TouchPhase::Moved | gpui_kit::TouchPhase::Ended => {}
+        }
         self.pinch += e.delta;
         self.pinch_step(cx);
+        if matches!(e.phase, gpui_kit::TouchPhase::Ended) {
+            self.pinch = 0.;
+        }
     }
 
     fn pinch_step(&mut self, cx: &mut Context<Self>) {

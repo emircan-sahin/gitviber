@@ -7,9 +7,11 @@ use std::time::Instant;
 use gitviber_core::api;
 use gitviber_core::github::IssueDetail;
 use gitviber_markdown::MarkdownView;
+use gitviber_ui::Settings;
 use gitviber_ui::actions::editor;
 use gitviber_ui::keymap::scroll::{self, Step};
 use gitviber_ui::memory::Live;
+use gitviber_ui::settings::PinchZoom;
 use gitviber_ui::workspace::{TabIcon, TabItem, Toast, Workspace};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Disableable as _;
@@ -19,8 +21,8 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EntityId, FocusHandle, FontWeight,
-    InteractiveElement as _, IntoElement, ListAlignment, ListState, ParentElement as _, Pixels,
-    Render, SharedString, Styled as _, Subscription, Task, WeakEntity, Window, div, list,
+    InteractiveElement as _, IntoElement, ListAlignment, ListState, ParentElement as _, PinchEvent,
+    Pixels, Render, SharedString, Styled as _, Subscription, Task, WeakEntity, Window, div, list,
     prelude::FluentBuilder as _, px, rems,
 };
 
@@ -118,6 +120,7 @@ pub struct IssueView {
     /// The first item's: drawn out of view while focus is in it (an edit).
     head_focus: FocusHandle,
     find: PageFind,
+    pinch: PinchZoom,
     _detail: Task<()>,
     _action: Task<()>,
     _signed: Task<()>,
@@ -189,6 +192,7 @@ impl IssueView {
             page,
             head_focus,
             find: PageFind::default(),
+            pinch: PinchZoom::new(),
             _detail: Task::ready(()),
             _action: Task::ready(()),
             _signed: Task::ready(()),
@@ -1092,6 +1096,7 @@ impl IssueView {
             _ => self.composer(cx),
         };
         // The page's column, centered in the list's width.
+        let t = theme(cx);
         div()
             .w_full()
             .flex()
@@ -1099,7 +1104,7 @@ impl IssueView {
             .child(
                 div()
                     .w_full()
-                    .max_w(px(900.))
+                    .max_w(px(900. * t.ui_scale.max(1.)))
                     .px(px(24.))
                     .when(ix == 0, |d| d.pt(px(20.)))
                     .when(ix > comments, |d| d.pb(px(20.)))
@@ -1160,6 +1165,13 @@ impl Render for IssueView {
         div()
             .relative()
             .size_full()
+            .on_pinch(cx.listener(|this, e: &PinchEvent, _, cx| {
+                cx.stop_propagation();
+                let dir = this.pinch.step(e);
+                if dir != 0 {
+                    Settings::step_ui_scale(cx, dir);
+                }
+            }))
             .on_action(cx.listener(|this, _: &editor::Find, window, cx| this.open_find(window, cx)))
             .child(
                 div()
@@ -1472,5 +1484,27 @@ mod tests {
         cx.update(|window, cx| focus.focus(window, cx));
         cx.simulate_keystrokes("home");
         assert_eq!(scrolled(&view, 301, cx).0, 0.);
+    }
+
+    #[gpui_kit::test]
+    fn trackpad_pinch_scales_issue_view(cx: &mut TestAppContext) {
+        let (_view, cx) = open_long(2, cx);
+        let scale = |cx: &mut VisualTestContext| cx.update(|_, cx| Settings::get(cx).ui_scale);
+        let pinch = |delta: f32, cx: &mut VisualTestContext| {
+            cx.simulate_event(PinchEvent {
+                position: gpui_kit::point(px(450.), px(300.)),
+                delta,
+                ..Default::default()
+            });
+            draw(cx);
+        };
+        assert_eq!(scale(cx), 1.0);
+        pinch(0.05, cx);
+        assert_eq!(scale(cx), 1.0, "below deadzone");
+        pinch(0.05, cx);
+        assert_eq!(scale(cx), 1.1);
+        pinch(-0.1, cx);
+        assert_eq!(scale(cx), 1.0);
+        cx.update(|_, cx| Settings::step_ui_scale(cx, 0));
     }
 }

@@ -19,8 +19,10 @@ use crate::paint::{self, Metrics};
 use crate::source::{Compare, DiffSource};
 use crate::style::{DiffOptions, DiffStyle, ImageMode, Layout, Whitespace};
 use gitviber_core::Core;
+use gitviber_ui::Settings;
 use gitviber_ui::keymap::scroll::{self, Step};
 use gitviber_ui::keymap::{editor, find as find_keys};
+use gitviber_ui::settings::PinchZoom;
 use gitviber_ui::widgets::{Toggle as _, command_kbd, segmented};
 use gitviber_ui::workspace::Toast;
 use gpui_kit::assets::IconName as Lucide;
@@ -33,9 +35,9 @@ use gpui_kit::component::{Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, ClipboardItem, Context, Entity, EntityId,
     EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, ParentElement as _, Pixels, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task, WeakEntity,
-    Window, canvas, div, prelude::FluentBuilder as _, px,
+    MouseDownEvent, MouseMoveEvent, ParentElement as _, PinchEvent, Pixels, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task,
+    WeakEntity, Window, canvas, div, prelude::FluentBuilder as _, px,
 };
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -232,6 +234,7 @@ pub struct DiffView {
     header_fit: Rc<Cell<Option<(Pixels, HeaderShape)>>>,
     /// The overview's marks; None once the lines, their heights or find's matches change.
     overview: Option<Rc<Marks>>,
+    pinch: PinchZoom,
     _edit: Option<Subscription>,
     _load: Task<()>,
     _highlight: Task<()>,
@@ -315,6 +318,7 @@ impl DiffView {
             header_scroll: ScrollHandle::new(),
             header_fit: Rc::default(),
             overview: None,
+            pinch: PinchZoom::new(),
             _edit: None,
             _load: Task::ready(()),
             _highlight: Task::ready(()),
@@ -2498,7 +2502,21 @@ impl Render for DiffView {
             _ if self.edit.is_some() => self
                 .edit
                 .clone()
-                .map(|e| div().flex_1().min_h_0().child(e).into_any_element())
+                .map(|e| {
+                    div()
+                        .id("diff-edit")
+                        .flex_1()
+                        .min_h_0()
+                        .on_pinch(cx.listener(|this, e: &PinchEvent, _, cx| {
+                            cx.stop_propagation();
+                            let dir = this.pinch.step(e);
+                            if dir != 0 {
+                                Settings::step_code_font(cx, dir);
+                            }
+                        }))
+                        .child(e)
+                        .into_any_element()
+                })
                 .unwrap_or_else(|| div().into_any_element()),
             _ if self.image.is_some() => self
                 .image
@@ -2528,6 +2546,13 @@ impl Render for DiffView {
                     .w_full()
                     .flex()
                     .bg(style.colors.background)
+                    .on_pinch(cx.listener(|this, e: &PinchEvent, _, cx| {
+                        cx.stop_propagation();
+                        let dir = this.pinch.step(e);
+                        if dir != 0 {
+                            Settings::step_code_font(cx, dir);
+                        }
+                    }))
                     .child(
                         div()
                             .id("diff-lines")
@@ -2899,5 +2924,67 @@ mod tests {
         let (compact, over) = at(300., cx);
         assert!(compact && over > px(0.), "too narrow even so: it scrolls");
         assert_eq!(at(1400., cx), (false, px(0.)));
+    }
+
+    #[gpui_kit::test]
+    fn trackpad_pinch_scales_code_font_on_text_diff_and_stops_propagation(cx: &mut TestAppContext) {
+        struct PinchHost {
+            view: Entity<DiffView>,
+            leaked: Rc<Cell<usize>>,
+        }
+        impl Render for PinchHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let leaked = self.leaked.clone();
+                div()
+                    .size_full()
+                    .on_pinch(move |_: &PinchEvent, _, _| leaked.set(leaked.get() + 1))
+                    .child(self.view.clone())
+            }
+        }
+
+        gitviber_ui::test_support::config_dir("diff-pinch");
+        cx.update(|cx| {
+            gitviber_ui::init(cx);
+            crate::set_core(Arc::new(Core::new(Arc::new(|_| {}))), cx);
+        });
+        let source = DiffSource::new(Compare::Unstaged, "src/lib.rs");
+        let data = DiffData::from_texts("fn a() {}\n", "fn b() {}\n", &source);
+        let leaked = Rc::new(Cell::new(0usize));
+        let handle = cx.add_window(|window, cx| {
+            let view = cx.new(|cx| DiffView::with_data(source.clone(), data, cx));
+            let host = cx.new(|_| PinchHost {
+                view,
+                leaked: leaked.clone(),
+            });
+            gpui_kit::base::Root::new(host, window, cx)
+        });
+        let cx = gpui_kit::VisualTestContext::from_window(*handle, cx).into_mut();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        let size = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|_, cx| Settings::get(cx).code_font_size)
+        };
+        let pinch = |delta: f32, cx: &mut gpui_kit::VisualTestContext| {
+            cx.simulate_event(PinchEvent {
+                position: gpui_kit::point(px(300.), px(250.)),
+                delta,
+                ..Default::default()
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked();
+        };
+        let before = size(cx);
+        pinch(0.05, cx);
+        assert_eq!(size(cx), before, "below deadzone");
+        pinch(0.05, cx);
+        assert_eq!(size(cx), before + 0.5, "code font stepped up");
+        pinch(-0.1, cx);
+        assert_eq!(size(cx), before, "code font stepped back down");
+        assert_eq!(
+            leaked.get(),
+            0,
+            "pinch stopped at diff body so workspace won't double-zoom"
+        );
+        cx.update(|_, cx| Settings::step_code_font(cx, 0));
     }
 }

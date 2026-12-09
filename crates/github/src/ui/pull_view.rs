@@ -14,9 +14,11 @@ use gitviber_markdown::MarkdownView;
 use gitviber_refs::toast::{Fixes, git_toast};
 use gitviber_refs::{RepoState, ops};
 use gitviber_ui::AppTheme;
+use gitviber_ui::Settings;
 use gitviber_ui::actions::editor;
 use gitviber_ui::keymap::scroll::{self, Step};
 use gitviber_ui::memory::Live;
+use gitviber_ui::settings::PinchZoom;
 use gitviber_ui::widgets::{Ends, FileIcon, LineCounts, PathLabel, StatusLetter, list_step};
 use gitviber_ui::workspace::{PullRange, TabIcon, TabItem, Toast, Workspace};
 use gpui_kit::assets::IconName;
@@ -28,7 +30,7 @@ use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EntityId, FocusHandle, FontWeight,
     InteractiveElement as _, IntoElement, KeyDownEvent, ListAlignment, ListState,
-    ParentElement as _, Pixels, Render, ScrollHandle, ScrollStrategy, SharedString,
+    ParentElement as _, PinchEvent, Pixels, Render, ScrollHandle, ScrollStrategy, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, UniformListScrollHandle,
     WeakEntity, Window, div, list, prelude::FluentBuilder as _, px, rems, uniform_list,
 };
@@ -63,11 +65,19 @@ const FILES_AGE: Duration = Duration::from_secs(600);
 const CONFLICTS: &str = "Stopped on conflicts: resolve them in Changes, then push.";
 /// How far past the page's view its list measures what it hasn't yet.
 const PAGE_OVERDRAW: Pixels = px(600.);
-/// The commits list's lines are this high, but for an open message: the ones out of its view
-/// stand as one gap of their exact height.
-const DAY_H: Pixels = px(24.);
-const ROW_H: Pixels = px(28.);
-const COMMITS_H: Pixels = px(360.);
+/// The commits list's lines are this high at 100% scale, but for an open message: the ones out of
+/// its view stand as one gap of their exact height.
+fn day_h(t: &AppTheme) -> Pixels {
+    px(24. * t.ui_scale)
+}
+
+fn row_h(t: &AppTheme) -> Pixels {
+    px(28. * t.ui_scale)
+}
+
+fn commits_h(t: &AppTheme) -> Pixels {
+    px(360. * t.ui_scale)
+}
 /// How far past the commits list's view its lines are still drawn.
 const COMMITS_OVERSCAN: Pixels = px(360.);
 
@@ -168,6 +178,8 @@ pub struct PullView {
     /// A frame was asked for to measure a message just opened.
     bodies_asked: bool,
     files_scroll: UniformListScrollHandle,
+    pinch: PinchZoom,
+    last_scale: f32,
     _ci: Option<CiWatch>,
     _detail: Task<()>,
     _files: Task<()>,
@@ -286,6 +298,8 @@ impl PullView {
             bodies_drawn: vec![],
             bodies_asked: false,
             files_scroll: UniformListScrollHandle::new(),
+            pinch: PinchZoom::new(),
+            last_scale: theme(cx).ui_scale,
             _ci: None,
             _detail: Task::ready(()),
             _files: Task::ready(()),
@@ -1792,7 +1806,7 @@ impl PullView {
                 .flex()
                 .items_center()
                 .gap(px(8.))
-                .h(px(28.))
+                .h(row_h(&t))
                 .px(px(12.))
                 .text_size(rems(0.75))
                 .child(check_icon(&c.state, &t))
@@ -2081,10 +2095,11 @@ impl PullView {
         let cursor = self
             .commit_at()
             .filter(|_| self.commits_focus.is_focused(window));
+        let (day_height, row_height, list_height) = (day_h(&t), row_h(&t), commits_h(&t));
         // The open messages as the last frame drew them.
         for (child, sha) in std::mem::take(&mut self.bodies_drawn) {
             if let Some(b) = self.commits_scroll.bounds_for_item(child) {
-                self.body_heights.insert(sha, b.size.height - ROW_H);
+                self.body_heights.insert(sha, b.size.height - row_height);
             }
         }
         self.body_heights
@@ -2093,7 +2108,7 @@ impl PullView {
         let view_top = -self.commits_scroll.offset().y;
         let view_h = Some(self.commits_scroll.bounds().size.height)
             .filter(|h| *h > px(0.))
-            .unwrap_or(COMMITS_H);
+            .unwrap_or(list_height);
         let near = (view_top - COMMITS_OVERSCAN)..(view_top + view_h + COMMITS_OVERSCAN);
         let shown = |y: Pixels, h: Pixels| y + h > near.start && y < near.end;
         let to = self.commits_to.take().filter(|&ix| ix < commits.len());
@@ -2109,13 +2124,13 @@ impl PullView {
         };
         let (mut y, mut unmeasured) = (px(0.), false);
         for (n, (day, range)) in by_day(commits).into_iter().enumerate() {
-            if keep == Some(CommitLine::Day(n)) || shown(y, DAY_H) {
+            if keep == Some(CommitLine::Day(n)) || shown(y, day_height) {
                 flush(&mut rows, &mut gap);
                 rows.push(
                     div()
                         .flex()
                         .items_center()
-                        .h(DAY_H)
+                        .h(day_height)
                         .px(px(12.))
                         .bg(t.panel)
                         .border_b_1()
@@ -2130,20 +2145,20 @@ impl PullView {
                         .into_any_element(),
                 );
             } else {
-                gap += DAY_H;
+                gap += day_height;
             }
-            y += DAY_H;
+            y += day_height;
             for ix in range {
                 let c = &commits[ix];
                 let open = self.open_bodies.contains(&c.sha);
                 let h = if open {
-                    ROW_H
+                    row_height
                         + self.body_heights.get(&c.sha).copied().unwrap_or_else(|| {
                             unmeasured = true;
-                            px(17. + 18. * lines(&c.body).count() as f32)
+                            px((17. + 18. * lines(&c.body).count() as f32) * t.ui_scale)
                         })
                 } else {
-                    ROW_H
+                    row_height
                 };
                 // An open message is always drawn: a gap's height is then exact.
                 if open || to == Some(ix) || keep == Some(CommitLine::Row(ix)) || shown(y, h) {
@@ -2193,7 +2208,7 @@ impl PullView {
                         this.commit_key(ev, cx);
                         cx.notify();
                     }))
-                    .max_h(COMMITS_H)
+                    .max_h(list_height)
                     .overflow_y_scroll()
                     .track_scroll(&self.commits_scroll)
                     .children(rows),
@@ -2232,7 +2247,7 @@ impl PullView {
             .flex()
             .items_center()
             .gap(px(8.))
-            .h(ROW_H)
+            .h(row_h(&t))
             .px(px(12.))
             .border_b_1()
             .border_color(t.border)
@@ -2446,7 +2461,7 @@ impl PullView {
                 .flex()
                 .items_center()
                 .gap(px(8.))
-                .h(px(32.))
+                .h(px(32. * t.ui_scale))
                 .px(px(12.))
                 .border_b_1()
                 .border_color(t.border)
@@ -2592,7 +2607,7 @@ impl PullView {
                         .flex()
                         .items_center()
                         .gap(px(8.))
-                        .h(px(28.))
+                        .h(row_h(&t))
                         .px(px(12.))
                         .text_size(rems(0.75))
                         .cursor_pointer()
@@ -2623,7 +2638,7 @@ impl PullView {
                 .collect::<Vec<_>>()
             })
             .track_scroll(&self.files_scroll)
-            .h(px(28. * count.min(14) as f32));
+            .h(row_h(&t) * count.min(14) as f32);
             s = s.child(list);
         }
         s.into_any_element()
@@ -3074,6 +3089,7 @@ impl PullView {
             (_, Some(_)) => self.composer(cx),
             (_, None) => div().into_any_element(),
         };
+        let t = theme(cx);
         // The page's column, centered in the list's width.
         div()
             .w_full()
@@ -3082,7 +3098,7 @@ impl PullView {
             .child(
                 div()
                     .w_full()
-                    .max_w(px(900.))
+                    .max_w(px(900. * t.ui_scale.max(1.)))
                     .px(px(24.))
                     .when(ix == 0, |d| d.pt(px(20.)))
                     .when(last, |d| d.pb(px(20.)))
@@ -3095,6 +3111,10 @@ impl PullView {
 impl Render for PullView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
+        if (t.ui_scale - self.last_scale).abs() > f32::EPSILON {
+            self.body_heights.clear();
+            self.last_scale = t.ui_scale;
+        }
         // Shown again after a wake: read again if the last read is old.
         let (wakes, generation) = (Cache::wakes(cx), Cache::generation(cx));
         // Another repo or account (a restored tab reads before its project opened): read again now.
@@ -3168,6 +3188,13 @@ impl Render for PullView {
         div()
             .relative()
             .size_full()
+            .on_pinch(cx.listener(|this, e: &PinchEvent, _, cx| {
+                cx.stop_propagation();
+                let dir = this.pinch.step(e);
+                if dir != 0 {
+                    Settings::step_ui_scale(cx, dir);
+                }
+            }))
             .on_action(cx.listener(|this, _: &editor::Find, window, cx| this.open_find(window, cx)))
             .child(scroller)
             .children(self.find.bar(cx))
@@ -3903,5 +3930,75 @@ mod tests {
             let body = v.review.as_ref().unwrap().read(cx).value(cx);
             assert_eq!(body, "Looks good");
         });
+    }
+
+    #[gpui_kit::test]
+    fn trackpad_pinch_scales_pull_request_view_without_double_zooming_parent(
+        cx: &mut TestAppContext,
+    ) {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        struct PinchHost {
+            _ws: Entity<Workspace>,
+            view: Entity<PullView>,
+            leaked: Rc<Cell<usize>>,
+        }
+        impl Render for PinchHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let leaked = self.leaked.clone();
+                div()
+                    .w(px(900.))
+                    .h(px(600.))
+                    .on_pinch(move |_: &PinchEvent, _, _| leaked.set(leaked.get() + 1))
+                    .child(self.view.clone())
+            }
+        }
+
+        setup(cx);
+        let ws = cx.update(|cx| cx.new(Workspace::new));
+        let leaked = Rc::new(Cell::new(0usize));
+        let mut view = None;
+        let handle = cx.add_window(|window, cx| {
+            Workspace::register_window(&ws, window, cx);
+            let p = pull(1);
+            let v = cx.new(|cx| PullView::new(ws.downgrade(), p.url.clone(), Some(p), window, cx));
+            view = Some(v.clone());
+            let host = cx.new(|_| PinchHost {
+                _ws: ws.clone(),
+                view: v,
+                leaked: leaked.clone(),
+            });
+            gpui_kit::base::Root::new(gpui_kit::AnyView::from(host), window, cx)
+        });
+        let cx = VisualTestContext::from_window(*handle, cx).into_mut();
+        let view = view.unwrap();
+        view.update(cx, |v, cx| {
+            fill(v);
+            cx.notify();
+        });
+        draw(cx);
+        let scale = |cx: &mut VisualTestContext| cx.update(|_, cx| Settings::get(cx).ui_scale);
+        let pinch = |delta: f32, cx: &mut VisualTestContext| {
+            cx.simulate_event(PinchEvent {
+                position: gpui_kit::point(px(450.), px(300.)),
+                delta,
+                ..Default::default()
+            });
+            draw(cx);
+        };
+        assert_eq!(scale(cx), 1.0);
+        pinch(0.05, cx);
+        assert_eq!(scale(cx), 1.0, "below deadzone");
+        pinch(0.05, cx);
+        assert_eq!(scale(cx), 1.1, "zoomed in one step");
+        pinch(-0.1, cx);
+        assert_eq!(scale(cx), 1.0, "zoomed back out");
+        assert_eq!(
+            leaked.get(),
+            0,
+            "stopped propagation so parent never double-zooms"
+        );
+        cx.update(|_, cx| Settings::step_ui_scale(cx, 0));
     }
 }
