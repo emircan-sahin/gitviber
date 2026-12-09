@@ -204,16 +204,25 @@ function deepActive() {
   }
 }
 
-/** What has focus, for a key's reply, and whether it's a <select> a key would open the menu of. */
+/** What has focus, for key/type replies, and whether it's a <select>, single-line <input>, or read-only. */
 const focused = () => {
   const el = deepActive();
+  const doc = el ? docOf(el) : document;
+  const hasFocus = !!el && el !== doc.body && el !== doc.documentElement;
   const menu = el?.localName === "select" && !el.multiple && el.size <= 1;
-  return { label: el && el !== docOf(el).body ? label(el) : "the page", menu };
+  const line = el?.localName === "input";
+  const readOnly = el?.readOnly === true || el?.getAttribute?.("aria-readonly") === "true";
+  return { label: hasFocus ? label(el) : "the page", menu, line, hasFocus, readOnly };
 };
 
-function mouse(el, types, at) {
+const BUTTON_CODE = { left: 0, middle: 1, right: 2 };
+const BUTTON_MASK = { left: 1, middle: 4, right: 2 };
+
+function mouse(el, types, at, button = "left") {
+  const code = BUTTON_CODE[button] ?? 0;
+  const mask = BUTTON_MASK[button] ?? 1;
   for (const type of types) {
-    const init = { bubbles: true, cancelable: true, composed: true, view: viewOf(el), button: 0, buttons: type.endsWith("down") ? 1 : 0, ...at };
+    const init = { bubbles: true, cancelable: true, composed: true, view: viewOf(el), button: code, buttons: type.endsWith("down") ? mask : 0, ...at };
     el.dispatchEvent(type.startsWith("pointer") ? new PointerEvent(type, { ...init, pointerId: 1, pointerType: "mouse", isPrimary: true }) : new MouseEvent(type, init));
   }
 }
@@ -227,27 +236,44 @@ function setValue(el, value) {
   el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: "insertText", data: value }));
 }
 
-/** Text in at the caret as the editor would put it (input events and all), else set. */
+/** Text in at the caret as the editor would put it (input events and all), else set at selection. */
 function insert(el, text) {
-  if (docOf(el).execCommand("insertText", false, text)) return;
-  if (fieldOf(el)) setValue(el, el.value + text);
+  if (docOf(el).execCommand?.("insertText", false, text)) return;
+  if (fieldOf(el)) {
+    const start = typeof el.selectionStart === "number" ? el.selectionStart : el.value.length;
+    const end = typeof el.selectionEnd === "number" ? el.selectionEnd : start;
+    setValue(el, el.value.slice(0, start) + text + el.value.slice(end));
+    try {
+      el.setSelectionRange?.(start + text.length, start + text.length);
+    } catch {}
+  } else {
+    el.dispatchEvent(new InputEvent("input", { bubbles: true, composed: true, inputType: text === "\n" ? "insertLineBreak" : "insertText", data: text === "\n" ? null : text }));
+  }
 }
 
-/** A click at `at` as the mouse gives one: its events in turn, focus between, then the click. */
-function clickAt(el, at) {
+/** A click at `at` as the mouse gives one: its events in turn, focus between, then click/auxclick. */
+function clickAt(el, at, button = "left") {
   const where = { clientX: at.x, clientY: at.y };
-  mouse(el, ["pointerover", "mouseover", "pointermove", "mousemove", "pointerdown", "mousedown"], where);
+  mouse(el, ["pointerover", "mouseover", "pointermove", "mousemove", "pointerdown", "mousedown"], where, button);
   el.focus?.({ preventScroll: true });
-  mouse(el, ["pointerup", "mouseup"], where);
-  // An SVG element has no click() of its own.
-  if (typeof el.click === "function") el.click();
-  else mouse(el, ["click"], where);
+  mouse(el, ["pointerup", "mouseup"], where, button);
+  if (button === "middle") {
+    mouse(el, ["auxclick"], where, button);
+  } else if (button === "right") {
+    mouse(el, ["contextmenu", "auxclick"], where, button);
+  } else if (typeof el.click === "function") {
+    // An SVG element has no click() of its own.
+    el.click();
+  } else {
+    mouse(el, ["click"], where, button);
+  }
 }
 
-async function click({ target }) {
+async function click({ target, force = false, button = "left" }) {
   const el = resolve(target);
-  clickAt(el, await point(el));
-  return { out: `Clicked ${label(el)}` };
+  clickAt(el, await point(el, { hit: !force }), button);
+  const done = button === "middle" ? "Middle-clicked" : button === "right" ? "Right-clicked" : "Clicked";
+  return { out: `${done} ${label(el)}` };
 }
 
 const TEXT_TYPES = new Set(["text", "search", "email", "url", "tel", "password", "number"]);
@@ -345,19 +371,42 @@ function keyEvent(el, type, key, mods = {}) {
   return el.dispatchEvent(new KeyboardEvent(type, { key, code, bubbles: true, cancelable: true, composed: true, ...mods }));
 }
 
-async function type({ target, text }) {
-  const el = control(resolve(target));
-  writable(el);
-  await point(el, { hit: false });
-  el.focus?.({ preventScroll: true });
-  // An email or number field has no selection to set, and says so by throwing.
-  try {
-    if (fieldOf(el)) el.setSelectionRange?.(el.value.length, el.value.length);
-  } catch {}
-  for (const ch of text) {
-    const go = keyEvent(el, "keydown", ch) && keyEvent(el, "keypress", ch);
-    if (go) insert(el, ch);
-    keyEvent(el, "keyup", ch);
+async function type({ target = null, text, focused: atFocus = false }) {
+  let el;
+  if (atFocus || target === null) {
+    el = deepActive();
+    const doc = el ? docOf(el) : document;
+    if (!el || el === doc.body || el === doc.documentElement) {
+      throw new Error("Nothing has focus: click or focus an element first, or pass a target");
+    }
+    if (el.readOnly === true || el.getAttribute?.("aria-readonly") === "true") {
+      throw new Error(`${label(el)} is read-only`);
+    }
+    if (el.localName === "input" && /[\r\n]/.test(text)) {
+      throw new Error("A single-line field takes no line breaks: `press Enter` submits it");
+    }
+  } else {
+    el = control(resolve(target));
+    writable(el);
+    await point(el, { hit: false });
+    el.focus?.({ preventScroll: true });
+    // An email or number field has no selection to set, and says so by throwing.
+    try {
+      if (fieldOf(el)) el.setSelectionRange?.(el.value.length, el.value.length);
+    } catch {}
+  }
+  const normalized = String(text).replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+  for (const ch of normalized) {
+    // Re-read deepActive() per char when --focused so split OTP inputs that advance focus work.
+    const cur = atFocus || target === null ? (deepActive() ?? el) : el;
+    const go = keyEvent(cur, "keydown", ch) && keyEvent(cur, "keypress", ch);
+    if (go) {
+      const inputType = ch === "\n" ? "insertLineBreak" : "insertText";
+      const data = ch === "\n" ? null : ch;
+      const before = cur.dispatchEvent(new InputEvent("beforeinput", { bubbles: true, cancelable: true, composed: true, inputType, data }));
+      if (before) insert(cur, ch);
+    }
+    keyEvent(cur, "keyup", ch);
   }
   el.dispatchEvent(new Event("change", { bubbles: true }));
   return { out: `Typed into ${label(el)}` };
@@ -458,10 +507,36 @@ async function hover({ target }) {
   return { out: `Hovered ${label(el)}` };
 }
 
-function scroll({ to, px }) {
-  if (to === "up" || to === "down") {
+function scroll({ to, px = null, container = null }) {
+  const horizontal = to === "left" || to === "right";
+  const vertical = to === "up" || to === "down";
+  if (container !== null) {
+    if (!horizontal && !vertical) throw new Error("--in scrolls a container up, down, left, or right");
+    const el = resolve(container);
+    const basis = horizontal ? el.clientWidth || window.innerWidth : el.clientHeight || window.innerHeight;
+    const by = px ?? Math.round(basis * 0.8);
+    const left = to === "left" ? -by : to === "right" ? by : 0;
+    const top = to === "up" ? -by : to === "down" ? by : 0;
+    if (typeof el.scrollBy === "function") el.scrollBy({ left, top, behavior: "instant" });
+    else {
+      el.scrollLeft = (el.scrollLeft ?? 0) + left;
+      el.scrollTop = (el.scrollTop ?? 0) + top;
+    }
+    if (horizontal) {
+      const most = Math.max(0, (el.scrollWidth ?? 0) - (el.clientWidth ?? 0));
+      return { out: `Scrolled ${label(el)} ${to} to ${Math.round(el.scrollLeft ?? 0)} of ${most}` };
+    }
+    const most = Math.max(0, (el.scrollHeight ?? 0) - (el.clientHeight ?? 0));
+    return { out: `Scrolled ${label(el)} ${to} to ${Math.round(el.scrollTop ?? 0)} of ${most}` };
+  }
+  if (vertical) {
     const by = px ?? Math.round(window.innerHeight * 0.8);
     window.scrollBy({ top: to === "up" ? -by : by, behavior: "instant" });
+  } else if (horizontal) {
+    const by = px ?? Math.round(window.innerWidth * 0.8);
+    window.scrollBy({ left: to === "left" ? -by : by, behavior: "instant" });
+    const most = Math.max(0, (document.documentElement.scrollWidth ?? 0) - (window.innerWidth ?? 0));
+    return { out: `Scrolled ${to} to x=${Math.round(window.scrollX ?? 0)} of ${most}` };
   } else {
     into(resolve(to));
   }
@@ -469,15 +544,102 @@ function scroll({ to, px }) {
   return { out: `Scrolled to ${Math.round(window.scrollY)} of ${most}` };
 }
 
+/** A minimal DataTransfer fallback when running outside a full browser (e.g. mock DOM tests). */
+function makeDataTransfer() {
+  if (typeof DataTransfer === "function") {
+    try {
+      return new DataTransfer();
+    } catch {}
+  }
+  const store = new Map();
+  return {
+    dropEffect: "none",
+    effectAllowed: "all",
+    files: [],
+    items: [],
+    get types() {
+      return [...store.keys()];
+    },
+    setData(type, val) {
+      store.set(String(type), String(val));
+    },
+    getData(type) {
+      return store.get(String(type)) ?? "";
+    },
+    clearData(type) {
+      if (type === undefined) store.clear();
+      else store.delete(String(type));
+    },
+  };
+}
+
+function dragEvent(el, type, at, dataTransfer) {
+  const init = { bubbles: true, cancelable: type !== "dragend", composed: true, view: viewOf(el), clientX: at.x, clientY: at.y, dataTransfer };
+  let ev;
+  if (typeof DragEvent === "function") {
+    try {
+      ev = new DragEvent(type, init);
+    } catch {}
+  }
+  ev ??= new MouseEvent(type, init);
+  if (!ev.dataTransfer) {
+    try {
+      Object.defineProperty(ev, "dataTransfer", { value: dataTransfer, configurable: true });
+    } catch {}
+  }
+  return el.dispatchEvent(ev);
+}
+
+async function resolveEnd(end) {
+  if (end.target !== undefined) {
+    const el = resolve(end.target);
+    const at = onTop(el, await point(el));
+    return { el, at };
+  }
+  const { x, y } = end;
+  if (!(x >= 0 && y >= 0 && x < window.innerWidth && y < window.innerHeight)) {
+    throw new Error(`${x},${y} is outside the ${window.innerWidth}×${window.innerHeight} viewport`);
+  }
+  const el = top(document, x, y);
+  if (!el) throw new Error(`No element at ${x},${y}`);
+  return { el, at: { x, y } };
+}
+
+/** HTML5 Drag-and-Drop sequence for `draggable="true"` elements (and draggable links/images). */
+async function drag({ from, to }) {
+  const a = await resolveEnd(from);
+  const b = await resolveEnd(to);
+  const dragSrc = a.el.closest?.('[draggable="true"], a[href]:not([draggable="false"]), img:not([draggable="false"])') ?? a.el;
+  const dt = makeDataTransfer();
+  if (dragSrc.localName === "a" && dragSrc.getAttribute?.("href")) {
+    try {
+      dt.setData("text/uri-list", dragSrc.href ?? dragSrc.getAttribute("href"));
+      dt.setData("text/plain", dragSrc.href ?? dragSrc.getAttribute("href"));
+    } catch {}
+  }
+  mouse(a.el, ["pointerdown", "mousedown"], { clientX: a.at.x, clientY: a.at.y });
+  const started = dragEvent(dragSrc, "dragstart", a.at, dt);
+  if (started) {
+    dragEvent(b.el, "dragenter", b.at, dt);
+    dragEvent(b.el, "dragover", b.at, dt);
+    dragEvent(b.el, "drop", b.at, dt);
+  }
+  dragEvent(dragSrc, "dragend", b.at, dt);
+  mouse(b.el, ["mouseup", "pointerup"], { clientX: b.at.x, clientY: b.at.y });
+  return {
+    out: `Dragged ${label(a.el)} at ${Math.round(a.at.x)},${Math.round(a.at.y)} to ${label(b.el)} at ${Math.round(b.at.x)},${Math.round(b.at.y)}`,
+  };
+}
+
 /**
  * Where an action acts, for agent.rs: `target`'s point once it's actionable, or the point `x`,
  * `y` itself, in the top viewport even for an element in a frame; and what's there, for its
  * reply. For a native press there, whether it would open a native picker (a <select>'s menu, a
- * colour panel) or start HTML5 drag-and-drop, which agent.rs refuses: the one holds the app, the
- * other follows the real mouse. `scrolled`: the page, or the element's frame, moved to bring it
- * into view, which may have moved another point already taken.
+ * colour panel) or start HTML5 drag-and-drop (which agent.rs routes to `drag()`). `scrolled`:
+ * the page, or the element's frame, moved to bring it into view, which may have moved another
+ * point already taken.
  */
-async function aim({ target = null, x = null, y = null }) {
+async function aim({ target = null, x = null, y = null, force = false }) {
   const where = (view) => [view.scrollX, view.scrollY];
   const was = where(window);
   let el, at, inner;
@@ -487,7 +649,7 @@ async function aim({ target = null, x = null, y = null }) {
     if (el.localName === "input" && el.type === "file" && !el.getClientRects().length) el = el.labels?.[0] ?? el;
     const view = viewOf(el);
     if (view !== window) inner = [view, where(view)];
-    at = onTop(el, await point(el));
+    at = onTop(el, await point(el, { hit: !force }));
   } else {
     if (!(x >= 0 && y >= 0 && x < window.innerWidth && y < window.innerHeight)) {
       throw new Error(`${x},${y} is outside the ${window.innerWidth}×${window.innerHeight} viewport`);

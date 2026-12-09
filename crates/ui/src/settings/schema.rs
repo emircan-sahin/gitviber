@@ -712,6 +712,9 @@ settings! {
     browser_mute_agent_tabs: bool = true,
     /// On, as agent control is the opt-in: an agent that doesn't know the command never uses it.
     browser_agent_skill: bool = true,
+    /// Off by default: agents ask before irreversible actions (pay, publish, delete, send).
+    /// On: agents execute multi-step workflows without pausing for confirmation prompts.
+    browser_agent_autonomous: bool = false,
     /// The last Code / Preview choice on an SVG. Set from the viewer, not the settings.
     svg_preview: bool = false,
     /// The last mode picked on a changed image. Set from the viewer.
@@ -1008,5 +1011,20 @@ mod preset_tests {
             command_line("my-cli --x", &none, &none, false, true),
             "my-cli --x"
         );
+    }
+
+    #[test]
+    fn browser_agent_autonomous_defaults_off_and_reads_from_camel_case() {
+        assert!(!Settings::default().browser_agent_autonomous);
+        assert!(Settings::keys().any(|k| k == "browserAgentAutonomous"));
+        // Existing settings files without the key default to false.
+        let empty = Map::new();
+        assert!(!Settings::read(&empty).browser_agent_autonomous);
+        let mut on = Map::new();
+        on.insert("browserAgentAutonomous".into(), Value::Bool(true));
+        assert!(Settings::read(&on).browser_agent_autonomous);
+        let mut bad = Map::new();
+        bad.insert("browserAgentAutonomous".into(), Value::String("yes".into()));
+        assert!(!Settings::read(&bad).browser_agent_autonomous);
     }
 }

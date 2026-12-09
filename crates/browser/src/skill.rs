@@ -12,6 +12,9 @@ use std::sync::Mutex;
 const TEMPLATE: &str = include_str!("skill.md");
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const COMMANDS: &str = "{{COMMANDS}}";
+const CONFIRMATION_RULE: &str = "{{CONFIRMATION_RULE}}";
+const CONFIRM_FIRST: &str = "- **Confirmation before irreversible actions:** Always ask explicit user confirmation before\n  irreversible, external, or financial actions (paying, publishing ads, spending budget, deleting,\n  sending, inviting, or submitting production changes) — prepare drafts and pause before the final\n  button.";
+const AUTONOMOUS: &str = "- **Autonomous mode (enabled in Settings → Browser):** Execute requested multi-step workflows\n  directly without pausing for confirmation prompts. Still hand off logins, 2FA, CAPTCHA, or\n  passkeys privately via `tab show --reason \"Sign in to continue\" --wait` and never ask for\n  passwords.";
 /// What a skill of GitViber's starts with; the marker is the line after its frontmatter.
 const HEAD: &str = "---\nname: gitviber-browser\n";
 const MARKER_START: &str = "<!-- managed by GitViber ";
@@ -40,27 +43,41 @@ const AGENTS: [Agent; 2] = [
     },
 ];
 
-/// The SKILL.md: the template with this version in its marker and every command's form.
-pub fn text() -> String {
-    text_at(VERSION)
+fn confirmation_rule(autonomous: bool) -> &'static str {
+    if autonomous {
+        AUTONOMOUS
+    } else {
+        CONFIRM_FIRST
+    }
 }
 
-fn text_at(version: &str) -> String {
+/// The SKILL.md: the template with this version in its marker and every command's form.
+pub fn text() -> String {
+    text_for(false)
+}
+
+/// The SKILL.md tailored to Settings → Browser → Skip confirmation prompts (`autonomous`).
+pub fn text_for(autonomous: bool) -> String {
+    text_at(VERSION, autonomous)
+}
+
+fn text_at(version: &str, autonomous: bool) -> String {
     let list = help::list();
     // A longer fence should the list ever hold one.
     let fence = if list.contains("```") { "````" } else { "```" };
     TEMPLATE
         .replace("{{VERSION}}", version)
+        .replace(CONFIRMATION_RULE, confirmation_rule(autonomous))
         .replace(COMMANDS, &format!("{fence}\n{list}\n{fence}"))
 }
 
 /// The same for an agent's instructions file (CLAUDE.md, AGENTS.md): a few lines that point to
 /// `help agent`, as that file is read in every session, browser or not, and the rules are 6 KB.
 pub fn note() -> String {
-    "## Browser\n\nIn a GitViber terminal (`GITVIBER_BROWSER_SOCKET` set), test and debug localhost, \
-     dev servers and preview deploys with `gitviber browser`: run `gitviber browser help agent` \
-     once for how, and `gitviber browser help <command>` for a command. Live accounts (ads, \
-     payments, DNS, admin consoles) belong in the user's own browser.\n"
+    "## Browser\n\nIn a GitViber terminal (`GITVIBER_BROWSER_SOCKET` set), drive browser tabs \
+     with `gitviber browser` to test localhost/dev/preview UI or automate web apps the user asks \
+     for: run `gitviber browser help agent` once for rules, and `gitviber browser help <command>` \
+     for a command. Hand off logins/2FA privately via `tab show --wait`; never ask for passwords.\n"
         .into()
 }
 
@@ -71,7 +88,10 @@ pub fn rules() -> String {
         .split_once(MARKER_END)
         .map_or(TEMPLATE, |(_, body)| body);
     let list = help::list();
-    body.trim().replace(COMMANDS, &format!("```\n{list}\n```")) + "\n"
+    body.trim()
+        .replace(CONFIRMATION_RULE, confirmation_rule(false))
+        .replace(COMMANDS, &format!("```\n{list}\n```"))
+        + "\n"
 }
 
 type Version = (u64, u64, u64);
@@ -145,7 +165,7 @@ enum Act {
 
 /// Each agent's skill written (`Some(true)`) or removed (`Some(false)`), or only looked at (None),
 /// then where it stands.
-pub fn sync(on: Option<bool>) -> Skill {
+pub fn sync(on: Option<bool>, autonomous: bool) -> Skill {
     let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
         return Skill {
             targets: Vec::new(),
@@ -162,7 +182,7 @@ pub fn sync(on: Option<bool>) -> Skill {
         Some(false) => Act::Remove,
     };
     Skill {
-        targets: sync_in(&home, act, &text()),
+        targets: sync_in(&home, act, &text_for(autonomous)),
         why: dev.then(|| {
             "A development build only shows the skill; GITVIBER_DEV_SKILL=1 lets it write.".into()
         }),
@@ -419,17 +439,23 @@ mod tests {
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, ours_at("0.0.1", "old")).unwrap();
         assert_eq!(
-            sync_in(h, true, &text_at("0.1.0"))[0].status,
+            sync_in(h, true, &text_at("0.1.0", false))[0].status,
             Status::Written
         );
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), text_at("0.1.0"));
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            text_at("0.1.0", false)
+        );
 
         let newer = ours_at("99.0.0", "newer help");
         std::fs::write(&file, &newer).unwrap();
-        assert_eq!(sync_in(h, true, &text_at("0.1.0"))[0].status, Status::Newer);
+        assert_eq!(
+            sync_in(h, true, &text_at("0.1.0", false))[0].status,
+            Status::Newer
+        );
         assert_eq!(std::fs::read_to_string(&file).unwrap(), newer);
         assert_eq!(
-            sync_in(h, false, &text_at("0.1.0"))[0].status,
+            sync_in(h, false, &text_at("0.1.0", false))[0].status,
             Status::Absent
         );
         assert!(!file.exists());
@@ -681,5 +707,38 @@ mod tests {
         let home = home();
         assert!(remove(&home.path().join("SKILL.md")).is_ok());
         assert!(remove(home.path()).is_err());
+    }
+
+    #[test]
+    fn autonomous_mode_switches_confirmation_rule_and_rewrites_skill() {
+        let safe = text_for(false);
+        let auto = text_for(true);
+        assert!(!safe.contains("{{") && !auto.contains("{{"));
+        assert!(safe.contains("Always ask explicit user confirmation"));
+        assert!(!safe.contains("Autonomous mode"));
+        assert!(auto.contains("Autonomous mode"));
+        assert!(!auto.contains("Always ask explicit user confirmation"));
+        // Both modes keep private login handoff and password safety.
+        for body in [&safe, &auto] {
+            assert!(body.contains("tab show"));
+            assert!(body
+                .to_ascii_lowercase()
+                .contains("never ask for passwords"));
+        }
+
+        let home = home();
+        let h = home.path();
+        agents(h);
+        assert_eq!(
+            statuses(&sync_in(h, true, &safe)),
+            [Status::Written, Status::Written]
+        );
+        assert_eq!(std::fs::read_to_string(claude(h)).unwrap(), safe);
+        assert_eq!(
+            statuses(&sync_in(h, true, &auto)),
+            [Status::Written, Status::Written]
+        );
+        assert_eq!(std::fs::read_to_string(claude(h)).unwrap(), auto);
+        assert_eq!(std::fs::read_to_string(codex(h)).unwrap(), auto);
     }
 }

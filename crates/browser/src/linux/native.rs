@@ -3,7 +3,7 @@
 
 use super::engine::{self, Input};
 use super::{agent, crashes, main_reply, pages, wpe};
-use crate::input::{self, Edit, Half, KeyStep, Keys, Pointer};
+use crate::input::{self, Button, Edit, Half, KeyStep, Keys, Pointer};
 use gitviber_core::Res;
 use std::path::PathBuf;
 use std::time::Duration;
@@ -50,24 +50,24 @@ pub fn agent_pointer(
             y,
             mods: mods | wpe::MOD_BUTTON1,
         },
-        Pointer::Down { right, clicks } => Input::Down {
+        Pointer::Down { button, clicks } => Input::Down {
             x,
             y,
-            button: if right { 3 } else { 1 },
+            button: wpe_button(button),
             count: u32::from(clicks.max(1)),
             mods,
         },
-        Pointer::Up { right, .. } => Input::Up {
+        Pointer::Up { button, .. } => Input::Up {
             x,
             y,
-            button: if right { 3 } else { 1 },
+            button: wpe_button(button),
             mods,
         },
-        // WPE's scroll dy is positive for scrolling down on a wheel; precise pixels match CSS px.
-        Pointer::Wheel { dy } => Input::Scroll {
+        // WPE's scroll deltas are negated relative to CSS scroll direction; precise pixels match CSS px.
+        Pointer::Wheel { dx, dy } => Input::Scroll {
             x,
             y,
-            dx: 0.0,
+            dx: -dx,
             dy: -dy,
             precise: true,
             mods,
@@ -130,16 +130,30 @@ pub(super) fn release_keys(id: &str) {
     }
 }
 
-/// `text` inserted at the page's caret (like an input method), firing trusted input events in
-/// `<input>`, `<textarea>`, and `contenteditable`.
+/// `text` inserted at the page's caret (like an input method), a character at a time so rich-text
+/// editors and split OTP inputs receive each trusted input event in order without resetting caret.
 pub fn agent_text(id: &str, text: &str) -> Res<()> {
     agent::yours(id)?;
     crashes::check(id)?;
     let num = super::num(id).ok_or(GONE)?;
     let normalized = input::as_typed(text);
     engine::input(num, Input::Focus(true));
-    insert_text(num, &normalized);
+    for c in normalized.chars() {
+        if c == '\n' {
+            engine::editing_command(num, "InsertNewline");
+        } else {
+            engine::editing_command_with_arg(num, "InsertText", c.to_string());
+        }
+    }
     Ok(())
+}
+
+fn wpe_button(button: Button) -> u32 {
+    match button {
+        Button::Left => 1,
+        Button::Middle => 2,
+        Button::Right => 3,
+    }
 }
 
 pub(super) fn insert_text(num: u64, text: &str) {
@@ -388,5 +402,12 @@ mod tests {
         assert_eq!(linux_ctrl_edit(&steps), Some(Edit::Copy));
         let (steps, _) = held.press("Control+Shift+z", Half::Both).unwrap();
         assert_eq!(linux_ctrl_edit(&steps), Some(Edit::Redo));
+    }
+
+    #[test]
+    fn mouse_buttons_map_to_wpe_button_numbers() {
+        assert_eq!(wpe_button(Button::Left), 1);
+        assert_eq!(wpe_button(Button::Middle), 2);
+        assert_eq!(wpe_button(Button::Right), 3);
     }
 }

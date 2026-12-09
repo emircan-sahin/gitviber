@@ -625,20 +625,49 @@ function walk({ interactive = false, scope = null, roots = null, depth = null, b
 /** Of the walk's END, the part of its budget kept for the end of what it walked. */
 const END = 0.2;
 
-/** What shows at a grid of points over the viewport, in same-origin frames too, and all that holds it. */
+const PORTALS = '[role="menu"], [role="listbox"], [role="dialog"], [role="alertdialog"], dialog[open]';
+
+/** What shows at a grid of points over the viewport, in same-origin frames too, and all that holds it,
+ *  plus any visible open portal/popover overlay whose small box might fall between grid sample points. */
 function onScreen() {
   const kept = new Set();
+  const [w, h] = [window.innerWidth || 0, window.innerHeight || 0];
+  const keepAncestors = (el) => {
+    for (let n = el; n && !kept.has(n); n = n.parentElement ?? n.parentNode?.host ?? null) kept.add(n);
+  };
+  const inViewport = (el) => {
+    const r = rectOf(el);
+    if (!(r.width > 0 && r.height > 0)) return false;
+    const at = onTop(el, r);
+    return at.y + r.height > 0 && at.y < h && (!w || (at.x + r.width > 0 && at.x < w));
+  };
+  const keepPortals = (root) => {
+    for (const selector of [PORTALS, ":popover-open"]) {
+      let found;
+      try {
+        found = root.querySelectorAll?.(selector) ?? [];
+      } catch {
+        continue;
+      }
+      for (const el of found) {
+        if (!el.hidden && el.getAttribute?.("aria-hidden") !== "true" && shows(el) && inViewport(el)) keepAncestors(el);
+      }
+    }
+  };
   const sample = (doc, x, y) => {
     for (const hit of doc.elementsFromPoint?.(x, y) ?? []) {
-      for (let n = hit; n && !kept.has(n); n = n.parentElement) kept.add(n);
+      keepAncestors(hit);
       const inner = hit.localName === "iframe" && frameDoc(hit);
       if (!inner) continue;
       const at = above(hit, { x: 0, y: 0 });
       sample(inner, x - at.x, y - at.y);
     }
   };
-  const [w, h] = [window.innerWidth || 0, window.innerHeight || 0];
   for (let i = 0.5; i < 4; i++) for (let j = 0.5; j < 4; j++) sample(document, (i * w) / 4, (j * h) / 4);
+  for (const doc of documents()) {
+    keepPortals(doc);
+    for (const root of shadowRoots(doc)) keepPortals(root);
+  }
   return kept;
 }
 
@@ -917,8 +946,15 @@ function prune() {
 
 const shows = (el) => el.getClientRects().length > 0 && styleOf(el).visibility !== "hidden";
 
-/** For wait: whether an element matching `css` (in a frame, if it says) shows, and how many match. */
+/** For wait / wait --gone: whether an element matching `css` (a ref, text=, role=, or CSS, in a frame if named) shows, and how many match. */
 function exists({ css }) {
+  const ref = REF.exec(css);
+  if (ref) {
+    const name = `e${ref[1]}`;
+    const el = state.refs.get(name)?.deref();
+    const present = live(el);
+    return { found: present && shows(el), count: present ? 1 : 0 };
+  }
   let where;
   try {
     where = scopeOf(css);

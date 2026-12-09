@@ -4,7 +4,7 @@
 //! user's focus and the app's activation stay as they are.
 
 use super::{agent, main_thread, page_tools, view, Delegate, View, WebView, GONE};
-use crate::input::{self, Edit, Half, KeyStep, Keys, Pointer};
+use crate::input::{self, Button, Edit, Half, KeyStep, Keys, Pointer};
 use block2::{DynBlock, RcBlock};
 use gitviber_core::Res;
 use objc2::encode::{Encoding, RefEncode};
@@ -223,7 +223,19 @@ pub fn agent_pointer(
     let location = web.convertPoint_toView(NSPoint::new(x, y), None);
     let flags = held(web);
     let event = match what {
-        Pointer::Wheel { dy } => wheel(mtm, &window, location, dy, flags)?,
+        Pointer::Wheel { dx, dy } => wheel(mtm, &window, location, dx, dy, flags)?,
+        Pointer::Down {
+            button: Button::Middle,
+            clicks,
+        } => middle_mouse(mtm, &window, location, true, clicks, flags)
+            .or_else(|| mouse(what, location, flags, window.windowNumber()))
+            .ok_or("AppKit made no mouse event.")?,
+        Pointer::Up {
+            button: Button::Middle,
+            clicks,
+        } => middle_mouse(mtm, &window, location, false, clicks, flags)
+            .or_else(|| mouse(what, location, flags, window.windowNumber()))
+            .ok_or("AppKit made no mouse event.")?,
         _ => mouse(what, location, flags, window.windowNumber())
             .ok_or("AppKit made no mouse event.")?,
     };
@@ -241,14 +253,34 @@ pub fn agent_pointer(
                 let _: () = msg_send![&**web, _simulateMouseMove: &*event];
             }
             Pointer::Move => web.mouseMoved(&event),
-            Pointer::Down { right: false, .. } => web.mouseDown(&event),
-            Pointer::Down { right: true, .. } => {
+            Pointer::Down {
+                button: Button::Left,
+                ..
+            } => web.mouseDown(&event),
+            Pointer::Down {
+                button: Button::Right,
+                ..
+            } => {
                 let menus = &web.ivars().menus;
                 menus.set(menus.get() + 1);
                 web.rightMouseDown(&event);
             }
-            Pointer::Up { right: false, .. } => web.mouseUp(&event),
-            Pointer::Up { right: true, .. } => web.rightMouseUp(&event),
+            Pointer::Down {
+                button: Button::Middle,
+                ..
+            } => web.otherMouseDown(&event),
+            Pointer::Up {
+                button: Button::Left,
+                ..
+            } => web.mouseUp(&event),
+            Pointer::Up {
+                button: Button::Right,
+                ..
+            } => web.rightMouseUp(&event),
+            Pointer::Up {
+                button: Button::Middle,
+                ..
+            } => web.otherMouseUp(&event),
             Pointer::Drag => web.mouseDragged(&event),
             Pointer::Wheel { .. } => web.scrollWheel(&event),
         }
@@ -266,10 +298,30 @@ fn mouse(
 ) -> Option<Retained<NSEvent>> {
     let kind = match what {
         Pointer::Move => NSEventType::MouseMoved,
-        Pointer::Down { right: false, .. } => NSEventType::LeftMouseDown,
-        Pointer::Down { right: true, .. } => NSEventType::RightMouseDown,
-        Pointer::Up { right: false, .. } => NSEventType::LeftMouseUp,
-        Pointer::Up { right: true, .. } => NSEventType::RightMouseUp,
+        Pointer::Down {
+            button: Button::Left,
+            ..
+        } => NSEventType::LeftMouseDown,
+        Pointer::Down {
+            button: Button::Right,
+            ..
+        } => NSEventType::RightMouseDown,
+        Pointer::Down {
+            button: Button::Middle,
+            ..
+        } => NSEventType::OtherMouseDown,
+        Pointer::Up {
+            button: Button::Left,
+            ..
+        } => NSEventType::LeftMouseUp,
+        Pointer::Up {
+            button: Button::Right,
+            ..
+        } => NSEventType::RightMouseUp,
+        Pointer::Up {
+            button: Button::Middle,
+            ..
+        } => NSEventType::OtherMouseUp,
         Pointer::Drag => NSEventType::LeftMouseDragged,
         Pointer::Wheel { .. } => return None,
     };
@@ -482,13 +534,24 @@ struct CGPoint {
     y: f64,
 }
 
-/// kCGScrollEventUnitPixel, and the fields that name the window under the pointer.
+/// kCGScrollEventUnitPixel, CoreGraphics middle-mouse constants, and window fields.
 const PIXELS: u32 = 0;
+const OTHER_MOUSE_DOWN: u32 = 25;
+const OTHER_MOUSE_UP: u32 = 26;
+const MOUSE_BUTTON_CENTER: u32 = 2;
+const MOUSE_EVENT_CLICK_STATE: u32 = 1;
+const MOUSE_EVENT_BUTTON_NUMBER: u32 = 3;
 const WINDOW_UNDER_POINTER: u32 = 91;
 const WINDOW_THAT_HANDLES_IT: u32 = 92;
 
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
+    fn CGEventCreateMouseEvent(
+        source: *const c_void,
+        mouse_type: u32,
+        position: CGPoint,
+        mouse_button: u32,
+    ) -> *mut CGEvent;
     fn CGEventCreateScrollWheelEvent2(
         source: *const c_void,
         units: u32,
@@ -507,12 +570,72 @@ extern "C" {
     fn CFRelease(cf: *const c_void);
 }
 
-/// A wheel turn at `location` in `window`, in px (`dy` down); an error where AppKit doesn't
-/// take the window from it, as then WebKit would scroll some other point.
+/// CoreGraphics middle-button NSEvent so `buttonNumber` is 2 (AppKit's `mouseEventWithType:`
+/// leaves `OtherMouseDown`/`OtherMouseUp` at buttonNumber 0).
+fn middle_mouse_cg(
+    point: CGPoint,
+    window_number: isize,
+    down: bool,
+    clicks: u8,
+    flags: NSEventModifierFlags,
+) -> Option<Retained<NSEvent>> {
+    unsafe {
+        let kind = if down {
+            OTHER_MOUSE_DOWN
+        } else {
+            OTHER_MOUSE_UP
+        };
+        let cg = CGEventCreateMouseEvent(std::ptr::null(), kind, point, MOUSE_BUTTON_CENTER);
+        if cg.is_null() {
+            return None;
+        }
+        CGEventSetIntegerValueField(cg, MOUSE_EVENT_CLICK_STATE, i64::from(clicks.max(1)));
+        CGEventSetIntegerValueField(
+            cg,
+            MOUSE_EVENT_BUTTON_NUMBER,
+            i64::from(MOUSE_BUTTON_CENTER),
+        );
+        let number = i64::try_from(window_number).unwrap_or_default();
+        CGEventSetIntegerValueField(cg, WINDOW_UNDER_POINTER, number);
+        CGEventSetIntegerValueField(cg, WINDOW_THAT_HANDLES_IT, number);
+        CGEventSetFlags(cg, flags.0 as u64);
+        let event: Option<Retained<NSEvent>> = msg_send![NSEvent::class(), eventWithCGEvent: cg];
+        CFRelease(cg.cast());
+        event
+    }
+}
+
+fn middle_mouse(
+    mtm: MainThreadMarker,
+    window: &objc2_app_kit::NSWindow,
+    location: NSPoint,
+    down: bool,
+    clicks: u8,
+    flags: NSEventModifierFlags,
+) -> Option<Retained<NSEvent>> {
+    let screen = window.convertPointToScreen(location);
+    let top = NSScreen::screens(mtm)
+        .firstObject()
+        .map_or(0.0, |s| s.frame().size.height);
+    middle_mouse_cg(
+        CGPoint {
+            x: screen.x,
+            y: top - screen.y,
+        },
+        window.windowNumber(),
+        down,
+        clicks,
+        flags,
+    )
+}
+
+/// A wheel turn at `location` in `window`, in px (`dy` down, `dx` right); an error where AppKit
+/// doesn't take the window from it, as then WebKit would scroll some other point.
 fn wheel(
     mtm: MainThreadMarker,
     window: &objc2_app_kit::NSWindow,
     location: NSPoint,
+    dx: f64,
     dy: f64,
     flags: NSEventModifierFlags,
 ) -> Res<Retained<NSEvent>> {
@@ -522,7 +645,15 @@ fn wheel(
         .firstObject()
         .map_or(0.0, |s| s.frame().size.height);
     let event = unsafe {
-        let cg = CGEventCreateScrollWheelEvent2(std::ptr::null(), PIXELS, 1, -dy as i32, 0, 0);
+        let count = if dx != 0.0 { 2 } else { 1 };
+        let cg = CGEventCreateScrollWheelEvent2(
+            std::ptr::null(),
+            PIXELS,
+            count,
+            -dy as i32,
+            -dx as i32,
+            0,
+        );
         if cg.is_null() {
             return Err(input::NO_WHEEL.into());
         }
@@ -727,5 +858,29 @@ mod tests {
             panic!("WebKit threw");
         });
         assert_eq!(BUTTONS.with(Cell::get), None);
+    }
+
+    #[test]
+    fn middle_mouse_events_create_other_mouse_events() {
+        let down = middle_mouse_cg(
+            CGPoint { x: 10.0, y: 20.0 },
+            0,
+            true,
+            1,
+            NSEventModifierFlags(0),
+        )
+        .unwrap();
+        assert_eq!(down.r#type(), NSEventType::OtherMouseDown);
+        assert_eq!(down.buttonNumber(), 2);
+        let up = middle_mouse_cg(
+            CGPoint { x: 10.0, y: 20.0 },
+            0,
+            false,
+            1,
+            NSEventModifierFlags(0),
+        )
+        .unwrap();
+        assert_eq!(up.r#type(), NSEventType::OtherMouseUp);
+        assert_eq!(up.buttonNumber(), 2);
     }
 }
