@@ -565,7 +565,7 @@ impl TerminalPanel {
             .is_none_or(|ws| ws.read(cx).is_open(Slot::Bottom));
         open && self
             .active_group()
-            .is_some_and(|g| g.panes.contains(&id) && (!self.zoomed || g.focused == id))
+            .is_some_and(|g| g.panes.contains(&id) && (!g.zoomed || g.focused == id))
     }
 
     /// Takes in what was read of `id`'s agent (None: none runs there now). `live`: its state
@@ -797,8 +797,11 @@ impl TerminalPanel {
         if let Some(ws) = self.workspace() {
             ws.update(cx, |ws, cx| ws.set_open(Slot::Bottom, true, cx));
         }
-        if self.zoomed && self.active_group().is_some_and(|g| g.focused != id) {
-            self.zoomed = false;
+        if let Some(g) = self.tabs.groups.iter_mut().find(|g| g.panes.contains(&id))
+            && g.zoomed
+            && g.focused != id
+        {
+            g.zoomed = false;
         }
         self.focus_pane(id, cx);
         self.focus_active(window, cx);
