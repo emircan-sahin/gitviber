@@ -80,17 +80,49 @@ pub(in crate::linux) struct Slot {
 }
 
 impl Slot {
-    fn put(&self, frame: Frame) {
-        *self.last.lock().unwrap() = Some(Snapshot {
-            width: frame.width,
-            height: frame.height,
-            bgra: frame.bgra.clone(),
-        });
-        let first = self.frame.lock().unwrap().replace(frame).is_none();
-        // One wake per frame taken: frames that come between are dropped for the newest.
-        if first {
-            self.wake();
+    /// Stores the latest frame. Returns `false` if a previously attached GPUI receiver closed
+    /// so the caller can turn off `ui_attached` frame imports on the WebKit thread.
+    fn put(&self, frame: Frame) -> bool {
+        let mut wake = self.wake.lock().unwrap();
+        let attached = match wake.as_ref() {
+            Some(tx) if !tx.is_closed() => true,
+            Some(_) => {
+                *wake = None;
+                false
+            }
+            None => false,
+        };
+        if attached {
+            *self.last.lock().unwrap() = Some(Snapshot {
+                width: frame.width,
+                height: frame.height,
+                bgra: frame.bgra.clone(),
+            });
+            let first = self.frame.lock().unwrap().replace(frame).is_none();
+            // One wake per frame taken: frames that come between are dropped for the newest.
+            if first {
+                if let Some(tx) = wake.as_ref() {
+                    let _ = tx.unbounded_send(());
+                }
+            }
+            true
+        } else {
+            // Unmounted/offscreen tab: nobody calls `take_frame`, so move pixels directly into
+            // `last` as fallback snapshot without duplicating the multi-megabyte BGRA buffer.
+            *self.frame.lock().unwrap() = None;
+            *self.last.lock().unwrap() = Some(Snapshot {
+                width: frame.width,
+                height: frame.height,
+                bgra: frame.bgra,
+            });
+            false
         }
+    }
+
+    /// Drops retained uncompressed BGRA buffers when a tab hides or sleeps.
+    pub(super) fn clear_frames(&self) {
+        *self.frame.lock().unwrap() = None;
+        *self.last.lock().unwrap() = None;
     }
 
     fn last_snapshot(&self) -> Option<Snapshot> {
@@ -512,6 +544,7 @@ pub fn create(
         scripts: page_scripts(clipboard_key.as_deref(), look.device),
         agent: is_agent,
         muted: agent::muted(id),
+        restrict_media: guarded,
     };
     registry()
         .lock()
@@ -590,7 +623,11 @@ pub(in crate::linux) fn add_page(
 pub(in crate::linux) fn sink(id: &str, num: u64, app: &Handle, slot: Arc<Slot>) -> engine::Sink {
     let (tab, events) = (id.to_string(), app.clone());
     Box::new(move |out| match out {
-        Out::Frame(frame) => slot.put(frame),
+        Out::Frame(frame) => {
+            if !slot.put(frame) {
+                engine::set_ui_attached(num, false);
+            }
+        }
         Out::Cursor(cursor) => slot.point(cursor),
         Out::Ask(n, ask) => {
             if may_ask(&tab, &ask) {
@@ -796,6 +833,7 @@ fn popup(app: &Handle, opener: u64, url: &str) -> engine::Popup {
         scripts: page_scripts(None, None),
         agent: false,
         muted: false,
+        restrict_media: false,
     };
     let opened = serde_json::json!({ "id": id, "opener": opener_id, "url": url });
     app.emit("browser-popup", opened);
@@ -823,7 +861,7 @@ pub fn place_scaled(id: &str, rect: Rect, screen: Option<Screen>, scale: f64) ->
     if let Some(zoom) = zoom_to_set {
         engine::zoom(num, zoom);
     }
-    if was_hidden {
+    if was_hidden || agent::routed(id) {
         engine::visible(num, true);
     }
     registry().lock().unwrap().show(id);
@@ -1679,14 +1717,18 @@ pub fn user_input(id: &str) {
 
 /// Woken each time the page has a new frame for `take_frame`; None for a page there isn't.
 pub fn frames(id: &str) -> Option<mpsc::UnboundedReceiver<()>> {
-    let pages = pages().lock().unwrap();
-    let page = pages.get(id)?;
+    let (num, slot) = {
+        let pages = pages().lock().unwrap();
+        let page = pages.get(id)?;
+        (page.num, page.slot.clone())
+    };
     let (tx, rx) = mpsc::unbounded();
     // A frame already waiting wakes it at once.
-    if page.slot.frame.lock().unwrap().is_some() {
+    if slot.frame.lock().unwrap().is_some() {
         let _ = tx.unbounded_send(());
     }
-    *page.slot.wake.lock().unwrap() = Some(tx);
+    *slot.wake.lock().unwrap() = Some(tx);
+    engine::set_ui_attached(num, true);
     Some(rx)
 }
 
@@ -1762,6 +1804,41 @@ pub fn answer(id: &str, n: u64, answer: Answer) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slot_avoids_duplicate_frame_buffers_when_unattached_and_clears_on_hide() {
+        let slot = Slot::default();
+        let make = |v: u8| Frame {
+            width: 2,
+            height: 2,
+            bgra: vec![v; 16],
+        };
+
+        // Unattached (offscreen agent tab): moves directly to `last`, leaves `frame` empty.
+        assert!(!slot.put(make(1)));
+        assert!(slot.frame.lock().unwrap().is_none());
+        assert_eq!(slot.last_snapshot().unwrap().bgra[0], 1);
+
+        // Attached (mounted in GPUI): populates both `frame` and `last` and wakes receiver.
+        let (tx, mut rx) = mpsc::unbounded();
+        *slot.wake.lock().unwrap() = Some(tx);
+        assert!(slot.put(make(2)));
+        assert!(slot.frame.lock().unwrap().is_some());
+        assert_eq!(slot.last_snapshot().unwrap().bgra[0], 2);
+        assert!(rx.try_recv().is_ok());
+
+        // Receiver dropped (tab unmounted): next `put` auto-detaches and clears `frame`.
+        drop(rx);
+        assert!(!slot.put(make(3)));
+        assert!(slot.frame.lock().unwrap().is_none());
+        assert!(slot.wake.lock().unwrap().is_none());
+        assert_eq!(slot.last_snapshot().unwrap().bgra[0], 3);
+
+        // Hiding/sleeping releases retained pixel buffers.
+        slot.clear_frames();
+        assert!(slot.frame.lock().unwrap().is_none());
+        assert!(slot.last_snapshot().is_none());
+    }
 
     #[test]
     fn shared_popup_store_survives_popup_close_and_drops_on_last_tab() {

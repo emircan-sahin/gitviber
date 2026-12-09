@@ -252,6 +252,8 @@ pub(crate) fn agent_handoff(
     native::release_keys(&route.id);
     if let Some(num) = super::num(&route.id) {
         engine::set_muted(num, false);
+        engine::set_media_requires_gesture(num, false);
+        engine::visible(num, true);
         guard_clipboard(&route.id, num, false);
     }
     let url = pages()
@@ -289,6 +291,8 @@ pub(super) fn user_took(id: &str) {
         native::release_keys(id);
         if let Some(num) = super::num(id) {
             engine::set_muted(num, false);
+            engine::set_media_requires_gesture(num, false);
+            engine::visible(num, true);
             guard_clipboard(id, num, false);
         }
         if let Some(app) = app_handle().get() {
@@ -313,6 +317,7 @@ pub fn agent_give_back(app: &Handle, id: &str) -> Res<Option<String>> {
             if muted(id) {
                 engine::set_muted(num, true);
             }
+            engine::set_media_requires_gesture(num, true);
             guard_clipboard(id, num, true);
         }
         if !running(id) {
@@ -464,13 +469,44 @@ fn live(app: &Handle, route: &Route, url: &str) -> Res<bool> {
     };
     if let Some(step) = woke {
         apply_step(&route.id, num, step);
+    } else if registry().lock().unwrap().offscreen(&route.id) {
+        // Tab was already awake, possibly quiesced while another tab of the pane was active.
+        engine::visible(num, true);
     }
     if !running(&route.id) {
         restart_idle(&route.id);
     }
     registry().lock().unwrap().touch(&route.id);
     sleep_past_cap(&route.id);
+    quiesce_background_offscreen(&route.id);
     Ok(made)
+}
+
+/// Turns WPE visibility off on other idle offscreen agent tabs of the same pane while `keep` is
+/// active so background animated pages don't burn software/compositor CPU while remaining awake
+/// and unparked.
+fn quiesce_background_offscreen(keep: &str) {
+    let Some((pty, _)) = pane_of(keep) else {
+        return;
+    };
+    let siblings: Vec<String> = routes()
+        .lock()
+        .unwrap()
+        .list(pty, is_open)
+        .into_iter()
+        .filter(|t| t.route.id != keep && t.owner == Owner::Agent)
+        .map(|t| t.route.id)
+        .collect();
+    for id in siblings {
+        if !registry().lock().unwrap().offscreen(&id) {
+            continue;
+        }
+        if !busy(&id) && !holding(&id) {
+            if let Some(num) = super::num(&id) {
+                engine::visible(num, false);
+            }
+        }
+    }
 }
 
 /// Past the cap (Settings → Browser), the tabs drawn out of sight longest unused sleep.
@@ -499,9 +535,12 @@ pub(super) fn apply_step(id: &str, num: u64, step: Step) {
             if let Some(p) = pages().lock().unwrap().get_mut(id) {
                 p.hidden = true;
                 p.hidden_at = Some(Instant::now());
+                p.slot.clear_frames();
             }
+            engine::set_ui_attached(num, false);
             engine::visible(num, false);
             engine::input(num, engine::Input::Focus(false));
+            super::memory::watch();
             super::start_park_timer(id, since, Duration::ZERO);
             for (other_id, other_since) in over {
                 begin_park(&other_id, other_since);
@@ -591,6 +630,9 @@ pub fn agent_running(id: &str, command: u64, on: bool) {
         }
         (was_idle, idle)
     };
+    if on && registry().lock().unwrap().offscreen(id) {
+        engine::visible(num, true);
+    }
     if was_idle && !idle && routed(id) && users(id).is_none() {
         guard_clipboard(id, num, true);
     }
@@ -910,6 +952,7 @@ pub(super) fn adopt_popup(
         scripts: page_scripts(Some(&clipboard_key), device),
         agent: true,
         muted: muted(&route.id),
+        restrict_media: guarded,
     };
     app.emit(
         "browser-open",

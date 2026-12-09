@@ -67,8 +67,8 @@ use objc2_foundation::{
     NSURLSessionAuthChallengeDisposition as Disposition, NSUndoManager, NSURL, NSUUID,
 };
 use objc2_web_kit::{
-    WKContentWorld, WKDownload, WKFrameInfo, WKNavigation, WKNavigationAction,
-    WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationResponse,
+    WKAudiovisualMediaTypes, WKContentWorld, WKDownload, WKFrameInfo, WKNavigation,
+    WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationResponse,
     WKNavigationResponsePolicy, WKNavigationType, WKOpenPanelParameters, WKScriptMessage,
     WKScriptMessageHandler, WKUIDelegate, WKUserContentController, WKWebView,
     WKWebViewConfiguration, WKWebsiteDataStore, WKWindowFeatures,
@@ -717,6 +717,10 @@ struct DelegateIvars {
     reader: RefCell<Option<String>>,
     readerable: Cell<bool>,
     reader_checked: RefCell<String>,
+    /// Tracks paired `setAllMediaPlaybackSuspended:` calls (WebKit counts suspend/resume pairs).
+    media_suspended: Cell<bool>,
+    /// Tracks paired `_pauseAllAnimationsWithCompletionHandler:` / `_playAllAnimations...` calls.
+    animations_paused: Cell<bool>,
 }
 
 define_class!(
@@ -1109,6 +1113,8 @@ impl Delegate {
             reader: RefCell::default(),
             readerable: Cell::new(false),
             reader_checked: RefCell::default(),
+            media_suspended: Cell::new(false),
+            animations_paused: Cell::new(false),
         });
         unsafe { msg_send![super(this), init] }
     }
@@ -1372,6 +1378,8 @@ pub fn create(
 
     let clipboard = NSUUID::new().UUIDString().to_string();
     let agent = agent::routed(id);
+    // Background agent tabs (not opened strictly for the user via `--show`) stay lean on RAM/CPU.
+    let background_agent = agent && !agent::strict(id);
     // A popup's comes from WebKit with its opener (popups.rs), and WebKit loads its page.
     let given = popups::given();
     let config = given
@@ -1382,6 +1390,11 @@ pub fn create(
         // A popup keeps WebKit's: it must be the opener's very object, or WebKit raises.
         if given.is_none() {
             config.setWebsiteDataStore(&store);
+            if background_agent {
+                // Prevent background agent tabs from autoplaying heavy video/audio unprompted;
+                // explicit clicks still start playback and report `audio: playing`.
+                config.setMediaTypesRequiringUserActionForPlayback(WKAudiovisualMediaTypes::All);
+            }
         }
         // Its own, so no other tab's scripts reach this page.
         let content = WKUserContentController::new(mtm);
@@ -1401,7 +1414,10 @@ pub fn create(
         let preferences = config.preferences();
         preferences.setJavaScriptCanOpenWindowsAutomatically(false);
         // As the app page's own (display.rs): WebKit's default halves a game's frames at 120Hz.
-        display::unlock_preferences(&preferences);
+        // Offscreen agent tabs stay at WebKit's 60fps cap to save background CPU/GPU work.
+        if !background_agent {
+            display::unlock_preferences(&preferences);
+        }
         if agent && !page_tools::no_async_clipboard(&preferences) {
             eprintln!(
                 "browser: an agent's tab keeps WebKit's async clipboard; its script guards it"
@@ -1529,6 +1545,7 @@ pub fn place(
         shape(&v, screen);
     }
     v.host.setHidden(false);
+    agent::resume_view(&v);
     VIEWS.with_borrow_mut(|r| r.show(id));
     stop_timer(&v);
     Ok(())
@@ -1637,6 +1654,10 @@ fn apply(v: &View, step: Step) {
         Step::Hide(since, over) => {
             panel::release(v);
             v.host.setHidden(true);
+            let id = &v.delegate.ivars().id;
+            if agent::routed(id) && agent::users(id).is_none() {
+                agent::set_suspended(v, true);
+            }
             v.delegate.ivars().hidden_at.set(Some(Instant::now()));
             start_timer(v, since, Duration::ZERO);
             for (id, since) in over {
@@ -2080,6 +2101,19 @@ mod tests {
             WKWebView::class()
                 .verify_sel::<(), *mut NSView>(last)
                 .unwrap();
+        }
+        // Public macOS 12+ media suspend API & private animation pause/play selectors used on sleep.
+        let suspend = sel!(setAllMediaPlaybackSuspended:completionHandler:);
+        assert!(WKWebView::class().instance_method(suspend).is_some());
+        for anim_sel in [
+            sel!(_pauseAllAnimationsWithCompletionHandler:),
+            sel!(_playAllAnimationsWithCompletionHandler:),
+        ] {
+            if WKWebView::class().instance_method(anim_sel).is_some() {
+                WKWebView::class()
+                    .verify_sel::<(&DynBlock<dyn Fn()>,), ()>(anim_sel)
+                    .unwrap();
+            }
         }
         NSURLCredential::class()
             .metaclass()

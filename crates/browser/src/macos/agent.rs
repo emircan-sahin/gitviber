@@ -212,6 +212,7 @@ pub(crate) fn agent_handoff(
         native::release_keys(&v);
         page_tools::guard_clipboard(&v.web, false);
         mute(&v.web, false);
+        resume_view(&v);
         v.delegate.state(&v.web).url
     } else {
         String::new()
@@ -250,6 +251,7 @@ pub(super) fn user_took(id: &str) {
             // Keys its agents held would stay down in the page, and keep the tab awake.
             native::release_keys(&v);
             mute(&v.web, false);
+            resume_view(&v);
         }
         if let Some(app) = APP.with(|a| a.get().cloned()) {
             emit(
@@ -423,15 +425,50 @@ fn live(app: &Handle, route: &Route, url: &str) -> Res<bool> {
         VIEWS.with_borrow_mut(|r| r.wake(&route.id))
     };
     if let Some(step) = woke {
-        throttle(&v.web, false);
+        resume_view(&v);
         apply(&v, step);
+    } else {
+        // Tab was already awake, possibly quiesced (panel released & hidden) while another tab
+        // of the same pane was active: restore its offscreen panel before running the command.
+        resume_view(&v);
+        if VIEWS.with_borrow(|r| r.offscreen(&route.id)) && !panel::in_panel(&v.web) {
+            offscreen(&v);
+        }
     }
     if !running(&v) {
         restart_idle(&v);
     }
     VIEWS.with_borrow_mut(|r| r.touch(&route.id));
     sleep_past_cap(&route.id);
+    quiesce_background_offscreen(&route.id);
     Ok(made)
+}
+
+/// Releases the offscreen panel, hides the host, enables WebKit throttling, and pauses animations
+/// on other idle offscreen agent tabs of the same pane while `keep` is active. They remain
+/// `awake` in `Registry` (no park timer started) and re-enter a spare panel immediately when the
+/// next command touches them, matching how a foreground browser throttles background tabs.
+fn quiesce_background_offscreen(keep: &str) {
+    let Some((pty, _)) = pane_of(keep) else {
+        return;
+    };
+    let siblings: Vec<String> = ROUTES
+        .with_borrow_mut(|r| r.list(pty, is_open))
+        .into_iter()
+        .filter(|t| t.route.id != keep && t.owner == Owner::Agent)
+        .map(|t| t.route.id)
+        .collect();
+    for id in siblings {
+        if !VIEWS.with_borrow(|r| r.offscreen(&id)) {
+            continue;
+        }
+        if let Some(v) = view(&id).filter(|v| !busy(v) && !holding(v)) {
+            throttle(&v.web, true);
+            set_animations_paused(&v, true);
+            panel::release(&v);
+            v.host.setHidden(true);
+        }
+    }
 }
 
 /// Past the cap (Settings → Browser), the tabs drawn out of sight longest unused sleep: each
@@ -497,6 +534,7 @@ pub fn agent_pane_closed(pty: u32) {
             page_tools::guard_clipboard(&v.web, false);
             page_tools::release_network(&v);
             mute(&v.web, false);
+            resume_view(&v);
             stop_idle(&v);
             sleep(&v);
         }
@@ -524,6 +562,12 @@ pub fn agent_running(id: &str, command: u64, on: bool) {
     }
     let idle = running.is_empty();
     drop(running);
+    if on {
+        resume_view(&v);
+        if VIEWS.with_borrow(|r| r.offscreen(id)) && !panel::in_panel(&v.web) {
+            offscreen(&v);
+        }
+    }
     // A command guards the page's clipboard again, though the user acted on it since
     // (scripts/clipboard.js); it stays guarded after. The panel's key may change with it.
     if was_idle && !idle && clipboard_guarded(id) {
@@ -686,6 +730,52 @@ pub(super) fn offscreen(v: &View) {
             let _: () = unsafe { msg_send![&*v.web, _setOverrideDeviceScaleFactor: dpr] };
         }
     }
+}
+
+/// Resumes throttling, media playback, animations, and rAF when a tab becomes active/visible/user-owned.
+pub(super) fn resume_view(v: &View) {
+    throttle(&v.web, false);
+    set_suspended(v, false);
+}
+
+/// Pauses or resumes CSS/Web animations on a view (paired strictly via `animations_paused`).
+/// Used both for full sleep and for idle background offscreen sibling tabs.
+fn set_animations_paused(v: &View, on: bool) {
+    let d = v.delegate.ivars();
+    if d.animations_paused.replace(on) != on {
+        let sel = if on {
+            sel!(_pauseAllAnimationsWithCompletionHandler:)
+        } else {
+            sel!(_playAllAnimationsWithCompletionHandler:)
+        };
+        if v.web.respondsToSelector(sel) {
+            let done = RcBlock::new(|| {});
+            let _: () = unsafe {
+                if on {
+                    msg_send![&*v.web, _pauseAllAnimationsWithCompletionHandler: &*done]
+                } else {
+                    msg_send![&*v.web, _playAllAnimationsWithCompletionHandler: &*done]
+                }
+            };
+        }
+    }
+}
+
+/// Suspends or resumes media playback (macOS 12+ public API, paired strictly via
+/// `media_suspended`) and pauses/plays animations + rAF when an agent-owned tab hides/sleeps vs
+/// wakes/shows.
+pub(super) fn set_suspended(v: &View, on: bool) {
+    let d = v.delegate.ivars();
+    if d.media_suspended.replace(on) != on
+        && v.web
+            .respondsToSelector(sel!(setAllMediaPlaybackSuspended:completionHandler:))
+    {
+        unsafe {
+            v.web
+                .setAllMediaPlaybackSuspended_completionHandler(on, None);
+        }
+    }
+    set_animations_paused(v, on);
 }
 
 /// WebKit's slowing of pages out of sight, and of a window covered by others, off while an

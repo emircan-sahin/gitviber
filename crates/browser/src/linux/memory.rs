@@ -28,34 +28,50 @@ pub(super) enum Pressure {
 
 static WATCHING: AtomicBool = AtomicBool::new(false);
 
-/// Starts the periodic memory pressure watcher once, for the life of the app.
+/// Starts the periodic memory pressure watcher while hidden tabs exist; stops itself as soon
+/// as no hidden tabs remain so an idle browser has zero periodic timer wakeups.
 pub(super) fn watch() {
-    if WATCHING.swap(true, Ordering::Relaxed) {
+    let has_hidden = !registry()
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .hidden()
+        .is_empty();
+    if !has_hidden || WATCHING.swap(true, Ordering::AcqRel) {
         return;
     }
     super::engine::run(|_| {
         glib::timeout_add_local(POLL, || {
-            // Skip reading /proc when no hidden tabs exist to park.
             let has_hidden = !registry()
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .hidden()
                 .is_empty();
-            if has_hidden {
-                let level = current_pressure();
-                if level != Pressure::Normal {
-                    let critical = level == Pressure::Critical;
-                    if let Some(app) = crate::installed() {
-                        let _ = app.run_on_main_thread(move || {
-                            let hidden = registry()
-                                .lock()
-                                .unwrap_or_else(PoisonError::into_inner)
-                                .hidden();
-                            for (id, since) in to_park(hidden, critical, agent::routed) {
-                                begin_park(&id, since);
-                            }
-                        });
-                    }
+            if !has_hidden {
+                WATCHING.store(false, Ordering::Release);
+                // Re-check after clearing so a hide racing with shutdown re-arms cleanly.
+                let raced = !registry()
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .hidden()
+                    .is_empty();
+                if raced {
+                    watch();
+                }
+                return glib::ControlFlow::Break;
+            }
+            let level = current_pressure();
+            if level != Pressure::Normal {
+                let critical = level == Pressure::Critical;
+                if let Some(app) = crate::installed() {
+                    let _ = app.run_on_main_thread(move || {
+                        let hidden = registry()
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .hidden();
+                        for (id, since) in to_park(hidden, critical, agent::routed) {
+                            begin_park(&id, since);
+                        }
+                    });
                 }
             }
             glib::ControlFlow::Continue
