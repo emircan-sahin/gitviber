@@ -983,6 +983,9 @@ pub(super) fn answered(
     let accept = asked(&d.id).accept_dialogs || what == "alert";
     let answer = match (what, accept) {
         ("alert", _) => "OK",
+        ("prompt", true) if crate::agent::dialog_prompt_text(&d.id).is_some() => {
+            "with configured text"
+        }
         ("prompt", true) => "with its default text",
         (_, true) => "OK",
         (_, false) => "Cancel",

@@ -1016,8 +1016,8 @@ define_class!(
             });
         }
 
-        /// prompt() answers as if cancelled (an agent's accepted, with its default text): a text
-        /// field in a sheet isn't worth it here.
+        /// prompt() answers as if cancelled (an agent's accepted, with its configured or default
+        /// text): a text field in a sheet isn't worth it here.
         #[unsafe(method(webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:))]
         fn prompt(
             &self,
@@ -1028,7 +1028,9 @@ define_class!(
             done: &DynBlock<dyn Fn(*mut NSString)>,
         ) {
             if agent::answered(self, web, "prompt", prompt) == Some(true) {
-                let text = default.map_or_else(NSString::new, |d| d.copy());
+                let text = crate::agent::dialog_prompt_text(&self.ivars().id)
+                    .map(|t| NSString::from_str(&t))
+                    .unwrap_or_else(|| default.map_or_else(NSString::new, |d| d.copy()));
                 return done.call((Retained::as_ptr(&text).cast_mut(),));
             }
             done.call((std::ptr::null_mut(),));

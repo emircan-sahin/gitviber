@@ -701,7 +701,6 @@ fn secrets() -> Vec<(String, String)> {
 }
 
 /// Custom answer text configured by `dialogs accept <text>` for `window.prompt()` on tab `id`.
-#[allow(dead_code)]
 pub(crate) fn dialog_prompt_text(id: &str) -> Option<String> {
     memories().get(id).and_then(|m| m.prompt_text.clone())
 }

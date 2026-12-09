@@ -119,7 +119,8 @@ pub enum Popup {
 /// circular coupling.
 type Inspectors = Box<dyn Fn(u64) -> Option<(u64, Sink)> + Send + Sync>;
 type Popups = Box<dyn Fn(u64, &str) -> Popup + Send + Sync>;
-type DialogAnswer = Box<dyn Fn(u64, &str, &str, &str) -> Option<bool> + Send + Sync>;
+type DialogAnswer =
+    Box<dyn Fn(u64, &str, &str, &str) -> Option<(bool, Option<String>)> + Send + Sync>;
 type ChooserAnswer = Box<dyn Fn(u64, bool) -> Option<Vec<PathBuf>> + Send + Sync>;
 type ClipboardAnswer = Box<dyn Fn(u64, &str) -> Result<String, &'static str> + Send + Sync>;
 type StrictCheck = Box<dyn Fn(u64) -> bool + Send + Sync>;
@@ -139,7 +140,9 @@ pub fn on_popup(decide: impl Fn(u64, &str) -> Popup + Send + Sync + 'static) {
     let _ = POPUPS.set(Box::new(decide));
 }
 
-pub fn on_dialog_hook(f: impl Fn(u64, &str, &str, &str) -> Option<bool> + Send + Sync + 'static) {
+pub fn on_dialog_hook(
+    f: impl Fn(u64, &str, &str, &str) -> Option<(bool, Option<String>)> + Send + Sync + 'static,
+) {
     let _ = DIALOG_HOOK.set(Box::new(f));
 }
 
@@ -1918,8 +1921,8 @@ unsafe fn settle(api: &Api, n: u64, answer: Option<Answer>) {
 }
 
 /// alert() and confirm() ask the user (or answer automatically while an agent command runs);
-/// prompt() answers as cancelled for the user or with default text for an accepting agent;
-/// onbeforeunload just leaves.
+/// prompt() answers as cancelled for the user or with configured/default text for an accepting
+/// agent; onbeforeunload just leaves.
 unsafe extern "C" fn on_dialog(web: Ptr, dialog: Ptr, data: *mut c_void) -> c_int {
     let Ok(api) = wpe::api() else { return 0 };
     let kind = (api.webkit_script_dialog_get_dialog_type)(dialog);
@@ -1937,15 +1940,22 @@ unsafe extern "C" fn on_dialog(web: Ptr, dialog: Ptr, data: *mut c_void) -> c_in
         _ => return 1,
     };
     // An agent command running on this tab answers dialogs synchronously.
-    if let Some(accept) = DIALOG_HOOK.get().and_then(|f| f(id, what, &message, &url)) {
+    if let Some((accept, prompt_text)) = DIALOG_HOOK.get().and_then(|f| f(id, what, &message, &url))
+    {
         match kind {
             wpe::DIALOG_CONFIRM => {
                 (api.webkit_script_dialog_confirm_set_confirmed)(dialog, accept as c_int);
             }
             wpe::DIALOG_PROMPT if accept => {
-                let default = (api.webkit_script_dialog_prompt_get_default_text)(dialog);
-                if !default.is_null() {
-                    (api.webkit_script_dialog_prompt_set_text)(dialog, default);
+                if let Some(custom) = prompt_text {
+                    if let Ok(c) = CString::new(custom.replace('\0', "")) {
+                        (api.webkit_script_dialog_prompt_set_text)(dialog, c.as_ptr());
+                    }
+                } else {
+                    let default = (api.webkit_script_dialog_prompt_get_default_text)(dialog);
+                    if !default.is_null() {
+                        (api.webkit_script_dialog_prompt_set_text)(dialog, default);
+                    }
                 }
             }
             _ => {}

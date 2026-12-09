@@ -759,13 +759,24 @@ pub fn agent_dialog(id: &str) -> Res<Option<&'static str>> {
 
 /// While an agent's command runs on tab `id`, its page's dialogs answer themselves (`dialogs`:
 /// dismissed unless accepted), each logged to the console. None when no agent command is running.
-pub(super) fn answer_dialog(id: &str, what: &str, message: &str, url: &str) -> Option<bool> {
+pub(super) fn answer_dialog(
+    id: &str,
+    what: &str,
+    message: &str,
+    url: &str,
+) -> Option<(bool, Option<String>)> {
     if !running(id) {
         return None;
     }
     let accept = asked(id).accept_dialogs || what == "alert";
+    let prompt_text = if what == "prompt" && accept {
+        crate::agent::dialog_prompt_text(id)
+    } else {
+        None
+    };
     let answer = match (what, accept) {
         ("alert", _) => "OK",
+        ("prompt", true) if prompt_text.is_some() => "with configured text",
         ("prompt", true) => "with its default text",
         (_, true) => "OK",
         (_, false) => "Cancel",
@@ -778,7 +789,7 @@ pub(super) fn answer_dialog(id: &str, what: &str, message: &str, url: &str) -> O
     if let Some(app) = crate::installed() {
         super::send_counts(id, app);
     }
-    Some(accept)
+    Some((accept, prompt_text))
 }
 
 /// The page light, dark or as the app (None), and the tab's own toggle (`browser-appearance`).
