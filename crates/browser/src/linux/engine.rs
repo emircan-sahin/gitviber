@@ -181,6 +181,8 @@ pub struct Setup {
     pub scripts: Vec<Script>,
     pub agent: bool,
     pub muted: bool,
+    /// Require user gesture before starting media playback (agent-owned background tabs).
+    pub restrict_media: bool,
 }
 
 /// Input in the page's own coordinates (logical pixels). `mods` are WPE's modifier bits.
@@ -257,6 +259,12 @@ struct Page {
     /// An inspector's page: whose it is. WebKit owns its view and has no web view or content
     /// manager of ours (both null).
     inspects: Option<u64>,
+    /// Whether this view is currently visible to WPE (false while hidden/sleeping).
+    visible: bool,
+    /// Whether a GPUI tab is currently attached and consuming live frames from `Slot::frame`.
+    ui_attached: bool,
+    /// When an unattached/offscreen page last imported a fallback buffer (`on_buffer`).
+    last_import: Option<Instant>,
 }
 
 /// A page's objects, copied out of `PAGES`: WebKit's signals come back in during a call, so no
@@ -277,8 +285,11 @@ thread_local! {
     /// The pages, on the WebKit thread only.
     static PAGES: RefCell<HashMap<u64, Page>> = RefCell::new(HashMap::new());
     static DISPLAY: RefCell<Ptr> = const { RefCell::new(std::ptr::null_mut()) };
-    /// Shared WebKitWebContext configured with memory pressure settings.
+    /// Shared WebKitWebContext for user tabs (moderate cache, explicit memory pressure cap).
     static WEB_CONTEXT: RefCell<Ptr> = const { RefCell::new(std::ptr::null_mut()) };
+    /// Dedicated WebKitWebContext for agent tabs (DocumentViewer cache model disables
+    /// WebProcessCache zombie retention and minimizes in-memory caches; tighter memory cap).
+    static AGENT_WEB_CONTEXT: RefCell<Ptr> = const { RefCell::new(std::ptr::null_mut()) };
     /// What pages asked and wait on, by number: the page and WebKit's object (ref'd).
     static ASKED: RefCell<HashMap<u64, (u64, Asked)>> = RefCell::new(HashMap::new());
     /// Each page's latest find (its text and case) and who waits on its answer.
@@ -334,9 +345,54 @@ pub fn start() -> Result<(), String> {
         .clone()
 }
 
+/// Explicit per-process memory pressure ceilings (in MB) for WPE WebKit. Without setting a
+/// memory limit, WPE defaults to 3072 MB and delays eviction until 1.8-2.4 GB per process.
+const USER_MEMORY_LIMIT_MB: c_uint = 768;
+const AGENT_MEMORY_LIMIT_MB: c_uint = 512;
+const NETWORK_MEMORY_LIMIT_MB: c_uint = 512;
+
+/// Minimum interval between fallback buffer imports for offscreen tabs with no GPUI viewer
+/// attached (live screenshots use `webkit_web_view_get_snapshot` directly).
+const OFFSCREEN_IMPORT_INTERVAL: Duration = Duration::from_millis(250);
+
+unsafe fn make_pressure_settings(api: &Api, limit_mb: c_uint) -> Ptr {
+    let pressure = (api.webkit_memory_pressure_settings_new)();
+    if !pressure.is_null() {
+        (api.webkit_memory_pressure_settings_set_memory_limit)(pressure, limit_mb);
+        // Set strict threshold before conservative so conservative < strict always holds.
+        (api.webkit_memory_pressure_settings_set_strict_threshold)(pressure, 0.8);
+        (api.webkit_memory_pressure_settings_set_conservative_threshold)(pressure, 0.6);
+        (api.webkit_memory_pressure_settings_set_poll_interval)(pressure, 10.0);
+    }
+    pressure
+}
+
+unsafe fn make_web_context(api: &Api, limit_mb: c_uint, cache_model: c_uint) -> Ptr {
+    let pressure = make_pressure_settings(api, limit_mb);
+    let ctx = if !pressure.is_null() {
+        let web_ctx = g_object_new(
+            (api.webkit_web_context_get_type)(),
+            c"memory-pressure-settings".as_ptr(),
+            pressure,
+            std::ptr::null::<c_char>(),
+        ) as Ptr;
+        (api.webkit_memory_pressure_settings_free)(pressure);
+        web_ctx
+    } else {
+        g_object_new(
+            (api.webkit_web_context_get_type)(),
+            std::ptr::null::<c_char>(),
+        ) as Ptr
+    };
+    if !ctx.is_null() {
+        (api.webkit_web_context_set_cache_model)(ctx, cache_model);
+    }
+    ctx
+}
+
 fn connect() -> Result<(), String> {
     let api = wpe::api().map_err(str::to_string)?;
-    // SAFETY: on the WebKit thread, which owns the display and web context from here on.
+    // SAFETY: on the WebKit thread, which owns the display and web contexts from here on.
     unsafe {
         let display = (api.wpe_display_headless_new)();
         let mut err: *mut GError = std::ptr::null_mut();
@@ -344,24 +400,21 @@ fn connect() -> Result<(), String> {
             return Err(take_error(err));
         }
         DISPLAY.with_borrow_mut(|d| *d = display);
-        // Configure WebKit's built-in memory pressure handler for web & network processes.
-        let pressure = (api.webkit_memory_pressure_settings_new)();
-        if !pressure.is_null() {
-            // Set strict threshold before conservative so conservative < strict always holds.
-            (api.webkit_memory_pressure_settings_set_strict_threshold)(pressure, 0.8);
-            (api.webkit_memory_pressure_settings_set_conservative_threshold)(pressure, 0.6);
-            (api.webkit_memory_pressure_settings_set_poll_interval)(pressure, 10.0);
-            (api.webkit_network_session_set_memory_pressure_settings)(pressure);
-            let web_ctx = g_object_new(
-                (api.webkit_web_context_get_type)(),
-                c"memory-pressure-settings".as_ptr(),
-                pressure,
-                std::ptr::null::<c_char>(),
-            ) as Ptr;
-            (api.webkit_memory_pressure_settings_free)(pressure);
-            if !web_ctx.is_null() {
-                WEB_CONTEXT.with_borrow_mut(|c| *c = web_ctx);
-            }
+        // Configure WebKit's built-in memory pressure handler for network & web processes.
+        let net_pressure = make_pressure_settings(api, NETWORK_MEMORY_LIMIT_MB);
+        if !net_pressure.is_null() {
+            (api.webkit_network_session_set_memory_pressure_settings)(net_pressure);
+            (api.webkit_memory_pressure_settings_free)(net_pressure);
+        }
+        let user_ctx =
+            make_web_context(api, USER_MEMORY_LIMIT_MB, wpe::CACHE_MODEL_DOCUMENT_BROWSER);
+        if !user_ctx.is_null() {
+            WEB_CONTEXT.with_borrow_mut(|c| *c = user_ctx);
+        }
+        let agent_ctx =
+            make_web_context(api, AGENT_MEMORY_LIMIT_MB, wpe::CACHE_MODEL_DOCUMENT_VIEWER);
+        if !agent_ctx.is_null() {
+            AGENT_WEB_CONTEXT.with_borrow_mut(|c| *c = agent_ctx);
         }
     }
     Ok(())
@@ -534,6 +587,9 @@ unsafe fn adopt_inspector(owner: u64, view: Ptr) {
                 sent: State::default(),
                 inspector: None,
                 inspects: Some(owner),
+                visible: true,
+                ui_attached: true,
+                last_import: None,
             },
         )
     });
@@ -596,7 +652,16 @@ pub fn clear_data(store: Store, done: impl FnOnce(Result<(), String>) + Send + '
 pub fn open(id: u64, setup: Setup, sink: Sink) {
     run(move |api| unsafe {
         let display = DISPLAY.with_borrow(|d| *d);
-        let web_ctx = WEB_CONTEXT.with_borrow(|c| *c);
+        let web_ctx = if setup.agent {
+            AGENT_WEB_CONTEXT.with_borrow(|c| *c)
+        } else {
+            WEB_CONTEXT.with_borrow(|c| *c)
+        };
+        let web_ctx = if web_ctx.is_null() {
+            WEB_CONTEXT.with_borrow(|c| *c)
+        } else {
+            web_ctx
+        };
         let session = session_of(api, &setup.store);
         let content = (api.webkit_user_content_manager_new)();
         let web = if !web_ctx.is_null() {
@@ -656,6 +721,9 @@ unsafe fn adopt(
                 sent: State::default(),
                 inspector: None,
                 inspects: None,
+                visible: true,
+                ui_attached: false,
+                last_import: None,
             },
         )
     });
@@ -665,6 +733,12 @@ unsafe fn adopt(
     (api.webkit_settings_set_javascript_can_open_windows_automatically)(settings, 0);
     if setup.agent {
         (api.webkit_settings_set_javascript_can_access_clipboard)(settings, 0);
+        // Agent tabs navigate programmatically and rarely rely on instant bfcache restores;
+        // disabling the page cache releases prior DOM/JS heaps immediately on navigation.
+        (api.webkit_settings_set_enable_page_cache)(settings, 0);
+    }
+    if setup.restrict_media {
+        (api.webkit_settings_set_media_playback_requires_user_gesture)(settings, 1);
     }
     if setup.muted {
         (api.webkit_web_view_set_is_muted)(web, 1);
@@ -802,6 +876,26 @@ pub fn set_muted(id: u64, muted: bool) {
     });
 }
 
+pub fn set_media_requires_gesture(id: u64, required: bool) {
+    with_page(id, move |api, page| unsafe {
+        let settings = (api.webkit_web_view_get_settings)(page.web);
+        (api.webkit_settings_set_media_playback_requires_user_gesture)(settings, required as c_int);
+    });
+}
+
+pub fn set_ui_attached(id: u64, attached: bool) {
+    run(move |_| {
+        PAGES.with_borrow_mut(|p| {
+            if let Some(page) = p.get_mut(&id) {
+                page.ui_attached = attached;
+                if attached {
+                    page.last_import = None;
+                }
+            }
+        });
+    });
+}
+
 pub fn editing_command(id: u64, command: &'static str) {
     let Ok(cmd) = CString::new(command) else {
         return;
@@ -828,6 +922,8 @@ pub fn unregister_agent_handlers(id: u64) {
     with_page(id, move |api, page| unsafe {
         let settings = (api.webkit_web_view_get_settings)(page.web);
         (api.webkit_settings_set_javascript_can_access_clipboard)(settings, 1);
+        (api.webkit_settings_set_enable_page_cache)(settings, 1);
+        (api.webkit_settings_set_media_playback_requires_user_gesture)(settings, 0);
         (api.webkit_user_content_manager_unregister_script_message_handler)(
             page.content,
             c"gvNetwork".as_ptr(),
@@ -851,8 +947,18 @@ pub fn resize(id: u64, width: i32, height: i32, scale: f64) {
 
 /// Shown or hidden: a hidden page stops drawing and its timers slow down.
 pub fn visible(id: u64, shown: bool) {
-    with_page(id, move |api, page| unsafe {
-        (api.wpe_view_set_visible)(page.view, shown as i32)
+    run(move |api| {
+        let view = PAGES.with_borrow_mut(|p| {
+            let page = p.get_mut(&id)?;
+            page.visible = shown;
+            if shown {
+                page.last_import = None;
+            }
+            Some(page.view)
+        });
+        if let Some(view) = view {
+            unsafe { (api.wpe_view_set_visible)(view, shown as i32) };
+        }
     });
 }
 
@@ -1514,6 +1620,29 @@ pub(super) unsafe fn connect_signal(
 
 unsafe extern "C" fn on_buffer(_view: Ptr, buffer: Ptr, data: *mut c_void) {
     let Ok(api) = wpe::api() else { return };
+    let id = data as usize as u64;
+    let should_import = PAGES.with_borrow_mut(|p| {
+        let Some(page) = p.get_mut(&id) else {
+            return false;
+        };
+        if !page.visible {
+            return false;
+        }
+        if page.ui_attached {
+            return true;
+        }
+        let now = Instant::now();
+        let due = page
+            .last_import
+            .is_none_or(|at| now.saturating_duration_since(at) >= OFFSCREEN_IMPORT_INTERVAL);
+        if due {
+            page.last_import = Some(now);
+        }
+        due
+    });
+    if !should_import {
+        return;
+    }
     let mut err: *mut GError = std::ptr::null_mut();
     // The buffer keeps the bytes (transfer none): read them, never unref them.
     let bytes = (api.wpe_buffer_import_to_pixels)(buffer, &mut err);

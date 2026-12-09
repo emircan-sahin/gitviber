@@ -65,6 +65,9 @@ pub const HIT_EDITABLE: c_uint = 1 << 5;
 pub const WEB_PROCESS_CRASHED: c_uint = 0;
 pub const WEB_PROCESS_EXCEEDED_MEMORY_LIMIT: c_uint = 1;
 pub const WEB_PROCESS_TERMINATED_BY_API: c_uint = 2;
+// WebKitCacheModel
+pub const CACHE_MODEL_DOCUMENT_VIEWER: c_uint = 0;
+pub const CACHE_MODEL_DOCUMENT_BROWSER: c_uint = 2;
 // Errors that aren't a page failing: a load stopped, or one our policy turned away.
 pub const NETWORK_ERROR_CANCELLED: c_int = 302;
 pub const POLICY_ERROR_INTERRUPTED: c_int = 102;
@@ -105,6 +108,7 @@ api! {
     wpe_display_headless_new: fn() -> Ptr;
     wpe_display_connect: fn(Ptr, *mut *mut glib::ffi::GError) -> c_int;
     webkit_web_context_get_type: fn() -> GType;
+    webkit_web_context_set_cache_model: fn(Ptr, c_uint);
     webkit_web_view_get_type: fn() -> GType;
     webkit_web_view_get_wpe_view: fn(Ptr) -> Ptr;
     webkit_web_view_load_uri: fn(Ptr, *const c_char);
@@ -160,6 +164,8 @@ api! {
     webkit_settings_set_enable_developer_extras: fn(Ptr, c_int);
     webkit_settings_set_javascript_can_open_windows_automatically: fn(Ptr, c_int);
     webkit_settings_set_javascript_can_access_clipboard: fn(Ptr, c_int);
+    webkit_settings_set_enable_page_cache: fn(Ptr, c_int);
+    webkit_settings_set_media_playback_requires_user_gesture: fn(Ptr, c_int);
     webkit_web_view_set_zoom_level: fn(Ptr, c_double);
     webkit_navigation_policy_decision_get_navigation_action: fn(Ptr) -> Ptr;
     webkit_navigation_action_get_request: fn(Ptr) -> Ptr;
