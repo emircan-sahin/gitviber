@@ -263,6 +263,16 @@ impl TabItem for BrowserTab {
         let page = page_label(&self.current_url(cx));
         let info = self.page_info(cx);
         Some(match info {
+            Some(p) if p.handoff && p.taken && !p.released => match &p.handoff_reason {
+                Some(reason) => format!("{page}\n{reason} (private while yours)").into(),
+                None if p.shown_by.is_some() => format!(
+                    "{page}\nOpened for you by an agent in a terminal (private while yours)"
+                )
+                .into(),
+                None => {
+                    format!("{page}\nHanded off to you by an agent (private while yours)").into()
+                }
+            },
             Some(p) if p.shown_by.is_some() => {
                 format!("{page}\nOpened for you by an agent in a terminal").into()
             }
@@ -308,6 +318,7 @@ impl BrowserTab {
         let insecure = state.as_ref().is_some_and(|s| s.insecure);
         let info = self.page_info(cx);
         let taken = info.is_some_and(|p| p.taken);
+        let handoff = info.is_some_and(|p| p.handoff && p.taken && !p.released);
         let (errors, warnings) = info.map_or((0, 0), |p| (p.errors, p.warnings));
         let capture = Settings::get(cx).browser_console;
         let reload = if loading {
@@ -469,7 +480,7 @@ impl BrowserTab {
                         }),
                 )
             })
-            .when(taken, |bar| {
+            .when(taken && !handoff, |bar| {
                 bar.child(
                     Button::new("give-back")
                         .ghost()
@@ -564,6 +575,81 @@ impl BrowserTab {
                 )
             })
             .into_any_element()
+    }
+
+    fn handoff_bar(&self, t: &AppTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let info = self.page_info(cx)?;
+        if !info.handoff || !info.taken || info.released {
+            return None;
+        }
+        let headline = match &info.handoff_reason {
+            Some(reason) => reason.clone(),
+            None if info.shown_by.is_some() => "Opened for you by an agent".to_string(),
+            None => "An agent handed this tab to you".to_string(),
+        };
+        Some(
+            h_flex()
+                .id("handoff-banner")
+                .min_h(px(36.))
+                .flex_none()
+                .items_center()
+                .px(px(10.))
+                .py(px(5.))
+                .gap(px(8.))
+                .border_b_1()
+                .border_color(t.primary.opacity(0.35))
+                .bg(t.primary.opacity(0.08))
+                .child(
+                    Icon::new(IconName::ShieldCheck)
+                        .size(px(15.))
+                        .text_color(t.primary)
+                        .flex_none(),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(px(1.))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(12.))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(t.foreground)
+                                .child(headline),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(11.))
+                                .text_color(t.muted_foreground)
+                                .child(
+                                    "Private while yours — agent cannot read or record this tab",
+                                ),
+                        ),
+                )
+                .child(
+                    Button::new("handoff-give-back")
+                        .primary()
+                        .xsmall()
+                        .icon(Icon::new(IconName::Bot))
+                        .label("Done — give back to agent")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if let Some(handle) = handle() {
+                                if let Err(e) = crate::agent_give_back(handle, &this.saved.id) {
+                                    this.toast(
+                                        Toast::error(e).title("Could not give the tab back"),
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            }
+                        })),
+                )
+                .into_any_element(),
+        )
     }
 
     fn device_bar(
@@ -1532,6 +1618,7 @@ impl Render for BrowserTab {
             })
             .text_color(t.foreground)
             .child(self.address_bar(&t, cx))
+            .children(self.handoff_bar(&t, cx))
             .children(self.device_bar(&t, window, cx))
             .children(self.find_bar(&t, cx))
             .children(self.download_bar(&t, cx))

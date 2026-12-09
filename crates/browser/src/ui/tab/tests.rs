@@ -612,3 +612,105 @@ fn a_typed_address_outlasts_switching_windows(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(address(cx), "http://127.0.0.1:9/");
 }
+
+/// Even when Settings → Browser → Show agents' tabs is OFF, handing off an agent tab makes it
+/// visible (`hidden() == false`), records its reason, activates it in the workspace (unmaximizing
+/// the terminal if needed), renders its handoff banner cleanly, and hides it again once returned.
+#[gpui::test]
+fn handoff_reveals_and_activates_hidden_agent_tab_until_given_back(cx: &mut TestAppContext) {
+    gitviber_ui::test_support::config_dir("browser-handoff-ui");
+    let sink = cx.update(|cx| {
+        gitviber_ui::init(cx);
+        gitviber_ui::Settings::update(cx, |s| s.browser_show_agent_tabs = false);
+        super::super::hub::install(cx, super::super::agents::workspace_event)
+    });
+    let ws = cx.update(|cx| cx.new(Workspace::new));
+    let (host, cx) = cx.add_window_view(|_, _| Host {
+        tab: None,
+        menu: false,
+    });
+    cx.update(|window, cx| {
+        Workspace::register_window(&ws, window, cx);
+    });
+    let tab = cx.update(|window, cx| page_tab(&ws, window, cx));
+    let id = tab.read_with(cx, |t, _| t.saved.id.clone());
+    let key = format!("browser::{id}");
+    ws.update(cx, |ws, cx| {
+        ws.add_tab(key.clone(), tab.clone(), None, cx);
+        ws.set_terminal_maximized(true, cx);
+    });
+    // Agent opened the tab in the background: hidden while browser_show_agent_tabs is false.
+    sink(crate::Event {
+        name: "browser-open",
+        payload: serde_json::json!({
+            "id": id,
+            "url": "http://127.0.0.1:9/login",
+            "root": "/tmp",
+            "pty": 7,
+            "show": false,
+        }),
+    });
+    cx.run_until_parked();
+    tab.read_with(cx, |t, cx| {
+        assert!(t.hidden(cx), "background agent tab stays hidden");
+    });
+
+    // Handoff (`tab show --reason ...`) makes it visible, unmaximizes terminal, and activates it.
+    sink(crate::Event {
+        name: "browser-owner",
+        payload: serde_json::json!({
+            "id": id,
+            "user": true,
+            "handoff": true,
+            "reason": "Sign in to staging",
+        }),
+    });
+    sink(crate::Event {
+        name: "browser-handoff",
+        payload: serde_json::json!({
+            "id": id,
+            "url": "http://127.0.0.1:9/login",
+            "root": "/tmp",
+            "pty": 7,
+            "reason": "Sign in to staging",
+        }),
+    });
+    cx.run_until_parked();
+    tab.read_with(cx, |t, cx| {
+        assert!(
+            !t.hidden(cx),
+            "handed-off tab must be visible even with Show agents' tabs OFF"
+        );
+        let info = t.page_info(cx).unwrap();
+        assert!(info.taken && info.handoff);
+        assert_eq!(info.handoff_reason.as_deref(), Some("Sign in to staging"));
+        assert!(t.tab_tooltip(cx).unwrap().contains("Sign in to staging"));
+    });
+    ws.read_with(cx, |ws, _| {
+        assert!(!ws.terminal_maximized(), "terminal unmaximized on handoff");
+        assert_eq!(
+            ws.tabs().active_key().map(|k| k.as_ref()),
+            Some(key.as_str()),
+            "handed-off tab activated"
+        );
+    });
+    // Renders cleanly with the handoff banner active.
+    show(&host, Some(&tab), cx);
+    frame(cx);
+
+    // User clicks "Done — give back to agent": browser-owner(user: false) restores hidden state.
+    sink(crate::Event {
+        name: "browser-owner",
+        payload: serde_json::json!({
+            "id": id,
+            "user": false,
+            "handoff": false,
+        }),
+    });
+    cx.run_until_parked();
+    tab.read_with(cx, |t, cx| {
+        assert!(t.hidden(cx), "returned tab hides again when setting is OFF");
+        let info = t.page_info(cx).unwrap();
+        assert!(!info.taken && !info.handoff && info.handoff_reason.is_none());
+    });
+}

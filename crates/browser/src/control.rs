@@ -33,7 +33,13 @@ pub const NOT_HERE: i32 = 3;
 pub const WAIT: Duration = Duration::from_secs(10);
 /// The longest a command waits, inside the CLI's own wait for any reply.
 pub const LONGEST_WAIT: Duration = Duration::from_secs(120);
-pub const CLI_WAIT: Duration = Duration::from_secs(300);
+pub const CLI_WAIT: Duration = Duration::from_secs(620);
+/// Default, minimum, and maximum wait for `tab show --wait` (seconds).
+pub const HANDOFF_WAIT_DEFAULT: Duration = Duration::from_secs(300);
+pub const HANDOFF_WAIT_MIN: u64 = 5;
+pub const HANDOFF_WAIT_MAX: u64 = 600;
+/// Maximum character length of a `tab show --reason` banner message.
+pub const MAX_HANDOFF_REASON: usize = 160;
 
 pub const HELP: &str = "\
 gitviber browser <command> [args]: this terminal pane's own browser tabs in GitViber, opened in
@@ -65,8 +71,15 @@ Tabs
                                (open it in the browser), never for your own testing: it opens as
                                their active tab, in a private session like yours (they sign in
                                there if they need to), and is theirs alone: nothing reaches it but
-                               tab list, and only they give it back. 3 open a pane at most, 3 s
-                               apart. The one command that works while control is off
+                               tab list and tab show, and only they give it back. 3 open a pane at
+                               most, 3 s apart. The one command that works while control is off
+  tab show [name] [--reason <text>] [--wait] [--timeout <sec>]
+                               Hand an existing tab to the user in private mode (for login, 2FA,
+                               CAPTCHA, or human verification), bringing it to the front even if
+                               Show agents' tabs is off. While theirs, no agent reads, actions,
+                               or network recording run until they click \"Done — give back to
+                               agent\". --reason: short banner text (160 chars at most). --wait:
+                               block until returned or closed (default 300 s; --timeout 5–600 s)
   tab list                     The pane's tabs: name, awake, sleeping or parked, its owner (agent
                                or user), last command, idle minutes, private or shared, audio:
                                playing while its page makes sound (muted or not), origin and title
@@ -547,6 +560,14 @@ pub enum Tabs {
     Show {
         name: Option<String>,
         url: String,
+    },
+    /// Hand an existing agent tab to the user (`tab show`), with strict privacy until they
+    /// return it via the UI button.
+    Handoff {
+        name: Option<String>,
+        reason: Option<String>,
+        wait: bool,
+        timeout: Duration,
     },
     List,
     Close(Option<String>),
@@ -1065,9 +1086,11 @@ const MOST_IDLE: u32 = 120;
 fn tabs(args: &[String]) -> Result<Tabs, String> {
     let usage = "Usage: gitviber browser tab new [name] [url] [--shared] [--session <name>] \
                  [--idle <minutes>] [-i | --snapshot] [-u] | tab new [name] <url> --show | \
+                 tab show [name] [--reason <text>] [--wait] [--timeout <sec>] | \
                  tab list | tab close [name] | tab release [name]";
     let (mut shared, mut session, mut idle, mut show, mut snap, mut words) =
         (false, None, None, false, None::<Snap>, vec![]);
+    let (mut reason, mut wait, mut timeout) = (None, false, None::<u64>);
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -1090,6 +1113,18 @@ fn tabs(args: &[String]) -> Result<Tabs, String> {
             "-u" | "--urls" => {
                 snap.get_or_insert_with(Snap::default).urls = true;
             }
+            "--reason" => {
+                let raw = value(&mut it, "--reason")?;
+                let cleaned = flat(raw);
+                if cleaned.is_empty() {
+                    return Err("--reason needs text".into());
+                }
+                reason = Some(super::cut(&cleaned, MAX_HANDOFF_REASON));
+            }
+            "--wait" => wait = true,
+            "--timeout" => {
+                timeout = Some(number(value(&mut it, "--timeout")?, "--timeout")?);
+            }
             _ => words.push(arg.as_str()),
         }
     }
@@ -1109,12 +1144,13 @@ fn tabs(args: &[String]) -> Result<Tabs, String> {
             snap: snap.clone(),
         })
     };
-    let flags = shared || session.is_some() || idle.is_some() || snap.is_some();
+    let new_flags = shared || session.is_some() || idle.is_some() || snap.is_some();
+    let handoff_flags = reason.is_some() || wait || timeout.is_some();
     if show {
-        if flags {
+        if new_flags || handoff_flags {
             return Err(
-                "--show opens a page for the user: not with --shared, --session, --idle or \
-                 snapshot flags"
+                "--show opens a page for the user: not with --shared, --session, --idle, \
+                 snapshot, or handoff flags"
                     .into(),
             );
         }
@@ -1131,17 +1167,50 @@ fn tabs(args: &[String]) -> Result<Tabs, String> {
             _ => Err(usage.into()),
         };
     }
+    if matches!(words.first(), Some(&"show")) {
+        if new_flags {
+            return Err(
+                "`tab show` hands an existing tab to the user: not with --shared, --session, \
+                 --idle or snapshot flags"
+                    .into(),
+            );
+        }
+        if timeout.is_some() && !wait {
+            return Err("--timeout goes with --wait".into());
+        }
+        let timeout = timeout.map_or(HANDOFF_WAIT_DEFAULT, |s| {
+            Duration::from_secs(s.clamp(HANDOFF_WAIT_MIN, HANDOFF_WAIT_MAX))
+        });
+        return match words[..] {
+            ["show"] => Ok(Tabs::Handoff {
+                name: None,
+                reason,
+                wait,
+                timeout,
+            }),
+            ["show", name] => Ok(Tabs::Handoff {
+                name: Some(tab_name(name)?),
+                reason,
+                wait,
+                timeout,
+            }),
+            _ => Err(usage.into()),
+        };
+    }
+    if handoff_flags {
+        return Err("--reason, --wait and --timeout are for `tab show`".into());
+    }
     match words[..] {
         ["new"] => new(None, None),
         // One word is a name when it could be one; an address has a dot, colon or slash.
         ["new", one] if tab_name(one).is_ok() => new(Some(one), None),
         ["new", url] => new(None, Some(url)),
         ["new", name, url] => new(Some(name), Some(url)),
-        ["list"] if !flags => Ok(Tabs::List),
-        ["close"] if !flags => Ok(Tabs::Close(None)),
-        ["close", name] if !flags => Ok(Tabs::Close(Some(tab_name(name)?))),
-        ["release"] if !flags => Ok(Tabs::Release(None)),
-        ["release", name] if !flags => Ok(Tabs::Release(Some(tab_name(name)?))),
+        ["list"] if !new_flags => Ok(Tabs::List),
+        ["close"] if !new_flags => Ok(Tabs::Close(None)),
+        ["close", name] if !new_flags => Ok(Tabs::Close(Some(tab_name(name)?))),
+        ["release"] if !new_flags => Ok(Tabs::Release(None)),
+        ["release", name] if !new_flags => Ok(Tabs::Release(Some(tab_name(name)?))),
         _ => Err(usage.into()),
     }
 }
@@ -1765,8 +1834,13 @@ pub struct Named {
     pub closes: Option<Instant>,
     pub owner: Owner,
     /// Opened for the user (`tab new --show`), or from such a tab: while the user has it, no
-    /// command of its agents reaches it, `tab list` aside.
+    /// command of its agents reaches it, `tab list` and `tab show` aside.
     pub shown: bool,
+    /// Handed off to the user (`tab show`): strict private mode (no agent reads, actions, or
+    /// network recording) until the user returns it via the UI button.
+    pub handoff: bool,
+    /// Optional reason displayed in the tab's handoff banner and notification.
+    pub handoff_reason: Option<String>,
 }
 
 /// Who drives a tab: its agents, or the user, who took it with a press or a key of their own
@@ -1788,11 +1862,11 @@ impl std::fmt::Display for Owner {
     }
 }
 
-/// What any command but `tab list` says of a tab opened for the user.
+/// What any command but `tab list` or `tab show` says of a tab opened for or handed to the user.
 pub fn shown_tab(name: &str) -> String {
     format!(
-        "Tab {name} was opened for the user and is theirs: no command reaches it but `tab list`, \
-         until they give it back with its Give back to agent button"
+        "Tab {name} is with the user in private mode: no command reaches it but `tab list` and \
+         `tab show`, until they click \"Done — give back to agent\""
     )
 }
 
@@ -1923,6 +1997,8 @@ impl Routes {
             closes: unused_after(new.idle).map(|after| now + after),
             owner: if new.show { Owner::User } else { Owner::Agent },
             shown: new.show,
+            handoff: false,
+            handoff_reason: None,
         });
         Ok(name)
     }
@@ -1956,10 +2032,46 @@ impl Routes {
         Ok(())
     }
 
-    /// Tab `id`'s name while it is the user's alone: opened for them, and not given back.
+    /// Hand an existing tab of pane `pty` (`name`, or default if None) to the user in strict
+    /// private mode: owned by the user, never auto-closed while handed off, and optionally tagged
+    /// with a short reason. Returns its route, name, and active handoff reason.
+    pub fn handoff(
+        &mut self,
+        pty: u32,
+        name: Option<&str>,
+        reason: Option<String>,
+        open: impl Fn(&str) -> bool,
+    ) -> Result<(Route, String, Option<String>), String> {
+        let pane = self.pane(pty, open);
+        let found = pane.tabs.iter_mut().find(|t| match name {
+            Some(name) => t.name == name,
+            None => t.default,
+        });
+        match (found, name) {
+            (Some(t), _) => {
+                t.owner = Owner::User;
+                t.handoff = true;
+                t.used = Instant::now();
+                t.closes = None;
+                if reason.is_some() {
+                    t.handoff_reason = reason;
+                }
+                Ok((t.route.clone(), t.name.clone(), t.handoff_reason.clone()))
+            }
+            (None, Some(name)) => Err(format!(
+                "No tab {name} in this pane: `gitviber browser tab list` names them"
+            )),
+            (None, None) => {
+                Err("No default tab open: open a page first or name the tab to show".into())
+            }
+        }
+    }
+
+    /// Tab `id`'s name while it is the user's alone: opened for them (`--show`) or handed off
+    /// (`tab show`), and not yet given back.
     pub fn strict(&self, id: &str) -> Option<&str> {
         self.named(id)
-            .filter(|t| t.shown && t.owner == Owner::User)
+            .filter(|t| (t.shown || t.handoff) && t.owner == Owner::User)
             .map(|t| t.name.as_str())
     }
 
@@ -2012,7 +2124,12 @@ impl Routes {
         let mut tabs = self.panes.values_mut().flat_map(|p| &mut p.tabs);
         let t = tabs.find(|t| t.route.id == id)?;
         // Given back, it is an agent's tab like any other, whatever it was opened as.
-        t.shown &= owner == Owner::User;
+        if owner == Owner::Agent {
+            t.shown = false;
+            t.handoff = false;
+            t.handoff_reason = None;
+            t.used_at(Instant::now());
+        }
         (std::mem::replace(&mut t.owner, owner) != owner).then(|| t.name.clone())
     }
 
@@ -4399,5 +4516,132 @@ mod tests {
                 WAIT
             ))
         );
+    }
+
+    #[test]
+    fn tab_show_parses_options_sanitizes_reason_and_clamps_timeout() {
+        let pane = |a: &[&str]| {
+            let v: Vec<String> = a.iter().map(|s| (*s).to_string()).collect();
+            parse_pane("tab", &v).expect("pane command")
+        };
+        assert_eq!(
+            pane(&["show"]),
+            Ok(Pane::Tab(Tabs::Handoff {
+                name: None,
+                reason: None,
+                wait: false,
+                timeout: HANDOFF_WAIT_DEFAULT,
+            }))
+        );
+        assert_eq!(
+            pane(&[
+                "show",
+                "auth",
+                "--reason",
+                "  Sign in\n\tto\tstaging  ",
+                "--wait",
+                "--timeout",
+                "120",
+            ]),
+            Ok(Pane::Tab(Tabs::Handoff {
+                name: Some("auth".into()),
+                reason: Some("Sign in to staging".into()),
+                wait: true,
+                timeout: Duration::from_secs(120),
+            }))
+        );
+        // Flags before tab name work too, and timeout clamps to 5..=600 s.
+        assert_eq!(
+            pane(&["show", "--wait", "--timeout", "1", "t1"]),
+            Ok(Pane::Tab(Tabs::Handoff {
+                name: Some("t1".into()),
+                reason: None,
+                wait: true,
+                timeout: Duration::from_secs(HANDOFF_WAIT_MIN),
+            }))
+        );
+        assert_eq!(
+            pane(&["show", "--wait", "--timeout", "9999"]),
+            Ok(Pane::Tab(Tabs::Handoff {
+                name: None,
+                reason: None,
+                wait: true,
+                timeout: Duration::from_secs(HANDOFF_WAIT_MAX),
+            }))
+        );
+        // Long multibyte reasons cap safely at MAX_HANDOFF_REASON chars.
+        let long = "é".repeat(MAX_HANDOFF_REASON + 20);
+        let Ok(Pane::Tab(Tabs::Handoff {
+            reason: Some(capped),
+            ..
+        })) = pane(&["show", "--reason", &long])
+        else {
+            panic!("expected handoff with capped reason");
+        };
+        assert_eq!(capped.chars().count(), MAX_HANDOFF_REASON);
+        // Control-off still permits only `tab new --show`, never `tab show`.
+        assert!(!allowed_when_off("tab", &args("show")));
+        assert!(!allowed_when_off("tab", &args("show auth --wait")));
+        // Invalid combinations fail clearly.
+        for bad in [
+            &["show", "--timeout", "30"][..],
+            &["show", "--reason", "   \n\t  "][..],
+            &["show", "--reason"][..],
+            &["show", "--timeout"][..],
+            &["show", "--wait", "--timeout", "abc"][..],
+            &["show", "a", "b"][..],
+            &["show", "--shared"][..],
+            &["show", "--session", "s1"][..],
+            &["show", "--idle", "5"][..],
+            &["show", "-i"][..],
+            &["new", "--wait", "localhost:3000"][..],
+            &["new", "--show", "--wait", "localhost:3000"][..],
+            &["list", "--wait"][..],
+            &["close", "--reason", "hi"][..],
+        ] {
+            assert!(pane(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn routes_handoff_enforces_strict_privacy_and_restores_on_give_back() {
+        let mut r = Routes::default();
+        let all = |_: &str| true;
+        // Missing default tab fails cleanly.
+        assert!(r.handoff(1, None, None, all).is_err());
+        let name = r.add(1, new(None, true), route("a"), all).unwrap();
+        assert_eq!(name, "t1");
+        assert_eq!(r.strict("a"), None);
+        assert!(r.named("a").unwrap().closes.is_some());
+
+        // Handoff puts the tab in strict user-owned mode and disables auto-close.
+        let (rt, tab_name, reason) = r
+            .handoff(1, None, Some("Complete 2FA".into()), all)
+            .unwrap();
+        assert_eq!(rt.id, "a");
+        assert_eq!(tab_name, "t1");
+        assert_eq!(reason.as_deref(), Some("Complete 2FA"));
+        assert_eq!(r.users("a"), Some("t1"));
+        assert_eq!(r.strict("a"), Some("t1"));
+        assert_eq!(r.named("a").unwrap().closes, None);
+        assert!(r.named("a").unwrap().handoff);
+
+        // Re-running handoff without a reason preserves the existing reason; with one updates it.
+        let (_, _, kept) = r.handoff(1, Some("t1"), None, all).unwrap();
+        assert_eq!(kept.as_deref(), Some("Complete 2FA"));
+        let (_, _, updated) = r
+            .handoff(1, Some("t1"), Some("Solve CAPTCHA".into()), all)
+            .unwrap();
+        assert_eq!(updated.as_deref(), Some("Solve CAPTCHA"));
+
+        // Giving back clears strict/handoff/reason, returns ownership, and restores auto-close.
+        assert_eq!(r.give_back("a"), Some("t1".into()));
+        assert_eq!((r.users("a"), r.strict("a")), (None, None));
+        let tab = r.named("a").unwrap();
+        assert!(!tab.handoff && tab.handoff_reason.is_none());
+        assert!(tab.closes.is_some());
+
+        // Another pane cannot hand off pane 1's tab.
+        assert!(r.handoff(2, Some("t1"), None, all).is_err());
     }
 }

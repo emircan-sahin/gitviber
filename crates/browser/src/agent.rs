@@ -22,7 +22,7 @@ use std::collections::{HashMap, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, LazyLock, Mutex, MutexGuard, PoisonError, TryLockError};
+use std::sync::{mpsc, Arc, Condvar, LazyLock, Mutex, MutexGuard, PoisonError, TryLockError, Weak};
 use std::time::{Duration, Instant, SystemTime};
 use url::Url;
 
@@ -345,6 +345,49 @@ fn tabs(
                  theirs: no command reaches it but `tab list` until they give it back."
             )))
         }
+        Tabs::Handoff {
+            name,
+            reason,
+            wait,
+            timeout,
+        } => {
+            let name = name.map_or_else(|| target(to), |n| Ok(Some(n)))?;
+            let (id, tab_name, waiter) = main(app, move |app| {
+                super::agent_handoff(app, pty, name.as_deref(), reason, wait)
+            })?;
+            let Some(waiter) = waiter else {
+                return Ok(Reply::out(format!(
+                    "Handed tab {tab_name} to the user. Private while theirs — no agent reads, \
+                     actions, or network recording until they click \"Done — give back to \
+                     agent\" (pass `--wait` to wait for return)."
+                )));
+            };
+            match waiter.wait_timeout(timeout) {
+                Some(HandoffDone::Returned) => {
+                    let url = main(app, move |_| super::agent_page(&id))
+                        .ok()
+                        .map(|(page, _)| page.url)
+                        .filter(|u| !u.is_empty());
+                    Ok(Reply::out(match url {
+                        Some(url) => format!(
+                            "Returned by user at {url} (use `session save <name>` to reuse this \
+                             login)."
+                        ),
+                        None => "Returned by user (use `session save <name>` to reuse this login)."
+                            .into(),
+                    }))
+                }
+                Some(HandoffDone::Closed) => Err(format!(
+                    "Tab {tab_name} was closed by the user before being returned."
+                )),
+                None => Err(format!(
+                    "Timed out after {}s waiting for the user to return tab {tab_name}. The tab \
+                     stays with the user until they click \"Done — give back to agent\" (run \
+                     `tab show {tab_name} --wait` to keep waiting).",
+                    timeout.as_secs()
+                )),
+            }
+        }
         Tabs::List => {
             let tabs = main(app, move |_| super::agent_tabs(pty))?;
             let data = serde_json::to_value(&tabs).map_err(|e| e.to_string())?;
@@ -367,6 +410,10 @@ fn tabs(
         Tabs::Close(named) => {
             let name = named.map_or_else(|| target(to), |n| Ok(Some(n)))?;
             let id = main(app, move |_| super::agent_find_tab(pty, name.as_deref()))?;
+            let shown = id.clone();
+            if let Some(name) = main(app, move |_| super::agent_shown(&shown))? {
+                return Err(control::shown_tab(&name));
+            }
             let users = id.clone();
             if let Some(name) = main(app, move |_| super::agent_users(&users))? {
                 return Err(control::users_tab(&name));
@@ -401,8 +448,11 @@ fn sessions(app: &Handle, pty: u32, root: String, to: Option<String>, op: Sessio
             let (id, found) = tab()?;
             // The user's tab holds the user's sign-ins: not saved for the agents.
             let (session, left_out) = drive(app, id, found, |tab| {
+                tab.strict()?;
                 tab.yours()?;
-                tab.session(save.indexeddb)
+                let res = tab.session(save.indexeddb)?;
+                tab.strict()?;
+                Ok(res)
             })?;
             shelf.save(&s, &session, save.force)?;
             Ok(Reply::out(format!(
@@ -415,6 +465,7 @@ fn sessions(app: &Handle, pty: u32, root: String, to: Option<String>, op: Sessio
             let session = shelf_here()?.load(&s)?;
             let (id, found) = tab()?;
             drive(app, id, found, |tab| {
+                tab.strict()?;
                 tab.yours()?;
                 tab.load_session(&s, &session)
             })
@@ -423,6 +474,7 @@ fn sessions(app: &Handle, pty: u32, root: String, to: Option<String>, op: Sessio
         Sessions::Clear => {
             let (id, found) = tab()?;
             drive(app, id, found, |tab| {
+                tab.strict()?;
                 tab.yours()?;
                 tab.clear_session()
             })
@@ -526,8 +578,8 @@ fn snapshot_after(
     (reply, meta)
 }
 
-/// How long a batch may run: the CLI's wait, less what the reply takes to reach it.
-const BATCH_TIME: Duration = Duration::from_secs(control::CLI_WAIT.as_secs() - 10);
+/// How long a batch may run: five minutes, less what the reply takes to reach the CLI.
+const BATCH_TIME: Duration = Duration::from_secs(290);
 
 /// The most a step may take on a slow page: a batch doesn't start one that could outlast it.
 fn longest(cmd: &Command, then: bool) -> Duration {
@@ -646,9 +698,139 @@ fn secrets() -> Vec<(String, String)> {
         .collect()
 }
 
-/// A tab gone: what its commands kept goes too, its secrets with it.
+/// A tab gone: what its commands kept goes too, its secrets with it, and any `tab show --wait`
+/// waiting on it wakes with `Closed`.
 pub(super) fn forget(id: &str) {
     memories().remove(id);
+    notify_handoff(id, HandoffDone::Closed);
+}
+
+/// How a `tab show --wait` handoff ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HandoffDone {
+    Returned,
+    Closed,
+}
+
+struct HandoffSlot {
+    outcome: Mutex<Option<HandoffDone>>,
+    cv: Condvar,
+}
+
+/// Blocks a `tab show --wait` caller until the user clicks "Done — give back to agent", closes
+/// the tab, or the timeout expires. Dropping removes the waiter from the global table.
+pub(crate) struct HandoffWaiter {
+    id: String,
+    slot: Arc<HandoffSlot>,
+}
+
+impl HandoffWaiter {
+    pub(crate) fn wait_timeout(&self, timeout: Duration) -> Option<HandoffDone> {
+        let deadline = Instant::now() + timeout;
+        let mut guard = self
+            .slot
+            .outcome
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if let Some(done) = *guard {
+                return Some(done);
+            }
+            let remaining = deadline.checked_duration_since(Instant::now())?;
+            if remaining.is_zero() {
+                return None;
+            }
+            let (next, res) = self
+                .slot
+                .cv
+                .wait_timeout(guard, remaining)
+                .unwrap_or_else(PoisonError::into_inner);
+            guard = next;
+            if let Some(done) = *guard {
+                return Some(done);
+            }
+            if res.timed_out() {
+                return None;
+            }
+        }
+    }
+}
+
+impl Drop for HandoffWaiter {
+    fn drop(&mut self) {
+        let mut table = handoff_waiters();
+        if let Some(list) = table.get_mut(&self.id) {
+            list.retain(|w| {
+                w.upgrade()
+                    .is_some_and(|arc| !Arc::ptr_eq(&arc, &self.slot))
+            });
+            if list.is_empty() {
+                table.remove(&self.id);
+            }
+        }
+    }
+}
+
+fn handoff_waiters() -> MutexGuard<'static, HashMap<String, Vec<Weak<HandoffSlot>>>> {
+    static WAITERS: LazyLock<Mutex<HashMap<String, Vec<Weak<HandoffSlot>>>>> =
+        LazyLock::new(Mutex::default);
+    WAITERS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Registers a waiter for tab `id` (called on the main thread inside `agent_handoff` so no
+/// give-back or close between handoff and wait can be missed).
+pub(crate) fn register_handoff_waiter(id: &str) -> HandoffWaiter {
+    let slot = Arc::new(HandoffSlot {
+        outcome: Mutex::new(None),
+        cv: Condvar::new(),
+    });
+    let mut table = handoff_waiters();
+    let list = table.entry(id.to_string()).or_default();
+    list.retain(|w| w.strong_count() > 0);
+    list.push(Arc::downgrade(&slot));
+    HandoffWaiter {
+        id: id.to_string(),
+        slot,
+    }
+}
+
+/// Wakes every `tab show --wait` waiting on tab `id`.
+pub(crate) fn notify_handoff(id: &str, outcome: HandoffDone) {
+    let slots: Vec<Arc<HandoffSlot>> = {
+        let mut table = handoff_waiters();
+        table
+            .remove(id)
+            .into_iter()
+            .flatten()
+            .filter_map(|w| w.upgrade())
+            .collect()
+    };
+    for slot in slots {
+        let mut guard = slot.outcome.lock().unwrap_or_else(PoisonError::into_inner);
+        if guard.is_none() {
+            *guard = Some(outcome);
+            slot.cv.notify_all();
+        }
+    }
+}
+
+/// Wakes every `tab show --wait` across all tabs (used on `close_all`).
+pub(crate) fn notify_handoff_all(outcome: HandoffDone) {
+    let slots: Vec<Arc<HandoffSlot>> = {
+        let mut table = handoff_waiters();
+        table
+            .drain()
+            .flat_map(|(_, v)| v)
+            .filter_map(|w| w.upgrade())
+            .collect()
+    };
+    for slot in slots {
+        let mut guard = slot.outcome.lock().unwrap_or_else(PoisonError::into_inner);
+        if guard.is_none() {
+            *guard = Some(outcome);
+            slot.cv.notify_all();
+        }
+    }
 }
 
 fn memories() -> MutexGuard<'static, HashMap<String, Memory>> {
@@ -769,6 +951,33 @@ impl Drop for Tab {
     }
 }
 
+/// Runs one tab step with strict-privacy and user-ownership checks before and after execution:
+/// strict private mode (`tab show` / `--show`) blocks both reads and actions, including any
+/// in-flight read whose tab was handed off while it ran.
+fn guard_step<T>(
+    acts: bool,
+    check_strict: impl Fn() -> Res<()>,
+    check_users: impl Fn() -> Res<Option<String>>,
+    run: impl FnOnce() -> Res<T>,
+) -> Res<T> {
+    check_strict()?;
+    if acts {
+        if let Some(name) = check_users()? {
+            return Err(control::users_tab(&name));
+        }
+    }
+    let ran = run();
+    // Strict mode (handoff / --show) entered while running: drop any read or action output.
+    check_strict()?;
+    // Taken while an action ran: whatever it did or didn't do, the page isn't what it saw.
+    if acts {
+        if let Some(name) = check_users()? {
+            return Err(control::interrupted(&name));
+        }
+    }
+    ran
+}
+
 impl Tab {
     fn start(&self) -> Res<()> {
         let (id, command) = (self.id.clone(), self.command);
@@ -776,6 +985,15 @@ impl Tab {
             super::agent_running(&id, command, true);
             Ok(())
         })
+    }
+
+    /// Refused, at once, on a tab in strict private mode (`tab show` handoff or `tab new --show`).
+    fn strict(&self) -> Res<()> {
+        let id = self.id.clone();
+        match main(&self.app, move |_| super::agent_shown(&id))? {
+            Some(name) => Err(control::shown_tab(&name)),
+            None => Ok(()),
+        }
     }
 
     /// The tab's name while the user has it.
@@ -792,8 +1010,9 @@ impl Tab {
         }
     }
 
-    /// A command, refused on a tab the user has if it acts, and failed if they took it
-    /// meanwhile; with `then`, the page's tree after it once it went to another page.
+    /// A command, refused unconditionally in strict private mode (including queued or in-flight
+    /// reads), refused on a user-taken tab if it acts, and failed if ownership changed meanwhile;
+    /// with `then`, the page's tree after it once it went to another page.
     fn step(
         &self,
         cmd: Command,
@@ -803,19 +1022,20 @@ impl Tab {
         reveal: bool,
     ) -> Res<(Reply, Meta)> {
         let acts = cmd.acts();
-        if acts {
-            self.yours()?;
-        }
-        let ran = self.run(cmd, made, cwd, reveal);
-        // Taken while it ran: whatever it did or didn't do, the page isn't what it saw.
-        if acts {
-            if let Some(name) = self.users()? {
-                return Err(control::interrupted(&name));
-            }
-        }
-        Ok(snapshot_after(ran?, then, |snap| {
-            self.snapshot(snap, cwd, reveal)
-        }))
+        let ran = guard_step(
+            acts,
+            || self.strict(),
+            || self.users(),
+            || self.run(cmd, made, cwd, reveal),
+        )?;
+        let out = snapshot_after(ran, then, |snap| {
+            self.strict()?;
+            let snapped = self.snapshot(snap, cwd, reveal)?;
+            self.strict()?;
+            Ok(snapped)
+        });
+        self.strict()?;
+        Ok(out)
     }
 
     fn run(&self, cmd: Command, made: bool, cwd: &str, reveal: bool) -> Res<(Reply, Meta)> {
@@ -993,22 +1213,33 @@ impl Tab {
     /// What happened to the pane's tabs meanwhile (notes.rs: a popup, a download, a crash)
     /// joins it before it's marked and cleaned.
     fn finish(&self, ran: Res<(Reply, Meta)>, said: &str, reveal: bool, pty: u32) -> Res<Reply> {
+        let private = self.strict().is_err();
         let (reply, meta) = ran.unwrap_or_else(|e| plain(Reply::error(e)));
         let state = match &reply.error {
             Some(error) => Some(format!("failed: {error}")),
             None => meta.state,
         };
-        let looped = state.is_some_and(|s| remember(&self.id, |m| m.history.again(said, &s)));
-        let reply = notes::with(reply, &notes::take(pty, Some(&self.id)));
+        let looped =
+            !private && state.is_some_and(|s| remember(&self.id, |m| m.history.again(said, &s)));
+        let told = if private {
+            vec![]
+        } else {
+            notes::take(pty, Some(&self.id))
+        };
+        let reply = notes::with(reply, &told);
         let nonce = output::nonce().ok_or(NO_NONCE)?;
-        let origin = self.page().ok().map(|p| control::origin(&p.0.url));
+        let origin = if private {
+            None
+        } else {
+            self.page().ok().map(|p| control::origin(&p.0.url))
+        };
         let ctx = output::Ctx {
-            marked: true,
+            marked: !private,
             origin: origin.as_deref(),
             nonce: &nonce,
             reveal,
             secrets: &secrets(),
-            dialog: self.dialog(),
+            dialog: if private { None } else { self.dialog() },
             looped,
         };
         Ok(output::finish(reply, &ctx))
@@ -2480,5 +2711,115 @@ mod tests {
         for m in ["GET", "HEAD", "OPTIONS", "WS"] {
             assert!(!writes(&req(m)), "{m}");
         }
+    }
+
+    #[test]
+    fn handoff_waiter_wakes_on_give_back_close_all_and_timeout() {
+        // Give-back wakes multiple concurrent waiters immediately.
+        let w1 = register_handoff_waiter("h-ret");
+        let w2 = register_handoff_waiter("h-ret");
+        let t1 = std::thread::spawn(move || w1.wait_timeout(Duration::from_secs(5)));
+        let t2 = std::thread::spawn(move || w2.wait_timeout(Duration::from_secs(5)));
+        std::thread::sleep(Duration::from_millis(15));
+        notify_handoff("h-ret", HandoffDone::Returned);
+        assert_eq!(t1.join().unwrap(), Some(HandoffDone::Returned));
+        assert_eq!(t2.join().unwrap(), Some(HandoffDone::Returned));
+
+        // Tab close via `forget(id)` wakes waiter with `Closed`.
+        let w_close = register_handoff_waiter("h-close");
+        let tc = std::thread::spawn(move || w_close.wait_timeout(Duration::from_secs(5)));
+        std::thread::sleep(Duration::from_millis(15));
+        forget("h-close");
+        assert_eq!(tc.join().unwrap(), Some(HandoffDone::Closed));
+
+        // `notify_handoff_all` (`close_all`) wakes remaining waiters with `Closed`.
+        let w_all = register_handoff_waiter("h-all");
+        let ta = std::thread::spawn(move || w_all.wait_timeout(Duration::from_secs(5)));
+        std::thread::sleep(Duration::from_millis(15));
+        notify_handoff_all(HandoffDone::Closed);
+        assert_eq!(ta.join().unwrap(), Some(HandoffDone::Closed));
+
+        // Timeout returns `None` and dropping cleans up the waiter table entry.
+        let w_to = register_handoff_waiter("h-timeout");
+        assert_eq!(w_to.wait_timeout(Duration::from_millis(20)), None);
+        drop(w_to);
+        assert!(!handoff_waiters().contains_key("h-timeout"));
+
+        // Pane close (`Routes::release`) wakes active handoff waiters with `Closed`.
+        let mut routes = control::Routes::default();
+        routes
+            .add(
+                9,
+                control::NewTab {
+                    name: Some("auth"),
+                    default: true,
+                    shared: false,
+                    idle: control::IDLE,
+                    show: false,
+                },
+                control::Route {
+                    id: "h-pane".into(),
+                    root: "/tmp".into(),
+                },
+                |_| true,
+            )
+            .unwrap();
+        routes
+            .handoff(9, Some("auth"), Some("Sign in".into()), |_| true)
+            .unwrap();
+        let w_pane = register_handoff_waiter("h-pane");
+        let tp = std::thread::spawn(move || w_pane.wait_timeout(Duration::from_secs(5)));
+        std::thread::sleep(Duration::from_millis(15));
+        let released = routes.release(9);
+        for route in &released {
+            notify_handoff(&route.id, HandoffDone::Closed);
+        }
+        assert_eq!(tp.join().unwrap(), Some(HandoffDone::Closed));
+    }
+
+    #[test]
+    fn guard_step_blocks_queued_and_in_flight_reads_when_handoff_starts() {
+        // Queued read (acts = false) when tab is already in strict handoff: never executes.
+        let ran_before = Cell::new(false);
+        let err = guard_step(
+            false,
+            || Err(control::shown_tab("auth")),
+            || Ok(Some("auth".into())),
+            || {
+                ran_before.set(true);
+                Ok("secret page")
+            },
+        )
+        .unwrap_err();
+        assert!(!ran_before.get(), "queued read must not execute");
+        assert!(err.contains("private mode"), "{err}");
+
+        // In-flight read (acts = false) that started before handoff, but tab entered strict
+        // private mode mid-read: its output is discarded and strict error returned.
+        let strict_now = Cell::new(false);
+        let err = guard_step(
+            false,
+            || {
+                if strict_now.get() {
+                    Err(control::shown_tab("auth"))
+                } else {
+                    Ok(())
+                }
+            },
+            || Ok(strict_now.get().then(|| "auth".into())),
+            || {
+                strict_now.set(true);
+                Ok("sensitive login token")
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("private mode"), "{err}");
+
+        // Normal non-strict user takeover still permits reads (acts = false) and refuses actions.
+        assert_eq!(
+            guard_step(false, || Ok(()), || Ok(Some("t1".into())), || Ok("ok")),
+            Ok("ok")
+        );
+        assert!(guard_step(true, || Ok(()), || Ok(Some("t1".into())), || Ok("ok")).is_err());
     }
 }

@@ -15,6 +15,7 @@ mod native;
 mod picture;
 pub mod wpe;
 
+pub(crate) use agent::agent_handoff;
 pub use agent::{
     agent_appearance, agent_close_tab, agent_device, agent_dialog, agent_dialogs, agent_find_tab,
     agent_give_back, agent_js, agent_new_tab, agent_page, agent_pane_closed, agent_playing,
@@ -618,11 +619,7 @@ pub(in crate::linux) fn sink(id: &str, num: u64, app: &Handle, slot: Arc<Slot>) 
         Out::Message("gvConsole", text) if CAPTURE.load(Ordering::Relaxed) => {
             logged(&tab, &events, &text)
         }
-        Out::Message("gvNetwork", text) => {
-            if let Some(p) = pages().lock().unwrap().get_mut(&tab) {
-                p.network.add(&text);
-            }
-        }
+        Out::Message("gvNetwork", text) => record_network(&tab, &text),
         Out::Message("gvPick", json) => picked(&tab, num, &events, &json),
         Out::Message(..) => {}
         // A new page: the console marks where it began, clipboard drops other origins, and any
@@ -670,6 +667,21 @@ pub(in crate::linux) fn sink(id: &str, num: u64, app: &Handle, slot: Arc<Slot>) 
             }
         }
     })
+}
+
+/// Whether `gvNetwork` messages for tab `id` should be recorded: paused during strict privacy
+/// (`tab show` handoff and `tab new --show`).
+fn should_record_network(id: &str) -> bool {
+    !agent::strict(id)
+}
+
+fn record_network(id: &str, text: &str) {
+    if !should_record_network(id) {
+        return;
+    }
+    if let Some(p) = pages().lock().unwrap().get_mut(id) {
+        p.network.add(text);
+    }
 }
 
 /// Opens page `id`'s Web Inspector under it, or closes it.
@@ -1791,5 +1803,64 @@ mod tests {
         // Closing the last tab sharing store 42 drops it.
         assert_eq!(take_orphan_store(&mut map, "opener"), Some(42));
         assert!(map.is_empty());
+    }
+
+    #[test]
+    fn gv_network_is_dropped_during_handoff_and_show_strict_mode() {
+        let id = "linux-net-gate";
+        let _ = add_page(
+            id,
+            "/tmp/repo",
+            "http://localhost:3000/login",
+            false,
+            true,
+            Some("k".into()),
+            None,
+            None,
+        );
+        let msg = r#"[{"key":"d:1","kind":"fetch","method":"POST","url":"http://localhost:3000/api/login","start":1000}]"#;
+        // Normal agent tab records network traffic.
+        assert!(should_record_network(id));
+        record_network(id, msg);
+        assert_eq!(network_log(id, |l| l.entries().len()).unwrap(), 1);
+
+        // Put the tab into Routes and hand it off: gvNetwork messages must be dropped.
+        agent::test_handoff_route(id, "auth", false);
+        assert!(!should_record_network(id));
+        record_network(
+            id,
+            r#"[{"key":"d:2","kind":"fetch","method":"POST","url":"http://localhost:3000/api/secret","start":2000}]"#,
+        );
+        assert_eq!(network_log(id, |l| l.entries().len()).unwrap(), 1);
+
+        // Give back resumes recording.
+        agent::test_give_back_route(id);
+        assert!(should_record_network(id));
+        record_network(
+            id,
+            r#"[{"key":"d:3","kind":"fetch","method":"GET","url":"http://localhost:3000/api/me","start":3000}]"#,
+        );
+        assert_eq!(network_log(id, |l| l.entries().len()).unwrap(), 2);
+
+        // `--show` strict tab also drops gvNetwork from the start.
+        let show_id = "linux-show-net-gate";
+        let _ = add_page(
+            show_id,
+            "/tmp/repo",
+            "http://localhost:3000/oauth",
+            false,
+            true,
+            Some("k2".into()),
+            None,
+            None,
+        );
+        agent::test_handoff_route(show_id, "s1", true);
+        assert!(!should_record_network(show_id));
+        record_network(show_id, msg);
+        assert_eq!(network_log(show_id, |l| l.entries().len()).unwrap(), 0);
+
+        agent::forget_all();
+        pages().lock().unwrap().remove(id);
+        pages().lock().unwrap().remove(show_id);
     }
 }

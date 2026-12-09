@@ -69,6 +69,19 @@ struct Opened<'a> {
 struct Owned<'a> {
     id: &'a str,
     user: bool,
+    handoff: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'a str>,
+}
+
+#[derive(Serialize, Clone)]
+struct Handoff<'a> {
+    id: &'a str,
+    url: &'a str,
+    root: &'a str,
+    pty: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'a str>,
 }
 
 #[derive(Serialize, Clone)]
@@ -215,6 +228,61 @@ pub fn agent_close_tab(app: &Handle, id: &str) -> Res<String> {
     Ok(name)
 }
 
+/// Hands an existing tab of pane `pty` (`name`, or default if None) to the user in strict private
+/// mode: lifts clipboard guard, unmutes audio, releases held keys, wakes it if parked, and asks
+/// the workspace to bring it forward. When `wait` is true, registers a waiter before returning so
+/// no give-back or close can race with the caller.
+pub(crate) fn agent_handoff(
+    app: &Handle,
+    pty: u32,
+    name: Option<&str>,
+    reason: Option<String>,
+    wait: bool,
+) -> Res<(String, String, Option<crate::agent::HandoffWaiter>)> {
+    let _ = app_handle().set(app.clone());
+    // Drop `routes` lock before calling `live` or touching `pages`.
+    let (route, tab_name, active_reason) = routes()
+        .lock()
+        .unwrap()
+        .handoff(pty, name, reason, is_open)?;
+    if super::num(&route.id).is_none() {
+        live(app, &route, "about:blank")?;
+    }
+    stop_idle(&route.id);
+    native::release_keys(&route.id);
+    if let Some(num) = super::num(&route.id) {
+        engine::set_muted(num, false);
+        guard_clipboard(&route.id, num, false);
+    }
+    let url = pages()
+        .lock()
+        .unwrap()
+        .get(&route.id)
+        .map(|p| p.state.url.clone())
+        .unwrap_or_default();
+    let waiter = wait.then(|| crate::agent::register_handoff_waiter(&route.id));
+    app.emit(
+        "browser-owner",
+        Owned {
+            id: &route.id,
+            user: true,
+            handoff: true,
+            reason: active_reason.as_deref(),
+        },
+    );
+    app.emit(
+        "browser-handoff",
+        Handoff {
+            id: &route.id,
+            url: &url,
+            root: &route.root,
+            pty,
+            reason: active_reason.as_deref(),
+        },
+    );
+    Ok((route.id, tab_name, waiter))
+}
+
 /// The user's own press or key in an agent's tab: theirs until they give it back.
 pub(super) fn user_took(id: &str) {
     if routes().lock().unwrap().take(id).is_some() {
@@ -224,7 +292,15 @@ pub(super) fn user_took(id: &str) {
             guard_clipboard(id, num, false);
         }
         if let Some(app) = app_handle().get() {
-            app.emit("browser-owner", Owned { id, user: true });
+            app.emit(
+                "browser-owner",
+                Owned {
+                    id,
+                    user: true,
+                    handoff: false,
+                    reason: None,
+                },
+            );
         }
     }
 }
@@ -239,7 +315,20 @@ pub fn agent_give_back(app: &Handle, id: &str) -> Res<Option<String>> {
             }
             guard_clipboard(id, num, true);
         }
-        app.emit("browser-owner", Owned { id, user: false });
+        if !running(id) {
+            restart_idle(id);
+        }
+        arm_sweep();
+        app.emit(
+            "browser-owner",
+            Owned {
+                id,
+                user: false,
+                handoff: false,
+                reason: None,
+            },
+        );
+        crate::agent::notify_handoff(id, crate::agent::HandoffDone::Returned);
     }
     Ok(name)
 }
@@ -347,6 +436,8 @@ fn new_tab(
             Owned {
                 id: &route.id,
                 user: true,
+                handoff: true,
+                reason: None,
             },
         );
     }
@@ -464,6 +555,7 @@ pub fn agent_pane_closed(pty: u32) {
     crate::notes::forget(pty);
     let released = routes().lock().unwrap().release(pty);
     for route in &released {
+        crate::agent::notify_handoff(&route.id, crate::agent::HandoffDone::Closed);
         native::release_keys(&route.id);
         if let Some(num) = super::num(&route.id) {
             guard_clipboard(&route.id, num, false);
@@ -768,7 +860,7 @@ pub(super) fn adopt_popup(
         default: false,
         shared: parent.shared,
         idle: parent.idle,
-        show: parent.shown && parent.owner == Owner::User,
+        show: (parent.shown || parent.handoff) && parent.owner == Owner::User,
     };
     let show_popup = new.show;
     {
@@ -835,6 +927,8 @@ pub(super) fn adopt_popup(
             Owned {
                 id: &route.id,
                 user: true,
+                handoff: show_popup,
+                reason: None,
             },
         );
     }
@@ -845,6 +939,7 @@ pub(super) fn adopt_popup(
 /// The tab closed: remove from routes, clean up agent downloads and activity.
 pub(super) fn forget_tab(id: &str) {
     routes().lock().unwrap().close(id);
+    crate::agent::notify_handoff(id, crate::agent::HandoffDone::Closed);
     let mut act = activity().lock().unwrap();
     act.running.remove(id);
     act.idle_gen.remove(id);
@@ -853,6 +948,7 @@ pub(super) fn forget_tab(id: &str) {
 /// Every tab went: clear all routes, activity, and asked state.
 pub(super) fn forget_all() {
     routes().lock().unwrap().clear();
+    crate::agent::notify_handoff_all(crate::agent::HandoffDone::Closed);
     let mut act = activity().lock().unwrap();
     act.running.clear();
     act.idle_gen.clear();
@@ -1020,6 +1116,36 @@ fn release_network(id: &str, num: u64) {
     engine::unregister_agent_handlers(num);
     engine::eval(num, NETWORK_OFF.to_string(), None, |_| {});
     engine::scripts(num, page_scripts(None, device));
+}
+
+#[cfg(test)]
+pub(super) fn test_handoff_route(id: &str, name: &str, show: bool) {
+    let mut r = routes().lock().unwrap();
+    r.add(
+        77,
+        NewTab {
+            name: Some(name),
+            default: false,
+            shared: false,
+            idle: IDLE,
+            show,
+        },
+        Route {
+            id: id.into(),
+            root: "/tmp/repo".into(),
+        },
+        |_| true,
+    )
+    .unwrap();
+    if !show {
+        r.handoff(77, Some(name), Some("Sign in".into()), |_| true)
+            .unwrap();
+    }
+}
+
+#[cfg(test)]
+pub(super) fn test_give_back_route(id: &str) {
+    routes().lock().unwrap().give_back(id);
 }
 
 #[cfg(test)]

@@ -215,11 +215,14 @@ mod tests {
         for t in [
             "tab new [name] [url]",
             "tab new [name] <url> --show",
+            "tab show [name] [--reason <text>] [--wait] [--timeout <sec>]",
             "tab list",
             "tab close",
         ] {
             assert!(tab.contains(t), "{t}");
         }
+        assert!(ask("tab show").unwrap().contains("tab show [name]"));
+        assert!(!ask("tab show").unwrap().contains("tab list"));
         assert!(!ask("tab close").unwrap().contains("tab list"));
     }
 
