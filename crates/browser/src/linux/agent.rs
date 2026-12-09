@@ -555,6 +555,7 @@ pub fn agent_pane_closed(pty: u32) {
     crate::notes::forget(pty);
     let released = routes().lock().unwrap().release(pty);
     for route in &released {
+        crate::agent::notify_handoff(&route.id, crate::agent::HandoffDone::Closed);
         native::release_keys(&route.id);
         if let Some(num) = super::num(&route.id) {
             guard_clipboard(&route.id, num, false);

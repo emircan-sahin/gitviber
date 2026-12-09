@@ -448,8 +448,11 @@ fn sessions(app: &Handle, pty: u32, root: String, to: Option<String>, op: Sessio
             let (id, found) = tab()?;
             // The user's tab holds the user's sign-ins: not saved for the agents.
             let (session, left_out) = drive(app, id, found, |tab| {
+                tab.strict()?;
                 tab.yours()?;
-                tab.session(save.indexeddb)
+                let res = tab.session(save.indexeddb)?;
+                tab.strict()?;
+                Ok(res)
             })?;
             shelf.save(&s, &session, save.force)?;
             Ok(Reply::out(format!(
@@ -462,6 +465,7 @@ fn sessions(app: &Handle, pty: u32, root: String, to: Option<String>, op: Sessio
             let session = shelf_here()?.load(&s)?;
             let (id, found) = tab()?;
             drive(app, id, found, |tab| {
+                tab.strict()?;
                 tab.yours()?;
                 tab.load_session(&s, &session)
             })
@@ -470,6 +474,7 @@ fn sessions(app: &Handle, pty: u32, root: String, to: Option<String>, op: Sessio
         Sessions::Clear => {
             let (id, found) = tab()?;
             drive(app, id, found, |tab| {
+                tab.strict()?;
                 tab.yours()?;
                 tab.clear_session()
             })
@@ -946,6 +951,33 @@ impl Drop for Tab {
     }
 }
 
+/// Runs one tab step with strict-privacy and user-ownership checks before and after execution:
+/// strict private mode (`tab show` / `--show`) blocks both reads and actions, including any
+/// in-flight read whose tab was handed off while it ran.
+fn guard_step<T>(
+    acts: bool,
+    check_strict: impl Fn() -> Res<()>,
+    check_users: impl Fn() -> Res<Option<String>>,
+    run: impl FnOnce() -> Res<T>,
+) -> Res<T> {
+    check_strict()?;
+    if acts {
+        if let Some(name) = check_users()? {
+            return Err(control::users_tab(&name));
+        }
+    }
+    let ran = run();
+    // Strict mode (handoff / --show) entered while running: drop any read or action output.
+    check_strict()?;
+    // Taken while an action ran: whatever it did or didn't do, the page isn't what it saw.
+    if acts {
+        if let Some(name) = check_users()? {
+            return Err(control::interrupted(&name));
+        }
+    }
+    ran
+}
+
 impl Tab {
     fn start(&self) -> Res<()> {
         let (id, command) = (self.id.clone(), self.command);
@@ -953,6 +985,15 @@ impl Tab {
             super::agent_running(&id, command, true);
             Ok(())
         })
+    }
+
+    /// Refused, at once, on a tab in strict private mode (`tab show` handoff or `tab new --show`).
+    fn strict(&self) -> Res<()> {
+        let id = self.id.clone();
+        match main(&self.app, move |_| super::agent_shown(&id))? {
+            Some(name) => Err(control::shown_tab(&name)),
+            None => Ok(()),
+        }
     }
 
     /// The tab's name while the user has it.
@@ -969,8 +1010,9 @@ impl Tab {
         }
     }
 
-    /// A command, refused on a tab the user has if it acts, and failed if they took it
-    /// meanwhile; with `then`, the page's tree after it once it went to another page.
+    /// A command, refused unconditionally in strict private mode (including queued or in-flight
+    /// reads), refused on a user-taken tab if it acts, and failed if ownership changed meanwhile;
+    /// with `then`, the page's tree after it once it went to another page.
     fn step(
         &self,
         cmd: Command,
@@ -980,19 +1022,20 @@ impl Tab {
         reveal: bool,
     ) -> Res<(Reply, Meta)> {
         let acts = cmd.acts();
-        if acts {
-            self.yours()?;
-        }
-        let ran = self.run(cmd, made, cwd, reveal);
-        // Taken while it ran: whatever it did or didn't do, the page isn't what it saw.
-        if acts {
-            if let Some(name) = self.users()? {
-                return Err(control::interrupted(&name));
-            }
-        }
-        Ok(snapshot_after(ran?, then, |snap| {
-            self.snapshot(snap, cwd, reveal)
-        }))
+        let ran = guard_step(
+            acts,
+            || self.strict(),
+            || self.users(),
+            || self.run(cmd, made, cwd, reveal),
+        )?;
+        let out = snapshot_after(ran, then, |snap| {
+            self.strict()?;
+            let snapped = self.snapshot(snap, cwd, reveal)?;
+            self.strict()?;
+            Ok(snapped)
+        });
+        self.strict()?;
+        Ok(out)
     }
 
     fn run(&self, cmd: Command, made: bool, cwd: &str, reveal: bool) -> Res<(Reply, Meta)> {
@@ -1170,22 +1213,33 @@ impl Tab {
     /// What happened to the pane's tabs meanwhile (notes.rs: a popup, a download, a crash)
     /// joins it before it's marked and cleaned.
     fn finish(&self, ran: Res<(Reply, Meta)>, said: &str, reveal: bool, pty: u32) -> Res<Reply> {
+        let private = self.strict().is_err();
         let (reply, meta) = ran.unwrap_or_else(|e| plain(Reply::error(e)));
         let state = match &reply.error {
             Some(error) => Some(format!("failed: {error}")),
             None => meta.state,
         };
-        let looped = state.is_some_and(|s| remember(&self.id, |m| m.history.again(said, &s)));
-        let reply = notes::with(reply, &notes::take(pty, Some(&self.id)));
+        let looped =
+            !private && state.is_some_and(|s| remember(&self.id, |m| m.history.again(said, &s)));
+        let told = if private {
+            vec![]
+        } else {
+            notes::take(pty, Some(&self.id))
+        };
+        let reply = notes::with(reply, &told);
         let nonce = output::nonce().ok_or(NO_NONCE)?;
-        let origin = self.page().ok().map(|p| control::origin(&p.0.url));
+        let origin = if private {
+            None
+        } else {
+            self.page().ok().map(|p| control::origin(&p.0.url))
+        };
         let ctx = output::Ctx {
-            marked: true,
+            marked: !private,
             origin: origin.as_deref(),
             nonce: &nonce,
             reveal,
             secrets: &secrets(),
-            dialog: self.dialog(),
+            dialog: if private { None } else { self.dialog() },
             looped,
         };
         Ok(output::finish(reply, &ctx))
@@ -2690,5 +2744,82 @@ mod tests {
         assert_eq!(w_to.wait_timeout(Duration::from_millis(20)), None);
         drop(w_to);
         assert!(!handoff_waiters().contains_key("h-timeout"));
+
+        // Pane close (`Routes::release`) wakes active handoff waiters with `Closed`.
+        let mut routes = control::Routes::default();
+        routes
+            .add(
+                9,
+                control::NewTab {
+                    name: Some("auth"),
+                    default: true,
+                    shared: false,
+                    idle: control::IDLE,
+                    show: false,
+                },
+                control::Route {
+                    id: "h-pane".into(),
+                    root: "/tmp".into(),
+                },
+                |_| true,
+            )
+            .unwrap();
+        routes
+            .handoff(9, Some("auth"), Some("Sign in".into()), |_| true)
+            .unwrap();
+        let w_pane = register_handoff_waiter("h-pane");
+        let tp = std::thread::spawn(move || w_pane.wait_timeout(Duration::from_secs(5)));
+        std::thread::sleep(Duration::from_millis(15));
+        let released = routes.release(9);
+        for route in &released {
+            notify_handoff(&route.id, HandoffDone::Closed);
+        }
+        assert_eq!(tp.join().unwrap(), Some(HandoffDone::Closed));
+    }
+
+    #[test]
+    fn guard_step_blocks_queued_and_in_flight_reads_when_handoff_starts() {
+        // Queued read (acts = false) when tab is already in strict handoff: never executes.
+        let ran_before = Cell::new(false);
+        let err = guard_step(
+            false,
+            || Err(control::shown_tab("auth")),
+            || Ok(Some("auth".into())),
+            || {
+                ran_before.set(true);
+                Ok("secret page")
+            },
+        )
+        .unwrap_err();
+        assert!(!ran_before.get(), "queued read must not execute");
+        assert!(err.contains("private mode"), "{err}");
+
+        // In-flight read (acts = false) that started before handoff, but tab entered strict
+        // private mode mid-read: its output is discarded and strict error returned.
+        let strict_now = Cell::new(false);
+        let err = guard_step(
+            false,
+            || {
+                if strict_now.get() {
+                    Err(control::shown_tab("auth"))
+                } else {
+                    Ok(())
+                }
+            },
+            || Ok(strict_now.get().then(|| "auth".into())),
+            || {
+                strict_now.set(true);
+                Ok("sensitive login token")
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("private mode"), "{err}");
+
+        // Normal non-strict user takeover still permits reads (acts = false) and refuses actions.
+        assert_eq!(
+            guard_step(false, || Ok(()), || Ok(Some("t1".into())), || Ok("ok")),
+            Ok("ok")
+        );
+        assert!(guard_step(true, || Ok(()), || Ok(Some("t1".into())), || Ok("ok")).is_err());
     }
 }

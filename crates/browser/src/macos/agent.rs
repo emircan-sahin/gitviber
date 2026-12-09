@@ -491,6 +491,7 @@ pub fn agent_pane_closed(pty: u32) {
     crate::notes::forget(pty);
     let released = ROUTES.with_borrow_mut(|r| r.release(pty));
     for route in &released {
+        crate::agent::notify_handoff(&route.id, crate::agent::HandoffDone::Closed);
         if let Some(v) = view(&route.id) {
             native::release_keys(&v);
             page_tools::guard_clipboard(&v.web, false);
