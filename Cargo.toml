@@ -112,7 +112,8 @@ strip = false
 
 [profile.release]
 codegen-units = 1
-lto = true
+# Thin LTO keeps cross-crate inlining/DCE while running in parallel (cuts release LTO ~3-4x vs fat).
+lto = "thin"
 opt-level = 3
 strip = true
 

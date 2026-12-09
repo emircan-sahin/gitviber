@@ -13,11 +13,14 @@ and notes from [CHANGELOG.md](CHANGELOG.md). Nothing is public until you publish
   only lets `v*` tags use it. A branch, a pull request or a dry run never sees them.
 - **Only admins can create, move or delete `v*` tags** (the "Release tags" ruleset), so only an
   admin can start a signed build.
-- **Dependency code never runs next to a secret.** Each build job compiles first, with no secret
-  in reach: the app (`scripts/macos.sh build` for both architectures, `scripts/linux.sh build`),
-  the updater signer (`crates/updater/examples/sign.rs`), and the bundles around them. Only then
-  do `codesign`, `notarytool` and the signer get the secrets. No caches are restored, so nothing a
-  CI run on a branch left behind ends up in a release.
+- **Dependency code never runs next to a secret.** Compilation runs in separate build jobs
+  (`build-macos` in parallel for `aarch64` and `x64`, and `build-linux`) with no environment or
+  secrets in reach: they build the app binaries, the updater signer
+  (`crates/updater/examples/sign.rs`), and the Linux packages. Only the single `sign` job enters
+  the `release` environment, where `codesign`, `notarytool` and the prebuilt signer sign those
+  artifacts (so no `build.rs` or proc macro ever runs in the secret-bearing runner, and each tag
+  records one `release` deployment). No caches are restored, so nothing a CI run on a branch left
+  behind ends up in a release.
 - **Only the last job can write to the repository.** The build jobs have read access; `publish`
   gets `contents: write` to create the draft, and runs for tags only.
 - Actions are pinned to commit SHAs. The certificate goes into a temporary keychain as a

@@ -3,9 +3,9 @@
 # after. One app per architecture, ARCH aarch64 (Apple Silicon) or x64 (Intel), named as Tauri
 # named them; left out, it's this Mac's. Everything lands in target/dist/macos/.
 #
-#   scripts/macos.sh build [--host] [--profile P] [--features F]
+#   scripts/macos.sh build [--host | --target T] [--profile P] [--features F]
 #                              the app for both architectures, <ARCH>/gitviber (--host: this
-#                              Mac's only, for a quick local bundle); profile release by default
+#                              Mac's only; --target T: one Rust target triple); release by default
 #   scripts/macos.sh app [ARCH]
 #                              <ARCH>/GitViber.app around it: Info.plist, icons, the `gitviber`
 #                              command
@@ -55,6 +55,7 @@ build() {
   while [ $# -gt 0 ]; do
     case $1 in
       --host) targets=("$host") ;;
+      --target) targets=("$2"); shift ;;
       --profile) profile=$2; shift ;;
       --features) features=(--features "$2"); shift ;;
       *) die "build: unknown option $1" ;;

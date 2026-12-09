@@ -4,8 +4,10 @@ name: Release
 # draft release that a maintainer publishes by hand (RELEASING.md). Run from the Actions tab
 # it's a dry run: the same builds, unsigned, kept as workflow artifacts, and no release.
 #
-# The signing secrets live in the `release` environment, which only v* tags may use, so only
-# the build jobs of a tag run see them. Only the publish job can write to the repository.
+# The signing secrets live in the `release` environment, which only v* tags may use. Compilation
+# runs in separate jobs with no environment or secrets; only the single `sign` job uses `release`
+# (one deployment per tag, and no build.rs or proc macro ever runs in the secret-bearing runner).
+# Only `publish` can write to the repository.
 on:
   push:
     tags: ["v*"]
@@ -37,7 +39,7 @@ jobs:
         with:
           persist-credentials: false
 
-      # Fails before an hour of building when the tag, the version or the notes are off.
+      # Fails before building when the tag, the version or the notes are off.
       - id: version
         run: |
           if [ "$RELEASE" = true ]; then
@@ -48,13 +50,20 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-  macos:
+  # aarch64 and x64 build in parallel, with no secrets in reach. The aarch64 job also builds the
+  # host updater signer so `sign` compiles nothing.
+  build-macos:
     needs: prepare
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: aarch64
+            target: aarch64-apple-darwin
+          - arch: x64
+            target: x86_64-apple-darwin
     runs-on: macos-latest
-    environment: ${{ github.event_name == 'push' && 'release' || '' }}
-    timeout-minutes: 150
-    env:
-      VERSION: ${{ needs.prepare.outputs.version }}
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -63,15 +72,120 @@ jobs:
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable, 2026-09-03
         with:
           toolchain: "1.100"
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          targets: ${{ matrix.target }}
 
-      # Everything that runs code from dependencies (build.rs, proc macros) happens before any
-      # secret is in reach: an app for each architecture, and the updater signer. The signing
-      # steps only sign what was built here.
       - name: Build
         run: |
-          scripts/macos.sh build
-          cargo build -p gitviber-updater --example sign --release --locked
+          scripts/macos.sh build --target "${{ matrix.target }}"
+          if [ "${{ matrix.arch }}" = aarch64 ]; then
+            cargo build -p gitviber-updater --example sign --release --locked
+          fi
+
+      - name: Collect binaries
+        run: |
+          out="$RUNNER_TEMP/out"
+          mkdir -p "$out/macos/${{ matrix.arch }}"
+          cp "target/dist/macos/${{ matrix.arch }}/gitviber" "$out/macos/${{ matrix.arch }}/gitviber"
+          if [ "${{ matrix.arch }}" = aarch64 ]; then
+            cp target/release/examples/sign "$out/sign"
+          fi
+          ls -lhR "$out"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: macos-bin-${{ matrix.arch }}
+          path: ${{ runner.temp }}/out/
+          if-no-files-found: error
+          retention-days: 1
+
+  build-linux:
+    needs: prepare
+    # The oldest supported runner, so the binaries need no newer glibc than 22.04's.
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # GPUI's and GTK's headers as in CI, and what the packages are made with: dpkg-dev
+      # (dpkg-shlibdeps), rpm (rpmbuild), squashfs-tools (mksquashfs, for the AppImage).
+      - run: |
+          sudo rm -rf /usr/local/lib/android &
+          sudo rm -rf /usr/share/dotnet &
+          sudo rm -rf /opt/ghc &
+          sudo rm -rf /opt/hostedtoolcache/CodeQL &
+          wait
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libgtk-3-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev \
+            libxcb1-dev libwayland-dev libfontconfig-dev libfreetype-dev dpkg-dev rpm squashfs-tools
+
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable, 2026-09-03
+        with:
+          toolchain: "1.100"
+
+      - name: Build
+        run: |
+          scripts/linux.sh build
+          scripts/linux.sh deb
+          scripts/linux.sh rpm
+          scripts/linux.sh appimage
+
+      # Root mounts an AppImage and another user runs it (firejail, the AppImage catalog's test):
+      # anything executable only for its owner inside would be "Permission denied".
+      - name: Check the AppImage runs for any user
+        run: |
+          img=$(echo target/dist/linux/*.AppImage)
+          # The modes as the image holds them: --appimage-extract makes every folder 0700 on the
+          # runner image of 2026-09-27, whatever the image says.
+          bad=$(unsquashfs -o "$("$img" --appimage-offset)" -lln "$img" |
+            awk 'substr($1, 1, 1) ~ /[-d]/ && substr($1, 4, 1) ~ /[xs]/ && substr($1, 10, 1) !~ /[xt]/')
+          if [ -n "$bad" ]; then
+            # Workflow commands end at a newline; %0A keeps the list inside the annotation.
+            echo "::error::Executable only for its owner inside the AppImage:%0A${bad//$'\n'/%0A}"
+            exit 1
+          fi
+
+      - name: Collect bundles
+        run: |
+          out="$RUNNER_TEMP/out/linux"
+          mkdir -p "$out"
+          find target/dist/linux -maxdepth 1 -type f \
+            \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' \) -exec cp {} "$out/" \;
+          ls -lh "$out"
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: linux-unsigned
+          path: ${{ runner.temp }}/out/
+          if-no-files-found: error
+          retention-days: 1
+
+  # The single job that enters the `release` environment: packs and notarizes both macOS apps, and
+  # signs all updater bundles (macOS and Linux) with the prebuilt minisign helper.
+  sign:
+    needs: [prepare, build-macos, build-linux]
+    runs-on: macos-latest
+    environment: ${{ github.event_name == 'push' && 'release' || '' }}
+    timeout-minutes: 45
+    env:
+      VERSION: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          path: ${{ runner.temp }}/in
+          merge-multiple: true
+
+      - name: Assemble macOS apps
+        run: |
+          mkdir -p target/dist/macos/aarch64 target/dist/macos/x64
+          cp "$RUNNER_TEMP/in/macos/aarch64/gitviber" target/dist/macos/aarch64/gitviber
+          cp "$RUNNER_TEMP/in/macos/x64/gitviber" target/dist/macos/x64/gitviber
+          chmod 755 target/dist/macos/aarch64/gitviber target/dist/macos/x64/gitviber "$RUNNER_TEMP/in/sign"
           scripts/macos.sh app aarch64
           scripts/macos.sh app x64
 
@@ -189,19 +303,23 @@ jobs:
               echo "::error::TAURI_SIGNING_PRIVATE_KEY isn't set in the release environment; installed copies couldn't update."
               exit 1
             fi
-            echo "::warning::No updater signing key, so no updater signature (.sig)."
+            echo "::warning::No updater signing key, so no updater signatures (.sig)."
             exit 0
           fi
-          target/release/examples/sign target/dist/macos/GitViber_"${VERSION}"_{aarch64,x64}.app.tar.gz
+          "$RUNNER_TEMP/in/sign" \
+            target/dist/macos/GitViber_"${VERSION}"_{aarch64,x64}.app.tar.gz \
+            "$RUNNER_TEMP/in/linux"/*.{deb,rpm,AppImage}
 
       - name: Collect the bundles
         run: |
           out="$RUNNER_TEMP/release"
           mkdir -p "$out"
-          for file in target/dist/macos/GitViber_"${VERSION}"_{aarch64,x64}.{dmg,app.tar.gz,app.tar.gz.sig}; do
+          for file in \
+            target/dist/macos/GitViber_"${VERSION}"_{aarch64,x64}.{dmg,app.tar.gz,app.tar.gz.sig} \
+            "$RUNNER_TEMP/in/linux"/*.{deb,rpm,AppImage,sig}; do
             if [ -e "$file" ]; then cp "$file" "$out/"; fi
           done
-          ls -l "$out"
+          ls -lh "$out"
 
       # Before any other action runs.
       - name: Remove the keychain and key files
@@ -212,92 +330,14 @@ jobs:
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: macos
+          name: signed
           path: ${{ runner.temp }}/release/
           if-no-files-found: error
-          retention-days: 14
-
-  linux:
-    needs: prepare
-    # The oldest supported runner, so the binaries need no newer glibc than 22.04's.
-    runs-on: ubuntu-22.04
-    environment: ${{ github.event_name == 'push' && 'release' || '' }}
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      # GPUI's and GTK's headers as in CI, and what the packages are made with: dpkg-dev
-      # (dpkg-shlibdeps), rpm (rpmbuild), squashfs-tools (mksquashfs, for the AppImage).
-      - run: |
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
-          sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev \
-            libxcb1-dev libwayland-dev libfontconfig-dev libfreetype-dev dpkg-dev rpm squashfs-tools
-
-      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable, 2026-09-03
-        with:
-          toolchain: "1.100"
-
-      # No secrets here: the app, the updater signer and the bundles (.deb, .rpm, AppImage) are
-      # built without the updater key; only the signer sees it, in the next step but one.
-      - name: Build
-        run: |
-          scripts/linux.sh build
-          cargo build -p gitviber-updater --example sign --release --locked
-          scripts/linux.sh deb
-          scripts/linux.sh rpm
-          scripts/linux.sh appimage
-
-      # Root mounts an AppImage and another user runs it (firejail, the AppImage catalog's test):
-      # anything executable only for its owner inside would be "Permission denied".
-      - name: Check the AppImage runs for any user
-        run: |
-          img=$(echo target/dist/linux/*.AppImage)
-          # The modes as the image holds them: --appimage-extract makes every folder 0700 on the
-          # runner image of 2026-09-27, whatever the image says.
-          bad=$(unsquashfs -o "$("$img" --appimage-offset)" -lln "$img" |
-            awk 'substr($1, 1, 1) ~ /[-d]/ && substr($1, 4, 1) ~ /[xs]/ && substr($1, 10, 1) !~ /[xt]/')
-          if [ -n "$bad" ]; then
-            # Workflow commands end at a newline; %0A keeps the list inside the annotation.
-            echo "::error::Executable only for its owner inside the AppImage:%0A${bad//$'\n'/%0A}"
-            exit 1
-          fi
-
-      - name: Sign for the updater
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-        run: |
-          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
-            if [ "$RELEASE" = true ]; then
-              echo "::error::TAURI_SIGNING_PRIVATE_KEY isn't set in the release environment; installed copies couldn't update."
-              exit 1
-            fi
-            echo "::warning::No updater signing key, so no updater signatures (.sig)."
-            exit 0
-          fi
-          target/release/examples/sign target/dist/linux/*.{deb,rpm,AppImage}
-
-      - name: Collect the bundles
-        run: |
-          out="$RUNNER_TEMP/release"
-          mkdir -p "$out"
-          find target/dist/linux -maxdepth 1 -type f \
-            \( -name '*.deb' -o -name '*.rpm' -o -name '*.AppImage' -o -name '*.sig' \) -exec cp {} "$out/" \;
-          ls -l "$out"
-
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: linux
-          path: ${{ runner.temp }}/release/
-          if-no-files-found: error
-          retention-days: 14
+          retention-days: 1
 
   # Checksums, latest.json and the Homebrew cask, on a dry run too.
   package:
-    needs: [prepare, macos, linux]
+    needs: [prepare, sign]
     runs-on: ubuntu-latest
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
@@ -308,8 +348,8 @@ jobs:
 
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
+          name: signed
           path: release
-          merge-multiple: true
 
       - name: Notes and latest.json
         if: github.event_name == 'push'
