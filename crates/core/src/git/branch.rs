@@ -2,7 +2,7 @@
 
 use super::cmd::{command, PINS};
 use super::{
-    has_head, run, run_network, run_text, run_with, validate_base, validate_branch, worktrees,
+    both, has_head, run, run_network, run_text, run_with, validate_base, validate_branch, worktrees,
 };
 use crate::network::{self, Net};
 use crate::process::{exec, spawn, spawning};
@@ -45,48 +45,81 @@ pub struct Tracking {
 }
 
 pub fn branches(repo: &Path) -> Result<Vec<Branch>, String> {
-    let raw = run_text(
-        repo,
-        &[
-            "for-each-ref",
-            "--sort=-committerdate",
-            "--format=%(refname)%1f%(refname:short)%1f%(HEAD)%1f%(upstream:short)%1f%(committerdate:unix)%1f%(worktreepath)%1f%(symref)%1f%(objectname)",
-            "refs/heads",
-            "refs/remotes",
-        ],
-    )?;
-    // A bare main repo "holds" its HEAD branch too, but has no working tree to open.
-    let bare: Vec<String> = worktrees(repo)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|w| w.bare)
-        .map(|w| w.path)
-        .collect();
-    // Empty on an unborn HEAD, where nothing is merged yet.
-    let merged = run_text(
-        repo,
-        &[
-            "for-each-ref",
-            "--merged=HEAD",
-            "--format=%(refname)",
-            "refs/heads",
-        ],
-    )
-    .unwrap_or_default();
-    let merged: Vec<&str> = merged.lines().collect();
-    let default = default_branch(repo);
-    // origin/HEAD's own row names the remote default; the row itself is skipped below.
-    let remote_heads: Vec<&str> = raw
-        .lines()
-        .filter_map(|l| l.split('\x1f').nth(6).filter(|s| !s.is_empty()))
-        .collect();
-    Ok(raw
+    let (raw, merged) = both(
+        || {
+            run_text(
+                repo,
+                &[
+                    "for-each-ref",
+                    "--sort=-committerdate",
+                    "--format=%(refname)%1f%(refname:short)%1f%(HEAD)%1f%(upstream:short)%1f%(committerdate:unix)%1f%(worktreepath)%1f%(symref)%1f%(objectname)",
+                    "refs/heads",
+                    "refs/remotes",
+                ],
+            )
+        },
+        // Empty on an unborn HEAD, where nothing is merged yet.
+        || {
+            run_text(
+                repo,
+                &[
+                    "for-each-ref",
+                    "--merged=HEAD",
+                    "--format=%(refname)",
+                    "refs/heads",
+                ],
+            )
+            .unwrap_or_default()
+        },
+    );
+    let raw = raw?;
+    let rows: Vec<[&str; 8]> = raw
         .lines()
         .filter_map(|l| {
-            let f: Vec<&str> = l.split('\x1f').collect();
-            let elsewhere =
-                f.len() == 8 && f[2] != "*" && !f[5].is_empty() && !bare.iter().any(|b| b == f[5]);
-            (f.len() == 8 && !f[0].ends_with("/HEAD")).then(|| Branch {
+            let mut it = l.split('\x1f');
+            let row = [
+                it.next()?,
+                it.next()?,
+                it.next()?,
+                it.next()?,
+                it.next()?,
+                it.next()?,
+                it.next()?,
+                it.next()?,
+            ];
+            it.next().is_none().then_some(row)
+        })
+        .collect();
+    // A bare main repo "holds" its HEAD branch too, but has no working tree to open.
+    // Only asked when some non-current branch is actually checked out in another worktree.
+    let bare: HashSet<String> = if rows.iter().any(|f| f[2] != "*" && !f[5].is_empty()) {
+        worktrees(repo)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|w| w.bare)
+            .map(|w| w.path)
+            .collect()
+    } else {
+        HashSet::new()
+    };
+    let merged: HashSet<&str> = merged.lines().collect();
+    // origin/HEAD's own row names the remote default; the row itself is skipped below.
+    let default = rows
+        .iter()
+        .find(|f| f[0] == "refs/remotes/origin/HEAD")
+        .and_then(|f| f[6].strip_prefix("refs/remotes/origin/"))
+        .unwrap_or("main");
+    let remote_heads: HashSet<&str> = rows
+        .iter()
+        .map(|f| f[6])
+        .filter(|s| !s.is_empty())
+        .collect();
+    Ok(rows
+        .into_iter()
+        .filter(|f| !f[0].ends_with("/HEAD"))
+        .map(|f| {
+            let elsewhere = f[2] != "*" && !f[5].is_empty() && !bare.contains(f[5]);
+            Branch {
                 name: f[1].to_string(),
                 remote: f[0].starts_with("refs/remotes/"),
                 current: f[2] == "*",
@@ -94,9 +127,9 @@ pub fn branches(repo: &Path) -> Result<Vec<Branch>, String> {
                 sha: f[7].to_string(),
                 timestamp: f[4].parse().unwrap_or(0),
                 worktree: elsewhere.then(|| f[5].to_string()),
-                merged: f[2] != "*" && f[1] != default && merged.contains(&f[0]),
-                remote_default: remote_heads.contains(&f[0]),
-            })
+                merged: f[2] != "*" && f[1] != default && merged.contains(f[0]),
+                remote_default: remote_heads.contains(f[0]),
+            }
         })
         .collect())
 }

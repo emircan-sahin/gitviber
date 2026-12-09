@@ -41,8 +41,11 @@ pub fn has_pushed(repo: &Path) -> Result<bool, String> {
 
 /// Whether the push target has commits reachable from `from` but from none of `keep`.
 pub(crate) fn drops_pushed_from(repo: &Path, from: &str, keep: &[&str]) -> Result<bool, String> {
+    let Some(base) = pushed_base(repo) else {
+        return Ok(false);
+    };
     // Commits both sides have: everything reachable from their merge bases.
-    let Ok(bases) = run_text(repo, &["merge-base", "--all", from, &pushed_base(repo)]) else {
+    let Ok(bases) = run_text(repo, &["merge-base", "--all", from, &base]) else {
         return Ok(false);
     };
     let mut args = vec!["rev-list", "-n1"];
@@ -54,7 +57,7 @@ pub(crate) fn drops_pushed_from(repo: &Path, from: &str, keep: &[&str]) -> Resul
 
 /// The commit HEAD's push target (or upstream) is at, if it has one.
 pub(crate) fn pushed_tip(repo: &Path) -> Option<String> {
-    let spec = format!("{}^{{commit}}", pushed_base(repo));
+    let spec = format!("{}^{{commit}}", pushed_base(repo)?);
     run_text(repo, &["rev-parse", "--verify", "-q", &spec])
         .ok()
         .map(|s| s.trim().to_string())

@@ -29,37 +29,42 @@ impl From<gitviber_core::fs::Entry> for Node {
 }
 
 /// Names as a person sorts them: case aside, numbers by value ("file2" before "file10").
-pub fn natural_cmp(a: &str, b: &str) -> Ordering {
-    let (mut a, mut b) = (a.chars().peekable(), b.chars().peekable());
+pub fn natural_cmp(mut a: &str, mut b: &str) -> Ordering {
     loop {
-        match (a.peek().copied(), b.peek().copied()) {
+        match (a.as_bytes().first().copied(), b.as_bytes().first().copied()) {
             (None, None) => return Ordering::Equal,
             (None, Some(_)) => return Ordering::Less,
             (Some(_), None) => return Ordering::Greater,
             (Some(x), Some(y)) if x.is_ascii_digit() && y.is_ascii_digit() => {
-                let mut na = String::new();
-                while let Some(c) = a.peek().copied().filter(char::is_ascii_digit) {
-                    na.push(c);
-                    a.next();
-                }
-                let mut nb = String::new();
-                while let Some(c) = b.peek().copied().filter(char::is_ascii_digit) {
-                    nb.push(c);
-                    b.next();
-                }
+                let la = a.bytes().take_while(u8::is_ascii_digit).count();
+                let lb = b.bytes().take_while(u8::is_ascii_digit).count();
+                let (na, ra) = a.split_at(la);
+                let (nb, rb) = b.split_at(lb);
                 let (ta, tb) = (na.trim_start_matches('0'), nb.trim_start_matches('0'));
                 let ord = ta.len().cmp(&tb.len()).then_with(|| ta.cmp(tb));
                 if ord != Ordering::Equal {
                     return ord;
                 }
+                a = ra;
+                b = rb;
             }
-            (Some(x), Some(y)) => {
+            (Some(x), Some(y)) if x.is_ascii() && y.is_ascii() => {
+                let ord = x.to_ascii_lowercase().cmp(&y.to_ascii_lowercase());
+                if ord != Ordering::Equal {
+                    return ord;
+                }
+                a = &a[1..];
+                b = &b[1..];
+            }
+            _ => {
+                let x = a.chars().next().unwrap();
+                let y = b.chars().next().unwrap();
                 let ord = x.to_lowercase().cmp(y.to_lowercase());
                 if ord != Ordering::Equal {
                     return ord;
                 }
-                a.next();
-                b.next();
+                a = &a[x.len_utf8()..];
+                b = &b[y.len_utf8()..];
             }
         }
     }

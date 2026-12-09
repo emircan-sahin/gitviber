@@ -272,17 +272,28 @@ impl Default for CountBudget {
 /// Line count of an untracked file (None: binary or unreadable), or None when it's past
 /// the budget. Status runs on every change on disk, so counts are cached by size and mtime:
 /// a big untracked folder is read once, not on each refresh.
-pub(super) fn count_lines(repo: &Path, rel: &str, budget: &mut CountBudget) -> Option<Option<u32>> {
+#[cfg(test)]
+fn count_lines(repo: &Path, rel: &str, budget: &mut CountBudget) -> Option<Option<u32>> {
+    count_lines_and_oid(repo, rel, budget).0
+}
+
+/// `count_lines` together with the file's `disk_oid`, reusing the same `metadata` stat.
+pub(super) fn count_lines_and_oid(
+    repo: &Path,
+    rel: &str,
+    budget: &mut CountBudget,
+) -> (Option<Option<u32>>, Option<String>) {
     type Key = (std::path::PathBuf, u64, Option<std::time::SystemTime>);
     static CACHE: OnceLock<std::sync::Mutex<HashMap<Key, Option<u32>>>> = OnceLock::new();
     let path = repo.join(rel);
     let Ok(meta) = std::fs::metadata(&path) else {
-        return Some(None);
+        return (Some(None), None);
     };
+    let oid = Some(meta_oid(&meta));
     let key = (path, meta.len(), meta.modified().ok());
     let cache = CACHE.get_or_init(Default::default);
     if let Some(n) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
-        return Some(*n);
+        return (Some(*n), oid);
     }
     // Past MAX_TEXT_BYTES nothing is read.
     let cost = if meta.len() > MAX_TEXT_BYTES as u64 {
@@ -291,12 +302,12 @@ pub(super) fn count_lines(repo: &Path, rel: &str, budget: &mut CountBudget) -> O
         meta.len()
     };
     if budget.files == 0 || cost > budget.bytes {
-        return None;
+        return (None, oid);
     }
     budget.files -= 1;
     budget.bytes -= cost;
     let Ok(Some(bytes)) = read_regular(&key.0) else {
-        return Some(None);
+        return (Some(None), oid);
     };
     let n = (!is_binary(&bytes)).then(|| {
         let n = bytes.iter().filter(|b| **b == b'\n').count();
@@ -309,7 +320,7 @@ pub(super) fn count_lines(repo: &Path, rel: &str, budget: &mut CountBudget) -> O
         cache.clear();
     }
     cache.insert(key, n);
-    Some(n)
+    (Some(n), oid)
 }
 
 pub fn status(repo: &Path) -> Result<RepoStatus, String> {
@@ -364,6 +375,7 @@ pub(crate) fn status_in(repo: &Path, dirs: Option<&GitDirs>) -> Result<RepoStatu
     };
 
     let mut nested_roots = std::collections::HashSet::new();
+    let mut dot_git_cache: HashMap<PathBuf, bool> = HashMap::new();
     let mut budget = CountBudget::default();
     let mut records: Vec<String> = raw
         .split(|b| *b == 0)
@@ -445,16 +457,22 @@ pub(crate) fn status_in(repo: &Path, dirs: Option<&GitDirs>) -> Result<RepoStatu
                 let mut f = change(path, None, '?');
                 if is_untracked_folder(repo, path) {
                     // `normal` mode: one entry for a folder git didn't list file by file.
-                } else if let Some(root) = untracked_nested_root(repo, path) {
+                } else if let Some(root) =
+                    untracked_nested_root_cached(repo, path, &mut dot_git_cache)
+                {
                     // Files of a broken worktree collapse into one entry for its folder.
                     if !nested_roots.insert(root.clone()) {
                         continue;
                     }
                     f.path = format!("{root}/");
                     f.nested = Some(nested(repo, &root));
-                } else if let Some(n) = count_lines(repo, path, &mut budget) {
-                    f.additions = n;
-                    f.deletions = Some(0);
+                } else {
+                    let (counted, oid) = count_lines_and_oid(repo, path, &mut budget);
+                    if let Some(n) = counted {
+                        f.additions = n;
+                        f.deletions = Some(0);
+                    }
+                    f.oid = oid;
                 }
                 st.unstaged.push(f);
             }
@@ -463,6 +481,9 @@ pub(crate) fn status_in(repo: &Path, dirs: Option<&GitDirs>) -> Result<RepoStatu
     }
 
     for f in &mut st.unstaged {
+        if f.oid.is_some() {
+            continue;
+        }
         // A submodule's folder keeps its size and mtime while its checkout moves between commits.
         let moved = f.submodule.as_deref().is_some_and(|s| s.starts_with("SC"));
         f.oid = moved
@@ -517,9 +538,9 @@ pub(crate) fn status_in(repo: &Path, dirs: Option<&GitDirs>) -> Result<RepoStatu
     Ok(st)
 }
 
-/// Counts `list`'s lines with `args` (a `diff --numstat`); nothing to count, no git call.
+/// Counts `list`'s lines with `args` (a `diff --numstat`); nothing tracked to count, no git call.
 fn line_counts(repo: &Path, args: &[&str], list: &mut [FileChange]) {
-    if list.is_empty() {
+    if !list.iter().any(|f| f.status != "?") {
         return;
     }
     let cmd = command(repo, args);
@@ -548,12 +569,16 @@ fn prepared_stamp(dir: &Path) -> Option<String> {
 /// A working-tree file's `oid`: its size and mtime, None once it's gone.
 pub(super) fn disk_oid(repo: &Path, path: &str) -> Option<String> {
     let meta = std::fs::metadata(repo.join(path)).ok()?;
+    Some(meta_oid(&meta))
+}
+
+fn meta_oid(meta: &std::fs::Metadata) -> String {
     let mtime = meta
         .modified()
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_nanos());
-    Some(format!("{}:{mtime}", meta.len()))
+    format!("{}:{mtime}", meta.len())
 }
 
 /// With `--untracked-files=all` git lists a directory only when it is another repository's
@@ -575,6 +600,34 @@ pub(super) fn untracked_nested_root(repo: &Path, path: &str) -> Option<String> {
         .filter(|a| !a.as_os_str().is_empty() && repo.join(a).join(".git").exists())
         .last()
         .map(|a| a.to_string_lossy().into_owned())
+}
+
+/// `untracked_nested_root` with ancestor `.git` checks memoized across a batch of untracked paths.
+pub(super) fn untracked_nested_root_cached(
+    repo: &Path,
+    path: &str,
+    cache: &mut HashMap<PathBuf, bool>,
+) -> Option<String> {
+    if is_nested_repo(repo, path) {
+        return Some(path.trim_end_matches('/').to_string());
+    }
+    let mut found = None;
+    for ancestor in Path::new(path).ancestors().skip(1) {
+        if ancestor.as_os_str().is_empty() {
+            continue;
+        }
+        let has_git = if let Some(&v) = cache.get(ancestor) {
+            v
+        } else {
+            let v = repo.join(ancestor).join(".git").exists();
+            cache.insert(ancestor.to_path_buf(), v);
+            v
+        };
+        if has_git {
+            found = Some(ancestor);
+        }
+    }
+    found.map(|a| a.to_string_lossy().into_owned())
 }
 
 /// A tracked path that became a repository with commits shows as a type change to a gitlink
