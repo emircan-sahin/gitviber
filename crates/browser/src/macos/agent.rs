@@ -196,8 +196,11 @@ pub fn agent_give_back(app: &Handle, id: &str) -> Res<Option<String>> {
     main_thread()?;
     let name = ROUTES.with_borrow_mut(|r| r.give_back(id));
     if name.is_some() {
-        if let Some(v) = view(id).filter(|_| muted(id)) {
-            mute(&v.web, true);
+        if let Some(v) = view(id) {
+            page_tools::guard_clipboard(&v.web, true);
+            if muted(id) {
+                mute(&v.web, true);
+            }
         }
         emit(app, "browser-owner", Owned { id, user: false });
     }
@@ -361,6 +364,12 @@ pub(super) fn routed(id: &str) -> bool {
     ROUTES.with_borrow(|r| r.named(id).is_some())
 }
 
+/// Whether tab `id`'s clipboard should stay guarded: an agent's tab, while its agents drive it
+/// (not one opened for the user with `--show` or taken by the user).
+pub(super) fn clipboard_guarded(id: &str) -> bool {
+    routed(id) && users(id).is_none()
+}
+
 /// The app page reloaded: its tabs come back as the user's. Their views all go with it
 /// (close_all), so none stays a user's tab with network.js on it.
 pub(super) fn forget_all() {
@@ -422,7 +431,7 @@ pub fn agent_running(id: &str, command: u64, on: bool) {
     drop(running);
     // A command guards the page's clipboard again, though the user acted on it since
     // (scripts/clipboard.js); it stays guarded after. The panel's key may change with it.
-    if was_idle && !idle && routed(id) && users(id).is_none() {
+    if was_idle && !idle && clipboard_guarded(id) {
         page_tools::guard_clipboard(&v.web, true);
     }
     panel::settle(&v);
@@ -827,13 +836,14 @@ pub(super) fn adopt(app: &Handle, opener: &str, url: &str) -> Res<(String, Strin
         id: NSUUID::new().UUIDString().to_string().to_lowercase(),
         root: parent.route.root.clone(),
     };
+    let show = parent.shown && parent.owner == Owner::User;
     let new = NewTab {
         name: Some(&name),
         default: false,
         shared: parent.shared,
         idle: parent.idle,
         // A page opened for the user opens its popups the same: theirs alone.
-        show: parent.shown && parent.owner == Owner::User,
+        show,
     };
     ROUTES.with_borrow_mut(|r| {
         r.add(pty, new, route.clone(), is_open)?;
@@ -855,7 +865,7 @@ pub(super) fn adopt(app: &Handle, opener: &str, url: &str) -> Res<(String, Strin
         url,
         root: &route.root,
         pty,
-        show: false,
+        show,
     };
     emit(app, "browser-open", opened);
     if parent.owner == Owner::User {
@@ -870,4 +880,50 @@ pub(super) fn adopt(app: &Handle, opener: &str, url: &str) -> Res<(String, Strin
     }
     arm_sweep();
     Ok((route.id, name))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clipboard_guard_follows_agent_ownership_not_just_routing() {
+        let route = |id: &str| Route {
+            id: id.into(),
+            root: "/tmp/repo".into(),
+        };
+        let add = |id: &str, name: &str, show: bool| {
+            ROUTES.with_borrow_mut(|r| {
+                r.add(
+                    42,
+                    NewTab {
+                        name: Some(name),
+                        default: false,
+                        shared: false,
+                        idle: IDLE,
+                        show,
+                    },
+                    route(id),
+                    |_| true,
+                )
+                .unwrap()
+            });
+        };
+        // Unrouted user tab: never guarded.
+        assert!(!clipboard_guarded("user-only"));
+        // Normal agent tab: guarded while owned by agent, unguarded once user takes it, guarded
+        // again when given back.
+        add("agent-1", "a1", false);
+        assert!(clipboard_guarded("agent-1"));
+        ROUTES.with_borrow_mut(|r| r.take("agent-1"));
+        assert!(!clipboard_guarded("agent-1"));
+        ROUTES.with_borrow_mut(|r| r.give_back("agent-1"));
+        assert!(clipboard_guarded("agent-1"));
+        // Tab opened for the user (--show): unguarded from the start, guarded only if given back.
+        add("shown-1", "s1", true);
+        assert!(!clipboard_guarded("shown-1"));
+        ROUTES.with_borrow_mut(|r| r.give_back("shown-1"));
+        assert!(clipboard_guarded("shown-1"));
+        ROUTES.with_borrow_mut(Routes::clear);
+    }
 }

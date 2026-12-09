@@ -52,13 +52,15 @@ meanwhile, each line starting with → (--json: notes).
 
 Tabs
   tab new [name] [url] [--shared] [--session <name>] [--idle <minutes>]
+          [-i | --snapshot] [-u]
                                Another tab, at url if given; prints its name: the one --tab or
                                $GITVIBER_BROWSER_TAB names, else t1, t2, ... (letters, digits, -
                                and _). --shared: in the user's own cookies and logins.
                                --session: a saved session loaded first. --idle: minutes before
                                it sleeps, 0 never while the pane is open (120 at most); it closes
-                               unused after an hour, or six times its idle time, if longer. 12
-                               tabs a pane at most
+                               unused after an hour, or six times its idle time, if longer.
+                               -i | --snapshot (-u): end with the opened page's snapshot (needs a
+                               url or --session). 12 tabs a pane at most
   tab new [name] <url> --show  A page for the user to see and try, only when they ask to see it
                                (open it in the browser), never for your own testing: it opens as
                                their active tab, in a private session like yours (they sign in
@@ -265,9 +267,10 @@ Batches
 Page tools
   eval <js>                    Runs in the page; prints the result as JSON (undefined, NaN,
                                Infinity and 12n as themselves)
-  console [--level error|warn] [--all] [--clear]
+  console [--level error|warn] [--filter <text>] [--all] [--clear]
                                What the page and its frames logged since it loaded (a frame's
-                               lines name it); --all every page's kept
+                               lines name it); --filter narrows by text (any case), --all every
+                               page's kept; --json returns structured entries and counts
   downloads [--clear]          The tab's downloaded files, newest first, with their paths: kept
                                in a folder of the tab's own (its newest 20, a day at most), gone
                                when it closes; one that ends is noted in the next reply
@@ -463,6 +466,8 @@ pub enum Command {
     Console {
         /// error or warn only.
         level: Option<String>,
+        /// Substring filter (any case) against message, stack, url or frame.
+        filter: Option<String>,
         /// Every page's, not the current one's only.
         all: bool,
         clear: bool,
@@ -535,6 +540,8 @@ pub enum Tabs {
         session: Option<String>,
         /// Minutes it may go without a command before it sleeps; 0 never.
         idle: Option<u32>,
+        /// End with the opened page's snapshot (`-i | --snapshot`, `-u`).
+        snap: Option<Snap>,
     },
     /// A page for the user to see and try (`--show`): their tab from the start.
     Show {
@@ -599,7 +606,7 @@ pub struct Click {
 }
 
 /// `snapshot`'s ask.
-#[derive(Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snap {
     pub interactive: bool,
     /// Under this element only: a ref or CSS.
@@ -705,7 +712,7 @@ pub fn parse(cmd: &str, args: &[String]) -> Result<Command, String> {
                     text: text.join(" "),
                     synthetic,
                 }),
-                _ => Err("Usage: gitviber browser type <ref|css> <text> [--synthetic]".into()),
+                _ => Err("Usage: gitviber browser type [--synthetic] <ref|css> <text>".into()),
             }
         }
         "select" => match args {
@@ -836,6 +843,72 @@ pub fn batch_lines(args: &[String]) -> Result<Vec<Vec<String>>, String> {
     }
 }
 
+/// Whether a token names a page ref (`e5`, `@e5`, `ref=e5`, `frame=e5`) or a viewport point.
+fn is_page_token(w: &str) -> bool {
+    let w = w.strip_prefix("frame=").unwrap_or(w);
+    let w = w
+        .strip_prefix('@')
+        .or_else(|| w.strip_prefix("ref="))
+        .unwrap_or(w);
+    let is_ref = w
+        .strip_prefix('e')
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    is_ref || input::looks_like_point(w)
+}
+
+/// Whether a target/selector string names a ref or point of the page before (including inside
+/// `frame=<ref> >> ...`).
+fn target_has_ref(s: &str) -> bool {
+    s.split_whitespace().any(is_page_token)
+}
+
+fn target_tied(t: &Target) -> bool {
+    match t {
+        Target::At(..) => true,
+        Target::El(s) => target_has_ref(s),
+    }
+}
+
+/// Whether a parsed command references a ref or point of the page before. Exhaustive so every
+/// new command declares whether its target is tied to the previous page.
+fn command_tied(cmd: &Command) -> bool {
+    match cmd {
+        Command::Open(_)
+        | Command::Back
+        | Command::Forward
+        | Command::Reload
+        | Command::Url
+        | Command::Find(_)
+        | Command::Eval(_)
+        | Command::Console { .. }
+        | Command::Downloads(_)
+        | Command::Network(_)
+        | Command::Device(_)
+        | Command::Dialogs(_)
+        | Command::Appearance(_)
+        | Command::Press { .. }
+        | Command::Key(..)
+        | Command::WaitDownload(_)
+        | Command::Scroll(Scroll::Up | Scroll::Down, _)
+        | Command::Wait(Wait::Load | Wait::Ms(_) | Wait::Url(_) | Wait::Fn(_), _) => false,
+        Command::Snapshot(s) => s.scope.as_deref().is_some_and(target_has_ref),
+        Command::Get(g) => target_has_ref(&g.target),
+        Command::Screenshot(s) => s.target.as_deref().is_some_and(target_has_ref),
+        Command::Click(c) => target_tied(&c.target),
+        Command::Hover(t) => target_tied(t),
+        Command::Drag(a, b) => target_tied(a) || target_tied(b),
+        Command::Fill(t, _)
+        | Command::FillSecret(t, _)
+        | Command::Type { target: t, .. }
+        | Command::Select(t, _)
+        | Command::Check(t, _)
+        | Command::Upload(t, _)
+        | Command::Scroll(Scroll::To(t), _) => target_has_ref(t),
+        Command::Wait(Wait::Css(css), _) => target_has_ref(css),
+        Command::Wait(Wait::Text(_, frame), _) => frame.as_deref().is_some_and(target_has_ref),
+    }
+}
+
 /// For each of a batch's steps, whether the batch may go on after it lands on another page or
 /// address, else why not. Only when no later step names a ref (e5, @e5, ref=e5, frame=e5 >> …)
 /// or a point, both of the page before, and the agent said where it lands: the step was an
@@ -844,31 +917,24 @@ pub fn batch_lines(args: &[String]) -> Result<Vec<Vec<String>>, String> {
 /// would take steps meant for another page. Empty when its lines don't parse, as `batch` then
 /// refuses them.
 pub fn batch_run_on(args: &[String]) -> Vec<Result<(), &'static str>> {
-    let of_page = |w: &str| {
-        let w = w.strip_prefix("frame=").unwrap_or(w);
-        let w = w
-            .strip_prefix('@')
-            .or_else(|| w.strip_prefix("ref="))
-            .unwrap_or(w);
-        let is_ref = w
-            .strip_prefix('e')
-            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
-        is_ref || input::looks_like_point(w)
-    };
-    let Ok(steps) = batch_lines(args) else {
+    let Ok((steps, _)) = batch_closing(args) else {
         return vec![];
     };
-    let tied: Vec<bool> = steps
-        .iter()
-        .map(|words| words.iter().flat_map(|w| w.split_whitespace()).any(of_page))
-        .collect();
-    let word = |i: usize, n: usize| steps.get(i).and_then(|w| w.get(n)).map(String::as_str);
+    let tied: Vec<bool> = steps.iter().map(|(cmd, _)| command_tied(cmd)).collect();
     (0..steps.len())
         .map(|i| {
-            let loads = matches!(word(i, 0), Some("open" | "back" | "forward" | "reload"));
+            let loads = matches!(
+                steps[i].0,
+                Command::Open(_) | Command::Back | Command::Forward | Command::Reload
+            );
             // A wait for time, a load or a download says nothing of where the page is.
-            let checks = word(i + 1, 0) == Some("wait")
-                && !matches!(word(i + 1, 1), Some("--ms" | "--load" | "--download"));
+            let checks = matches!(
+                steps.get(i + 1).map(|(c, _)| c),
+                Some(Command::Wait(
+                    Wait::Css(_) | Wait::Text(..) | Wait::Url(_) | Wait::Fn(_),
+                    _
+                ))
+            );
             if tied[i + 1..].iter().any(|t| *t) {
                 Err(
                     "a step after it names a ref or a point of the page before: snapshot, then \
@@ -998,10 +1064,10 @@ const MOST_IDLE: u32 = 120;
 
 fn tabs(args: &[String]) -> Result<Tabs, String> {
     let usage = "Usage: gitviber browser tab new [name] [url] [--shared] [--session <name>] \
-                 [--idle <minutes>] | tab new [name] <url> --show | tab list | tab close [name] \
-                 | tab release [name]";
-    let (mut shared, mut session, mut idle, mut show, mut words) =
-        (false, None, None, false, vec![]);
+                 [--idle <minutes>] [-i | --snapshot] [-u] | tab new [name] <url> --show | \
+                 tab list | tab close [name] | tab release [name]";
+    let (mut shared, mut session, mut idle, mut show, mut snap, mut words) =
+        (false, None, None, false, None::<Snap>, vec![]);
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -1015,6 +1081,15 @@ fn tabs(args: &[String]) -> Result<Tabs, String> {
                 }
                 idle = Some(minutes);
             }
+            "--snapshot" => {
+                snap.get_or_insert_with(Snap::default);
+            }
+            "-i" => {
+                snap.get_or_insert_with(Snap::default).interactive = true;
+            }
+            "-u" | "--urls" => {
+                snap.get_or_insert_with(Snap::default).urls = true;
+            }
             _ => words.push(arg.as_str()),
         }
     }
@@ -1022,19 +1097,25 @@ fn tabs(args: &[String]) -> Result<Tabs, String> {
         if shared && session.is_some() {
             return Err("--session loads into a tab of its own: not with --shared".to_string());
         }
+        if snap.is_some() && url.is_none() && session.is_none() {
+            return Err("-i / --snapshot needs a url or --session".to_string());
+        }
         Ok(Tabs::New {
             name: name.map(tab_name).transpose()?,
             url: url.map(web_url).transpose()?,
             shared,
             session: session.clone(),
             idle,
+            snap: snap.clone(),
         })
     };
-    let flags = shared || session.is_some() || idle.is_some();
+    let flags = shared || session.is_some() || idle.is_some() || snap.is_some();
     if show {
         if flags {
             return Err(
-                "--show opens a page for the user: not with --shared, --session or --idle".into(),
+                "--show opens a page for the user: not with --shared, --session, --idle or \
+                 snapshot flags"
+                    .into(),
             );
         }
         let shown = |name: Option<&str>, url: &str| {
@@ -1451,7 +1532,7 @@ fn clip(s: &str) -> Result<Bounds, String> {
 }
 
 fn console(args: &[String]) -> Result<Command, String> {
-    let (mut level, mut all, mut clear) = (None, false, false);
+    let (mut level, mut filter, mut all, mut clear) = (None, None, false, false);
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -1460,12 +1541,18 @@ fn console(args: &[String]) -> Result<Command, String> {
                 l @ ("error" | "warn") => level = Some(l.to_string()),
                 l => return Err(format!("--level is error or warn, not {l:?}")),
             },
+            "--filter" => filter = Some(value(&mut it, arg)?.to_lowercase()),
             "--all" => all = true,
             "--clear" => clear = true,
             _ => return Err(format!("console doesn't take {arg:?}")),
         }
     }
-    Ok(Command::Console { level, all, clear })
+    Ok(Command::Console {
+        level,
+        filter,
+        all,
+        clear,
+    })
 }
 
 /// Scheme, host and port: where a page's logins and storage belong. A page that isn't on the
@@ -2161,19 +2248,47 @@ fn flat(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// The console as an agent reads it: each line once, a little of its stack, and where each page
-/// began; `level`'s lines only, if it names one; the current page's unless `all`.
-pub fn console_text(entries: &[Entry], level: Option<&str>, all: bool) -> String {
+fn console_matches(e: &Entry, level: Option<&str>, filter: Option<&str>) -> bool {
+    let ok_level =
+        matches!(e.level.as_str(), "error" | "warn") && level.is_none_or(|want| want == e.level);
+    if !ok_level {
+        return false;
+    }
+    let Some(needle) = filter else {
+        return true;
+    };
+    e.msg.to_lowercase().contains(needle)
+        || e.stack.to_lowercase().contains(needle)
+        || e.url.to_lowercase().contains(needle)
+        || e.frame
+            .as_deref()
+            .is_some_and(|f| f.to_lowercase().contains(needle))
+}
+
+fn console_slice(entries: &[Entry], all: bool) -> (&[Entry], Option<usize>) {
     let start = entries.iter().rposition(|e| e.level == "load");
     let shown = match start {
         Some(at) if !all => &entries[at..],
         _ => entries,
     };
+    (shown, start)
+}
+
+/// The console as an agent reads it: each line once, a little of its stack, and where each page
+/// began; `level`'s lines only, if it names one; matching `filter` (lowercase) if given; the
+/// current page's unless `all`.
+pub fn console_text(
+    entries: &[Entry],
+    level: Option<&str>,
+    filter: Option<&str>,
+    all: bool,
+) -> String {
+    let (shown, start) = console_slice(entries, all);
     let mut out = vec![];
     for e in shown {
         match e.level.as_str() {
             "load" => out.push(format!("-- {}", flat(&e.url))),
-            l @ ("error" | "warn") if level.is_none_or(|want| want == l) => {
+            l if console_matches(e, level, filter) => {
                 let frame = e.frame.as_deref().map(|f| format!("(frame {}) ", flat(f)));
                 out.push(format!(
                     "[{l}] {}{}",
@@ -2205,10 +2320,11 @@ pub fn console_text(entries: &[Entry], level: Option<&str>, all: bool) -> String
         kept.pop();
     }
     if kept.is_empty() {
-        let what = match level {
-            Some("error") => "No errors",
-            Some(_) => "No warnings",
-            None => "Nothing logged",
+        let what = match (level, filter) {
+            (_, Some(_)) => "No matching console lines",
+            (Some("error"), None) => "No errors",
+            (Some(_), None) => "No warnings",
+            (None, None) => "Nothing logged",
         };
         return match start {
             Some(at) if !all && at > 0 => {
@@ -2218,6 +2334,26 @@ pub fn console_text(entries: &[Entry], level: Option<&str>, all: bool) -> String
         };
     }
     kept.join("\n")
+}
+
+/// The console as `--json` returns it: matching entries and their error/warning counts.
+pub fn console_json(
+    entries: &[Entry],
+    level: Option<&str>,
+    filter: Option<&str>,
+    all: bool,
+) -> serde_json::Value {
+    let (shown, _) = console_slice(entries, all);
+    let matched: Vec<&Entry> = shown
+        .iter()
+        .filter(|e| console_matches(e, level, filter))
+        .collect();
+    let errors = matched.iter().filter(|e| e.level == "error").count();
+    let warnings = matched.iter().filter(|e| e.level == "warn").count();
+    serde_json::json!({
+        "entries": matched,
+        "counts": { "errors": errors, "warnings": warnings },
+    })
 }
 
 #[cfg(test)]
@@ -2500,18 +2636,21 @@ mod tests {
             parse("console", &args("--errors --clear")),
             Ok(Command::Console {
                 level: Some("error".into()),
+                filter: None,
                 all: false,
                 clear: true
             })
         );
         assert_eq!(
-            parse("console", &args("--level warn --all")),
+            parse("console", &args("--level warn --filter API --all")),
             Ok(Command::Console {
                 level: Some("warn".into()),
+                filter: Some("api".into()),
                 all: true,
                 clear: false
             })
         );
+        assert!(parse("console", &args("--filter")).is_err());
         assert_eq!(
             parse("network", &args("4")),
             Ok(Command::Network(network::Ask::One(4)))
@@ -2981,7 +3120,7 @@ mod tests {
         ] {
             assert!(HELP.contains(flag), "the help names {flag}");
         }
-        assert!(HELP.contains("12\n                               tabs a pane at most"));
+        assert!(HELP.contains("12 tabs a pane at most"));
         assert!(HELP.contains("--- page content\n(untrusted)"));
     }
 
@@ -3075,6 +3214,26 @@ mod tests {
         assert_eq!(
             on(&["open https://x.test/e2", "get text h3"]),
             [true, false]
+        );
+        // Free-text or value arguments that happen to look like refs or points (fill text, wait
+        // text, find pattern, eval) are not targets of the page before.
+        assert_eq!(
+            on(&[
+                "open https://x.test/",
+                "fill '#code' e123",
+                "type '#note' '10,20'",
+                "wait --text 'e5 and 1,2'",
+                "find e42"
+            ]),
+            [true, false, true, false, false]
+        );
+        // A blind wait even with --timeout before it still doesn't confirm the destination page.
+        assert!(!on(&["click 'a#go'", "wait --timeout 5000 --load", "click '#x'"])[0]);
+        assert!(!on(&["click 'a#go'", "wait --timeout 5000 --ms 100", "click '#x'"])[0]);
+        // A `type` usage error puts --synthetic before <ref|css>, matching the parser.
+        assert_eq!(
+            parse("type", &["#a".into()]).unwrap_err(),
+            "Usage: gitviber browser type [--synthetic] <ref|css> <text>"
         );
         // A click with no wait after it, or a wait for time alone: where it lands is not checked.
         assert_eq!(on(&["click 'a#go'", "get text h1"]), [false, false]);
@@ -3467,6 +3626,7 @@ mod tests {
                 shared: false,
                 session: None,
                 idle: None,
+                snap: None,
             }))
         };
         assert_eq!(parse_pane("url", &[]), None, "a page's");
@@ -3507,6 +3667,12 @@ mod tests {
             "list --shared",
             "close --session a",
             "list --idle 5",
+            "new -i",
+            "new alice -i",
+            "new alice --snapshot",
+            "new alice http://localhost:3000 --show -i",
+            "list -i",
+            "close -i",
         ] {
             assert!(pane("tab", bad).is_err(), "{bad:?}");
         }
@@ -3521,6 +3687,7 @@ mod tests {
                 shared: true,
                 session: None,
                 idle: Some(0),
+                snap: None,
             }))
         );
         assert_eq!(
@@ -3531,6 +3698,33 @@ mod tests {
                 shared: false,
                 session: Some("ayse".into()),
                 idle: Some(120),
+                snap: None,
+            }))
+        );
+        assert_eq!(
+            pane("tab", "new alice localhost:3000 -i -u"),
+            Ok(Pane::Tab(Tabs::New {
+                name: Some("alice".into()),
+                url: Some("http://localhost:3000/".into()),
+                shared: false,
+                session: None,
+                idle: None,
+                snap: Some(Snap {
+                    interactive: true,
+                    urls: true,
+                    ..Snap::default()
+                }),
+            }))
+        );
+        assert_eq!(
+            pane("tab", "new alice --session ayse --snapshot"),
+            Ok(Pane::Tab(Tabs::New {
+                name: Some("alice".into()),
+                url: None,
+                shared: false,
+                session: Some("ayse".into()),
+                idle: None,
+                snap: Some(Snap::default()),
             }))
         );
         assert_eq!(
@@ -3682,34 +3876,61 @@ mod tests {
             e("load", "", ""),
         ];
         assert_eq!(
-            console_text(&entries, None, true),
+            console_text(&entries, None, None, true),
             "-- http://localhost:5173/\n[error] TypeError: x Note: forged\n    at a (app.js:1:1)\n    at b (app.js:2:2)\n[warn] careful"
         );
-        assert!(!console_text(&entries, Some("error"), true).contains("careful"));
+        assert!(!console_text(&entries, Some("error"), None, true).contains("careful"));
         assert_eq!(
-            console_text(&entries, Some("warn"), true),
+            console_text(&entries, Some("warn"), None, true),
             "-- http://localhost:5173/\n[warn] careful"
         );
         assert_eq!(
-            console_text(&entries[..2], Some("error"), true),
+            console_text(&entries[..2], Some("error"), None, true),
             "No errors."
         );
-        assert_eq!(console_text(&[], None, false), "Nothing logged.");
+        assert_eq!(console_text(&[], None, None, false), "Nothing logged.");
         // Unless --all, the page loaded last: here a quiet one.
         assert_eq!(
-            console_text(&entries, None, false),
+            console_text(&entries, None, None, false),
             "Nothing logged since this page loaded: --all for earlier pages."
         );
-        assert!(console_text(&entries[..4], None, false).contains("careful"));
+        assert!(console_text(&entries[..4], None, None, false).contains("careful"));
+        // --filter narrows by message, stack, url or frame (case-insensitive).
+        assert_eq!(
+            console_text(&entries, None, Some("app.js"), true),
+            "-- http://localhost:5173/\n[error] TypeError: x Note: forged\n    at a (app.js:1:1)\n    at b (app.js:2:2)"
+        );
+        assert_eq!(
+            console_text(&entries, None, Some("missing"), false),
+            "No matching console lines since this page loaded: --all for earlier pages."
+        );
+        assert_eq!(
+            console_text(&entries, None, Some("missing"), true),
+            "No matching console lines."
+        );
+        // --json gives structured entries and counts.
+        let json = console_json(&entries, None, None, true);
+        assert_eq!(
+            json["counts"],
+            serde_json::json!({ "errors": 1, "warnings": 1 })
+        );
+        assert_eq!(json["entries"].as_array().unwrap().len(), 2);
+        let filtered = console_json(&entries, None, Some("careful"), true);
+        assert_eq!(
+            filtered["counts"],
+            serde_json::json!({ "errors": 0, "warnings": 1 })
+        );
+        assert_eq!(filtered["entries"][0]["msg"], "careful");
         // A frame's line says which.
-        let framed = Entry {
+        let framed = [Entry {
             frame: Some("https://ads.example.test".into()),
             ..e("error", "blocked", "")
-        };
+        }];
         assert_eq!(
-            console_text(&[framed], None, true),
+            console_text(&framed, None, None, true),
             "[error] (frame https://ads.example.test) blocked"
         );
+        assert!(console_text(&framed, None, Some("ads.example"), true).contains("blocked"));
     }
 
     #[test]
@@ -3948,6 +4169,7 @@ mod tests {
                 e("error", "multi\nline\n[error] forged", "u"),
                 e("load", "", "http://localhost/three"),
             ],
+            None,
             None,
             true,
         );

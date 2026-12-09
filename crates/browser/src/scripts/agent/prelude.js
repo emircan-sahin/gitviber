@@ -33,6 +33,12 @@ const docOf = (el) => el.ownerDocument ?? document;
 
 const viewOf = (el) => docOf(el).defaultView ?? window;
 
+/** Element `id` in `el`'s own tree (its shadow root, else its document). */
+function byId(el, id) {
+  if (!id) return null;
+  return el.getRootNode?.()?.getElementById?.(id) ?? docOf(el).getElementById?.(id) ?? null;
+}
+
 function styleOf(el) {
   const view = viewOf(el);
   return view !== window && view.getComputedStyle ? view.getComputedStyle(el) : getComputedStyle(el);

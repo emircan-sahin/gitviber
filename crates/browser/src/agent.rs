@@ -117,7 +117,10 @@ fn command(app: &Handle, req: Request) -> Res<Reply> {
         let shows = matches!(op, Pane::Tab(Tabs::Show { .. }));
         // A tab command names pages and their titles; a session's, origins and counts only.
         let (reply, marked) = match op {
-            Pane::Tab(op) => (tabs(app, pty, root, req.tab, op, &req.cwd), !shows),
+            Pane::Tab(op) => (
+                tabs(app, pty, root, req.tab, op, &req.cwd, req.reveal),
+                !shows,
+            ),
             Pane::Session(op) => (sessions(app, pty, root, req.tab, op), false),
         };
         // What happened to the pane's tabs meanwhile, marked and cleaned as the rest (notes.rs).
@@ -190,7 +193,8 @@ fn command(app: &Handle, req: Request) -> Res<Reply> {
     // takes the tab's turn after the batch, so a command queued meanwhile can come between.
     if let Some(named) = close {
         let tried = all_ran.get() && reply.error.is_none();
-        let closed = tried.then(|| tabs(app, pty, home, to, Tabs::Close(named), &req.cwd));
+        let closed =
+            tried.then(|| tabs(app, pty, home, to, Tabs::Close(named), &req.cwd, req.reveal));
         let text = match &closed {
             Some(Ok(r)) => r.out.clone().unwrap_or_default(),
             Some(Err(e)) => e.clone(),
@@ -268,6 +272,7 @@ fn tabs(
     to: Option<String>,
     op: Tabs,
     cwd: &str,
+    reveal: bool,
 ) -> Res<Reply> {
     match op {
         Tabs::New {
@@ -276,6 +281,7 @@ fn tabs(
             shared,
             session,
             idle,
+            snap,
         } => {
             let name = name.map_or_else(|| target(to), |n| Ok(Some(n)))?;
             // Read first: a session that isn't there makes no tab.
@@ -310,9 +316,13 @@ fn tabs(
             if let Some(url) = url {
                 let made = saved.is_none();
                 let opened = drive(app, id, Found::Made, |tab| {
-                    tab.run(Command::Open(url), made, cwd, false)
+                    let ran = tab.run(Command::Open(url), made, cwd, reveal)?;
+                    Ok(snapshot_after(ran, snap, |s| tab.snapshot(s, cwd, reveal)))
                 });
                 more(&mut said, opened.map(|(r, _)| r.out.unwrap_or_default()))?;
+            } else if let Some(snap) = snap {
+                let snapped = drive(app, id, Found::Made, |tab| tab.snapshot(snap, cwd, reveal));
+                more(&mut said, snapped.map(|(r, _)| r.out.unwrap_or_default()))?;
             }
             Ok(Reply::out(said.join("\n")))
         }
@@ -896,9 +906,12 @@ impl Tab {
             Command::Wait(what, timeout) => plain(self.wait(what, timeout)?),
             Command::Eval(js) => plain(self.eval(&js)?),
             Command::Screenshot(shot) => plain(self.screenshot(shot, cwd)?),
-            Command::Console { level, all, clear } => {
-                plain(self.console(level.as_deref(), all, clear)?)
-            }
+            Command::Console {
+                level,
+                filter,
+                all,
+                clear,
+            } => plain(self.console(level.as_deref(), filter.as_deref(), all, clear)?),
             Command::WaitDownload(timeout) => {
                 plain(Reply::out(downloads::wait(&self.id, timeout)?))
             }
@@ -1749,7 +1762,13 @@ impl Tab {
         })
     }
 
-    fn console(&self, level: Option<&str>, all: bool, clear: bool) -> Res<Reply> {
+    fn console(
+        &self,
+        level: Option<&str>,
+        filter: Option<&str>,
+        all: bool,
+        clear: bool,
+    ) -> Res<Reply> {
         if !self.page()?.1 {
             return Ok(Reply::out(
                 "The page's console isn't kept (Settings → Browser → Console).",
@@ -1761,7 +1780,9 @@ impl Tab {
             let id = self.id.clone();
             main(&self.app, move |_| super::console_clear(&id))?;
         }
-        Ok(Reply::out(control::console_text(&entries, level, all)))
+        let text = control::console_text(&entries, level, filter, all);
+        let data = control::console_json(&entries, level, filter, all);
+        Ok(Reply::data(text, data))
     }
 
     fn network(&self, ask: network::Ask, reveal: bool) -> Res<Reply> {
