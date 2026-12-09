@@ -7,23 +7,33 @@
 /// by script instead.
 pub const NO_WHEEL: &str = "No native wheel event here.";
 
+/// Which mouse button a press/release uses.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Button {
+    #[default]
+    Left,
+    Middle,
+    Right,
+}
+
 /// What one native pointer event does.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Pointer {
     Move,
     /// A press; `clicks` is the click count (2 for the second press of a double click).
     Down {
-        right: bool,
+        button: Button,
         clicks: u8,
     },
     Up {
-        right: bool,
+        button: Button,
         clicks: u8,
     },
     /// A move with the left button held.
     Drag,
-    /// A wheel turn, in px: up is negative.
+    /// A wheel turn, in px: up/left are negative, down/right are positive.
     Wheel {
+        dx: f64,
         dy: f64,
     },
 }
@@ -33,19 +43,30 @@ impl Pointer {
     /// carry them as `buttons`, and a drag handler checks them.
     pub fn buttons(self) -> usize {
         match self {
-            Self::Down { right: false, .. } | Self::Drag => 1,
-            Self::Down { right: true, .. } => 2,
+            Self::Down {
+                button: Button::Left,
+                ..
+            }
+            | Self::Drag => 1,
+            Self::Down {
+                button: Button::Right,
+                ..
+            } => 2,
+            Self::Down {
+                button: Button::Middle,
+                ..
+            } => 4,
             _ => 0,
         }
     }
 }
 
 /// A click's events at one point: a move there first, as a mouse gets there, then each press.
-pub fn clicks(count: u8, right: bool) -> Vec<Pointer> {
+pub fn clicks(count: u8, button: Button) -> Vec<Pointer> {
     let mut out = vec![Pointer::Move];
     for clicks in 1..=count.max(1) {
-        out.push(Pointer::Down { right, clicks });
-        out.push(Pointer::Up { right, clicks });
+        out.push(Pointer::Down { button, clicks });
+        out.push(Pointer::Up { button, clicks });
     }
     out
 }
@@ -60,7 +81,7 @@ pub fn drag(a: (f64, f64), b: (f64, f64)) -> Vec<(Pointer, (f64, f64))> {
         (Pointer::Move, a),
         (
             Pointer::Down {
-                right: false,
+                button: Button::Left,
                 clicks: 1,
             },
             a,
@@ -75,7 +96,7 @@ pub fn drag(a: (f64, f64), b: (f64, f64)) -> Vec<(Pointer, (f64, f64))> {
     }
     out.push((
         Pointer::Up {
-            right: false,
+            button: Button::Left,
             clicks: 1,
         },
         b,
@@ -87,17 +108,24 @@ pub fn drag(a: (f64, f64), b: (f64, f64)) -> Vec<(Pointer, (f64, f64))> {
 /// scrolling sees several.
 const WHEEL_STEP: u32 = 120;
 
-/// The wheel events that scroll `px` down (up when `up`).
+/// The wheel events that scroll `px` vertically (up when `up`).
+#[cfg(test)]
 pub fn wheel(px: u32, up: bool) -> Vec<Pointer> {
-    let sign = if up { -1.0 } else { 1.0 };
+    wheel_dir(px, 0.0, if up { -1.0 } else { 1.0 })
+}
+
+/// The wheel events that scroll `px` along `(dx_sign, dy_sign)` where each axis is `-1.0`, `0.0`,
+/// or `1.0` (`-1` for up/left, `+1` for down/right).
+pub fn wheel_dir(px: u32, dx_sign: f64, dy_sign: f64) -> Vec<Pointer> {
     let mut left = px;
     let mut out = vec![];
     while left > 0 {
-        let step = left.min(WHEEL_STEP);
+        let step = f64::from(left.min(WHEEL_STEP));
         out.push(Pointer::Wheel {
-            dy: sign * f64::from(step),
+            dx: dx_sign * step,
+            dy: dy_sign * step,
         });
-        left -= step;
+        left -= left.min(WHEEL_STEP);
     }
     out
 }
@@ -543,28 +571,36 @@ mod tests {
     #[test]
     fn a_click_moves_there_first_and_a_double_click_counts_its_presses() {
         let down = |clicks| Pointer::Down {
-            right: false,
+            button: Button::Left,
             clicks,
         };
         let up = |clicks| Pointer::Up {
-            right: false,
+            button: Button::Left,
             clicks,
         };
-        assert_eq!(clicks(1, false), [Pointer::Move, down(1), up(1)]);
+        assert_eq!(clicks(1, Button::Left), [Pointer::Move, down(1), up(1)]);
         assert_eq!(
-            clicks(2, false),
+            clicks(2, Button::Left),
             [Pointer::Move, down(1), up(1), down(2), up(2)]
         );
         assert_eq!(
-            clicks(1, true)[1],
+            clicks(1, Button::Right)[1],
             Pointer::Down {
-                right: true,
+                button: Button::Right,
+                clicks: 1
+            }
+        );
+        assert_eq!(
+            clicks(1, Button::Middle)[1],
+            Pointer::Down {
+                button: Button::Middle,
                 clicks: 1
             }
         );
         // Pressed, the button is held as WebKit reads it; let go or moving, none is.
         assert_eq!(down(1).buttons(), 1);
-        assert_eq!(clicks(1, true)[1].buttons(), 2);
+        assert_eq!(clicks(1, Button::Right)[1].buttons(), 2);
+        assert_eq!(clicks(1, Button::Middle)[1].buttons(), 4);
         assert_eq!(up(1).buttons(), 0);
         assert_eq!(Pointer::Move.buttons(), 0);
     }
@@ -583,7 +619,7 @@ mod tests {
             steps.last(),
             Some(&(
                 Pointer::Up {
-                    right: false,
+                    button: Button::Left,
                     clicks: 1
                 },
                 (110.0, 220.0)
@@ -596,7 +632,10 @@ mod tests {
         let dys = |p: Vec<Pointer>| -> Vec<f64> {
             p.into_iter()
                 .map(|w| match w {
-                    Pointer::Wheel { dy } => dy,
+                    Pointer::Wheel { dx, dy } => {
+                        assert_eq!(dx, 0.0);
+                        dy
+                    }
                     _ => panic!("{w:?}"),
                 })
                 .collect()
@@ -604,6 +643,28 @@ mod tests {
         assert_eq!(dys(wheel(300, false)), [120.0, 120.0, 60.0]);
         assert_eq!(dys(wheel(50, true)), [-50.0]);
         assert!(wheel(0, false).is_empty());
+        let dxs: Vec<f64> = wheel_dir(250, 1.0, 0.0)
+            .into_iter()
+            .map(|w| match w {
+                Pointer::Wheel { dx, dy } => {
+                    assert_eq!(dy, 0.0);
+                    dx
+                }
+                _ => panic!("{w:?}"),
+            })
+            .collect();
+        assert_eq!(dxs, [120.0, 120.0, 10.0]);
+        let left: Vec<f64> = wheel_dir(80, -1.0, 0.0)
+            .into_iter()
+            .map(|w| match w {
+                Pointer::Wheel { dx, dy } => {
+                    assert_eq!(dy, 0.0);
+                    dx
+                }
+                _ => panic!("{w:?}"),
+            })
+            .collect();
+        assert_eq!(left, [-80.0]);
     }
 
     #[test]
@@ -1176,7 +1237,7 @@ mod tests {
                 steps[1],
                 (
                     Pointer::Down {
-                        right: false,
+                        button: Button::Left,
                         clicks: 1
                     },
                     a
@@ -1186,7 +1247,7 @@ mod tests {
                 steps[DRAG_STEPS + 2],
                 (
                     Pointer::Up {
-                        right: false,
+                        button: Button::Left,
                         clicks: 1
                     },
                     b
@@ -1208,11 +1269,11 @@ mod tests {
             }
         }
         // A right click holds the right button; a triple click counts to three.
-        assert_eq!(clicks(3, false).len(), 7);
-        assert_eq!(clicks(0, false).len(), 3, "no clicks is still one");
+        assert_eq!(clicks(3, Button::Left).len(), 7);
+        assert_eq!(clicks(0, Button::Left).len(), 3, "no clicks is still one");
         assert_eq!(
             Pointer::Up {
-                right: true,
+                button: Button::Right,
                 clicks: 1
             }
             .buttons(),
@@ -1228,7 +1289,7 @@ mod tests {
                 assert_eq!(turns.len() as u32, px.div_ceil(WHEEL_STEP), "{px}");
                 let mut sum = 0.0;
                 for t in turns {
-                    let Pointer::Wheel { dy } = t else {
+                    let Pointer::Wheel { dx: _, dy } = t else {
                         panic!("{t:?}")
                     };
                     assert!(dy != 0.0 && dy.abs() <= f64::from(WHEEL_STEP));
@@ -1248,7 +1309,7 @@ mod tests {
         use crate::control::{parse, Command};
         let px = match parse("scroll", &["down".into(), "100000000".into()]) {
             Err(_) => return,
-            Ok(Command::Scroll(_, Some(px))) => px,
+            Ok(Command::Scroll { px: Some(px), .. }) => px,
             Ok(other) => panic!("{other:?}"),
         };
         let turns = wheel(px, false).len();

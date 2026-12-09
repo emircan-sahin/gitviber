@@ -179,30 +179,37 @@ Acting with the mouse and keyboard: the page gets them as the user's own (truste
 activation), without the real pointer moving or the user's focus taken. A point x,y is CSS px
 from the viewport's top left, in view. --synthetic, where a command takes it, goes by the page's
 script instead (untrusted events), for a page where native input fails
-  click <ref|css|x,y> [--synthetic] [--snapshot | -i] [-u]
+  click <ref|css|x,y> [--force] [--middle | --button left|middle|right]
+        [--synthetic] [--snapshot | -i] [-u]
                                Click an element once it shows, is enabled, holds still and is
                                on top at its middle (in view but covered, scrolled to the middle
                                once first; else why not: covered by <div#consent>), or
-                               a point: moved there, pressed, let go. Not a <select>: select.
+                               a point: moved there, pressed, let go. --force bypasses hit-test
+                               cover refusal for styled toggles/overlays while still scrolling
+                               into view and firing real events. --middle (or --button middle)
+                               clicks with the middle button. Not a <select>: select.
                                --snapshot (-i, -u): a click that lands on another page or address
                                ends with its snapshot (snapshot -i, -u)
-  dblclick <ref|css|x,y>
-  rightclick <ref|css|x,y>     Twice, or with the right button: contextmenu fires, no menu opens
+  dblclick <ref|css|x,y> [--force]
+  rightclick <ref|css|x,y> [--force]
+                               Twice, or with the right button: contextmenu fires, no menu opens
   hover <ref|css|x,y>          The mouse over an element or a point; CSS :hover applies
   drag <ref|css|x,y> <ref|css|x,y>
                                Pressed at one, moved to the other with the button held, let go:
-                               pointer and mouse events. Not HTML5 drag-and-drop, which an
-                               element that's draggable starts: refused
-  scroll <up|down|ref|css> [px]
+                               pointer and mouse events for canvas/sliders, or HTML5 DragEvent
+                               and DataTransfer sequence for draggable=\"true\" elements
+  scroll <up|down|left|right|ref|css> [px] [--in <ref|css>]
                                The wheel where the mouse is (hover first to scroll a panel), by
-                               80% of the page's height unless told, 20000 at most; an element
-                               into view
-  type [--synthetic] <ref|css> <text>
-                               Type into a field: focused, its caret at the end, the text put in
-                               as an input method does, in any language, whatever the keyboard;
-                               a line break as text, in a textarea or an editor only (a single-
-                               line field takes none: press Enter submits it). No key events:
-                               press sends those
+                               80% of the viewport unless told, 20000 at most; --in scrolls
+                               inside a specific container; an element scrolls into view
+  type [--focused] [--synthetic] [<ref|css>] <text>
+                               Type into a field (focused, caret at end) or with --focused at
+                               the current selection/caret without resetting it (for ProseMirror,
+                               Lexical, Slate, CodeMirror, split OTP inputs); put in as an input
+                               method does, in any language, whatever the keyboard; a line break
+                               in a textarea or editor only (a single-line field takes none:
+                               press Enter submits it). --synthetic dispatches keydown/beforeinput/
+                               input/keyup by script
   press <key> [--hold <ms>] [--synthetic]
                                A key to the focused element, down and up, as a Mac keyboard
                                sends it: Enter, Tab, Escape, ArrowDown, F5, a, A, ?, Meta+a,
@@ -246,20 +253,21 @@ Acting by the page's script, setting what a person would and reading it back
   aria-controls) or a popover's toggle. The same command a third time on an unchanged page says so.
 
 Waiting
-  wait <css> | --text <text> | --url <glob> | --fn <js> | --load | --download | --ms <n>
-       [--frame <ref|css>] [--timeout <ms>]
-                               Until an element shows, the text does (the rendered text, as
-                               innerText has it: Z A F E R isn't ZAFER, `get text` shows what
-                               it is; none at opacity 0, such as a toast drawn ahead), the
-                               address matches (part of it; with * or **, all of it, its path
-                               from a leading / or */ (any scheme and host)), an expression is
-                               true, the page has loaded, a download of the tab's ends (one that
-                               ended since the previous command on the tab started counts, even
-                               if a reply noted it; each is returned once;
+  wait <css> | --gone <ref|css> | --text <text> | --url <glob> | --fn <js>
+       | --load | --download | --ms <n> [--frame <ref|css>] [--timeout <ms>]
+                               Until an element shows, disappears or hides (--gone), the text
+                               does (the rendered text, as innerText has it: Z A F E R isn't
+                               ZAFER, `get text` shows what it is; none at opacity 0, such as a
+                               toast drawn ahead), the address matches (part of it; with * or **,
+                               all of it, its path from a leading / or */ (any scheme and host)),
+                               an expression is true, the page has loaded, a download of the
+                               tab's ends (one that ended since the previous command on the tab
+                               started counts, even if a reply noted it; each is returned once;
                                prints its path, size and type), or the time is up: one of them;
                                10 s at most unless --timeout says (120 s at most). A timeout says
                                what was still not so. --frame looks in a same-origin frame's own
-                               page (<css> or --text only), as `frame=<ref|css> >> <css>` does
+                               page (<css>, --gone, or --text only), as `frame=<ref|css> >> <css>`
+                               does
 
 Batches
   batch <command>... | batch -  Commands on the tab in order, as one: no other command on it
@@ -303,8 +311,10 @@ Page tools
                                as taps (touchstart/touchend before the click) with no hovering.
                                A WxH size keeps the mouse. The reply has snapshot's ⚠ lines
   appearance light|dark|auto   The page's prefers-color-scheme; auto is the app's
-  dialogs accept|dismiss       How the page's alert, confirm and prompt are answered while a
-                               command runs on it; dismiss unless told. One the user has open
+  dialogs accept [text] | dialogs dismiss
+                               How the page's alert, confirm and prompt are answered while a
+                               command runs on it (dismiss unless told); optional text answers
+                               window.prompt() instead of its default. One the user has open
                                holds the page's scripts: every reply says so until it's answered
   help [command | agent]       Every command, or one command's entries: `help click`, `help tab`;
                                `help agent`, how agents use it (the skill's rules)
@@ -451,7 +461,8 @@ pub enum Command {
     /// fill from the CLI's environment variable of this name (Request's `secret`).
     FillSecret(String, String),
     Type {
-        target: String,
+        /// `None` when `--focused` types directly at the active selection/caret without resetting it.
+        target: Option<String>,
         text: String,
         synthetic: bool,
     },
@@ -470,7 +481,12 @@ pub enum Command {
     Key(bool, String),
     /// Files for the file chooser a click on the element opens.
     Upload(String, Vec<String>),
-    Scroll(Scroll, Option<u32>),
+    Scroll {
+        to: Scroll,
+        px: Option<u32>,
+        /// Optional scroll container (`--in <ref|css>`) instead of the page window.
+        container: Option<String>,
+    },
     Wait(Wait, Duration),
     /// Until a download of the tab's ends.
     WaitDownload(Duration),
@@ -489,8 +505,11 @@ pub enum Command {
     Downloads(bool),
     Network(network::Ask),
     Device(Option<AgentScreen>),
-    /// Whether the page's dialogs are accepted (OK) rather than dismissed.
-    Dialogs(bool),
+    /// Whether the page's dialogs are accepted (OK) rather than dismissed, with optional prompt text.
+    Dialogs {
+        accept: bool,
+        text: Option<String>,
+    },
     /// Dark, light, or the app's (None).
     Appearance(Option<bool>),
 }
@@ -514,7 +533,7 @@ impl Command {
             | Self::Drag(..)
             | Self::Press { .. }
             | Self::Upload(..)
-            | Self::Scroll(..)
+            | Self::Scroll { .. }
             | Self::Eval(_)
             | Self::Device(_)
             | Self::Appearance(_) => true,
@@ -530,7 +549,7 @@ impl Command {
             | Self::Console { .. }
             | Self::Downloads(_)
             | Self::Network(_)
-            | Self::Dialogs(_) => false,
+            | Self::Dialogs { .. } => false,
         }
     }
 }
@@ -621,7 +640,9 @@ pub struct Click {
     pub target: Target,
     /// 2 for a double click.
     pub count: u8,
-    pub right: bool,
+    pub button: input::Button,
+    /// Bypass hit-test cover/intercept refusal while still scrolling into view and firing events.
+    pub force: bool,
     /// By the page's script (untrusted), for a page where native clicks fail.
     pub synthetic: bool,
 }
@@ -672,12 +693,16 @@ pub struct Get {
 pub enum Scroll {
     Up,
     Down,
+    Left,
+    Right,
     To(String),
 }
 
 #[derive(Debug, PartialEq)]
 pub enum Wait {
     Css(String),
+    /// Until no matching element shows (removed or hidden).
+    Gone(String),
     /// The text, in the page or in the frame (a ref or CSS) named.
     Text(String, Option<String>),
     Load,
@@ -716,24 +741,56 @@ pub fn parse(cmd: &str, args: &[String]) -> Result<Command, String> {
         "find" if !args.is_empty() => Ok(Command::Find(rest())),
         "find" => Err("Usage: gitviber browser find <text|/regex/>".into()),
         "get" => get(args),
-        "click" => click(cmd, args, 1, false),
-        "dblclick" => click(cmd, args, 2, false),
-        "rightclick" => click(cmd, args, 1, true),
+        "click" => click(cmd, args, 1, input::Button::Left),
+        "dblclick" => click(cmd, args, 2, input::Button::Left),
+        "rightclick" => click(cmd, args, 1, input::Button::Right),
         "fill" => match fill_secret(args)? {
             Some(name) => Ok(Command::FillSecret(args[0].clone(), name.into())),
             None => target_and_text("fill <ref|css> <text> | fill <ref|css> --secret <NAME>")
                 .map(|(t, x)| Command::Fill(t, x)),
         },
         "type" => {
-            // Only before the target: the text may say anything.
-            let synthetic = args.first().is_some_and(|a| a == "--synthetic");
-            match &args[usize::from(synthetic)..] {
-                [target, text @ ..] if !text.is_empty() => Ok(Command::Type {
-                    target: target.clone(),
-                    text: text.join(" "),
-                    synthetic,
-                }),
-                _ => Err("Usage: gitviber browser type [--synthetic] <ref|css> <text>".into()),
+            // Only leading flags before target/text: the text itself may say anything.
+            let (mut focused, mut synthetic, mut at) = (false, false, 0usize);
+            while let Some(arg) = args.get(at).map(String::as_str) {
+                match arg {
+                    "--focused" if !focused => {
+                        focused = true;
+                        at += 1;
+                    }
+                    "--synthetic" if !synthetic => {
+                        synthetic = true;
+                        at += 1;
+                    }
+                    _ => break,
+                }
+            }
+            let rest = &args[at..];
+            if focused {
+                if rest.is_empty() {
+                    Err(
+                        "Usage: gitviber browser type [--focused] [--synthetic] [<ref|css>] <text>"
+                            .into(),
+                    )
+                } else {
+                    Ok(Command::Type {
+                        target: None,
+                        text: rest.join(" "),
+                        synthetic,
+                    })
+                }
+            } else {
+                match rest {
+                    [target, text @ ..] if !text.is_empty() => Ok(Command::Type {
+                        target: Some(target.clone()),
+                        text: text.join(" "),
+                        synthetic,
+                    }),
+                    _ => Err(
+                        "Usage: gitviber browser type [--focused] [--synthetic] [<ref|css>] <text>"
+                            .into(),
+                    ),
+                }
             }
         }
         "select" => match args {
@@ -799,9 +856,19 @@ pub fn parse(cmd: &str, args: &[String]) -> Result<Command, String> {
             _ => Err("Usage: gitviber browser appearance light|dark|auto".into()),
         },
         "dialogs" => match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-            [] | ["dismiss"] => Ok(Command::Dialogs(false)),
-            ["accept"] => Ok(Command::Dialogs(true)),
-            _ => Err("Usage: gitviber browser dialogs accept|dismiss".into()),
+            [] | ["dismiss"] => Ok(Command::Dialogs {
+                accept: false,
+                text: None,
+            }),
+            ["accept"] => Ok(Command::Dialogs {
+                accept: true,
+                text: None,
+            }),
+            ["accept", ref rest @ ..] => Ok(Command::Dialogs {
+                accept: true,
+                text: Some(rest.join(" ")),
+            }),
+            _ => Err("Usage: gitviber browser dialogs accept [text] | dialogs dismiss".into()),
         },
         _ => Err(format!(
             "No command `{cmd}`: `gitviber browser help` lists them"
@@ -905,12 +972,11 @@ fn command_tied(cmd: &Command) -> bool {
         | Command::Downloads(_)
         | Command::Network(_)
         | Command::Device(_)
-        | Command::Dialogs(_)
+        | Command::Dialogs { .. }
         | Command::Appearance(_)
         | Command::Press { .. }
         | Command::Key(..)
         | Command::WaitDownload(_)
-        | Command::Scroll(Scroll::Up | Scroll::Down, _)
         | Command::Wait(Wait::Load | Wait::Ms(_) | Wait::Url(_) | Wait::Fn(_), _) => false,
         Command::Snapshot(s) => s.scope.as_deref().is_some_and(target_has_ref),
         Command::Get(g) => target_has_ref(&g.target),
@@ -920,12 +986,15 @@ fn command_tied(cmd: &Command) -> bool {
         Command::Drag(a, b) => target_tied(a) || target_tied(b),
         Command::Fill(t, _)
         | Command::FillSecret(t, _)
-        | Command::Type { target: t, .. }
         | Command::Select(t, _)
         | Command::Check(t, _)
-        | Command::Upload(t, _)
-        | Command::Scroll(Scroll::To(t), _) => target_has_ref(t),
-        Command::Wait(Wait::Css(css), _) => target_has_ref(css),
+        | Command::Upload(t, _) => target_has_ref(t),
+        Command::Type { target, .. } => target.as_deref().is_some_and(target_has_ref),
+        Command::Scroll { to, container, .. } => {
+            matches!(to, Scroll::To(t) if target_has_ref(t))
+                || container.as_deref().is_some_and(target_has_ref)
+        }
+        Command::Wait(Wait::Css(css) | Wait::Gone(css), _) => target_has_ref(css),
         Command::Wait(Wait::Text(_, frame), _) => frame.as_deref().is_some_and(target_has_ref),
     }
 }
@@ -1285,15 +1354,46 @@ fn named(what: &str, name: &str) -> Result<String, String> {
     }
 }
 
-/// `click`, `dblclick` or `rightclick` (`count`, `right`): at an element, or at a point.
-fn click(cmd: &str, args: &[String], count: u8, right: bool) -> Result<Command, String> {
-    let synthetic = cmd == "click" && args.iter().any(|a| a == "--synthetic");
-    let words: Vec<&String> = args
-        .iter()
-        .filter(|a| !synthetic || *a != "--synthetic")
-        .collect();
-    if let Some(flag) = words.iter().find(|w| w.starts_with("--")) {
-        return Err(format!("{cmd} doesn't take {flag}"));
+/// `click`, `dblclick` or `rightclick` (`count`, default `button`): at an element, or at a point.
+fn click(
+    cmd: &str,
+    args: &[String],
+    count: u8,
+    default_button: input::Button,
+) -> Result<Command, String> {
+    let (mut synthetic, mut force, mut button_choice, mut words) =
+        (false, false, None::<input::Button>, vec![]);
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--synthetic" if cmd == "click" => synthetic = true,
+            "--force" => force = true,
+            "--middle" if cmd == "click" => {
+                if button_choice.is_some_and(|b| b != input::Button::Middle) {
+                    return Err("click takes one button (--middle or --button)".into());
+                }
+                button_choice = Some(input::Button::Middle);
+            }
+            "--button" if cmd == "click" => {
+                let raw = value(&mut it, "--button")?;
+                let parsed = match raw.to_ascii_lowercase().as_str() {
+                    "left" => input::Button::Left,
+                    "middle" => input::Button::Middle,
+                    "right" => input::Button::Right,
+                    _ => {
+                        return Err(format!(
+                            "--button takes left, middle, or right, not {raw:?}"
+                        ))
+                    }
+                };
+                if button_choice.is_some_and(|b| b != parsed) {
+                    return Err("click takes one button (--middle or --button)".into());
+                }
+                button_choice = Some(parsed);
+            }
+            flag if flag.starts_with("--") => return Err(format!("{cmd} doesn't take {flag}")),
+            _ => words.push(arg),
+        }
     }
     let target = match &words[..] {
         [one] if !one.is_empty() => Target::of(one)?,
@@ -1305,7 +1405,8 @@ fn click(cmd: &str, args: &[String], count: u8, right: bool) -> Result<Command, 
     Ok(Command::Click(Click {
         target,
         count,
-        right,
+        button: button_choice.unwrap_or(default_button),
+        force,
         synthetic,
     }))
 }
@@ -1385,13 +1486,37 @@ fn get(args: &[String]) -> Result<Command, String> {
 }
 
 fn scroll(args: &[String]) -> Result<Command, String> {
-    let to = match args.first().map(String::as_str) {
+    let usage = "Usage: gitviber browser scroll <up|down|left|right|ref|css> [px] [--in <ref|css>]";
+    let (mut container, mut words) = (None::<String>, vec![]);
+    let mut it = args.iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--in" => {
+                if container.is_some() {
+                    return Err("scroll takes one --in".into());
+                }
+                let target = value(&mut it, "--in")?;
+                if target.is_empty() {
+                    return Err("--in needs a ref or CSS selector".into());
+                }
+                container = Some(target.clone());
+            }
+            flag if flag.starts_with("--") => return Err(format!("scroll doesn't take {flag}")),
+            _ => words.push(arg),
+        }
+    }
+    let to = match words.first().map(|s| s.as_str()) {
         Some("up") => Scroll::Up,
         Some("down") => Scroll::Down,
-        Some(t) => Scroll::To(t.into()),
-        None => return Err("Usage: gitviber browser scroll <up|down|ref|css> [px]".into()),
+        Some("left") => Scroll::Left,
+        Some("right") => Scroll::Right,
+        Some(t) if !t.is_empty() => Scroll::To(t.into()),
+        _ => return Err(usage.into()),
     };
-    let px = match args.get(1..) {
+    if container.is_some() && matches!(to, Scroll::To(_)) {
+        return Err("--in scrolls a container up, down, left, or right (not to an element)".into());
+    }
+    let px = match words.get(1..) {
         Some([px]) => match number(px, "scroll")? {
             px if px > MOST_SCROLL => {
                 return Err(format!("scroll turns {MOST_SCROLL} px at most a command"))
@@ -1399,14 +1524,14 @@ fn scroll(args: &[String]) -> Result<Command, String> {
             px => Some(px),
         },
         Some([]) | None => None,
-        Some(_) => return Err("Usage: gitviber browser scroll <up|down|ref|css> [px]".into()),
+        Some(_) => return Err(usage.into()),
     };
-    Ok(Command::Scroll(to, px))
+    Ok(Command::Scroll { to, px, container })
 }
 
 /// What `wait` says given two things to wait for.
 const ONE_THING: &str =
-    "wait waits for one thing: give one of --text, --url, --fn, --load, --download and --ms";
+    "wait waits for one thing: give one of --gone, --text, --url, --fn, --load, --download and --ms";
 
 fn wait(args: &[String]) -> Result<Command, String> {
     let (mut what, mut timeout, mut css, mut download, mut frame) =
@@ -1414,6 +1539,7 @@ fn wait(args: &[String]) -> Result<Command, String> {
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         let next = match arg.as_str() {
+            "--gone" => Wait::Gone(value(&mut it, arg)?.clone()),
             "--text" => Wait::Text(value(&mut it, arg)?.clone(), None),
             "--frame" => {
                 frame = Some(value(&mut it, arg)?.clone());
@@ -1454,7 +1580,7 @@ fn wait(args: &[String]) -> Result<Command, String> {
         }
         _ => {
             return Err(
-                "Usage: gitviber browser wait <css> | --text <text> | --url <glob> | \
+                "Usage: gitviber browser wait <css> | --gone <ref|css> | --text <text> | --url <glob> | \
                         --fn <js> | --load | --download | --ms <n>"
                     .into(),
             )
@@ -1463,8 +1589,9 @@ fn wait(args: &[String]) -> Result<Command, String> {
     let what = match (what, frame) {
         (w, None) => w,
         (Wait::Css(css), Some(f)) => Wait::Css(format!("frame={f} >> {css}")),
+        (Wait::Gone(target), Some(f)) => Wait::Gone(format!("frame={f} >> {target}")),
         (Wait::Text(text, _), Some(f)) => Wait::Text(text, Some(f)),
-        (_, Some(_)) => return Err("--frame goes with a CSS selector or --text".into()),
+        (_, Some(_)) => return Err("--frame goes with a CSS selector, --gone, or --text".into()),
     };
     let what = match what {
         Wait::Ms(ms) => Wait::Ms(ms.min(LONGEST_WAIT.as_millis() as u64)),
@@ -2485,7 +2612,8 @@ mod tests {
         Command::Click(Click {
             target: Target::El(target.into()),
             count: 1,
-            right: false,
+            button: input::Button::Left,
+            force: false,
             synthetic: false,
         })
     }
@@ -2627,7 +2755,7 @@ mod tests {
         assert_eq!(
             parse("type", &args("e3 hello there")),
             Ok(Command::Type {
-                target: "e3".into(),
+                target: Some("e3".into()),
                 text: "hello there".into(),
                 synthetic: false
             })
@@ -2649,11 +2777,19 @@ mod tests {
         );
         assert_eq!(
             parse("scroll", &args("down 400")),
-            Ok(Command::Scroll(Scroll::Down, Some(400)))
+            Ok(Command::Scroll {
+                to: Scroll::Down,
+                px: Some(400),
+                container: None
+            })
         );
         assert_eq!(
             parse("scroll", &args("e9")),
-            Ok(Command::Scroll(Scroll::To("e9".into()), None))
+            Ok(Command::Scroll {
+                to: Scroll::To("e9".into()),
+                px: None,
+                container: None
+            })
         );
         assert_eq!(
             parse("wait", &args("--text Saved --timeout 2000")),
@@ -2679,7 +2815,7 @@ mod tests {
         );
         assert_eq!(
             parse("wait", &args("--load --frame e3")),
-            Err("--frame goes with a CSS selector or --text".into())
+            Err("--frame goes with a CSS selector, --gone, or --text".into())
         );
         assert_eq!(
             parse("wait", &args("div > .done")),
@@ -2777,10 +2913,33 @@ mod tests {
             Ok(Command::Network(network::Ask::List { clear: false, .. }))
         ));
         assert_eq!(parse("device", &args("off")), Ok(Command::Device(None)));
-        assert_eq!(parse("dialogs", &[]), Ok(Command::Dialogs(false)));
+        assert_eq!(
+            parse("dialogs", &[]),
+            Ok(Command::Dialogs {
+                accept: false,
+                text: None
+            })
+        );
         assert_eq!(
             parse("dialogs", &args("accept")),
-            Ok(Command::Dialogs(true))
+            Ok(Command::Dialogs {
+                accept: true,
+                text: None
+            })
+        );
+        assert_eq!(
+            parse("dialogs", &args("accept confirmed value")),
+            Ok(Command::Dialogs {
+                accept: true,
+                text: Some("confirmed value".into())
+            })
+        );
+        assert_eq!(
+            parse("dialogs", &[String::from("accept"), String::new()]),
+            Ok(Command::Dialogs {
+                accept: true,
+                text: Some(String::new())
+            })
         );
         assert_eq!(
             parse("appearance", &args("dark")),
@@ -2810,7 +2969,8 @@ mod tests {
             Ok(Command::Click(Click {
                 target: at(412.0, 300.0),
                 count: 1,
-                right: false,
+                button: input::Button::Left,
+                force: false,
                 synthetic: false
             }))
         );
@@ -2819,8 +2979,29 @@ mod tests {
             Ok(Command::Click(Click {
                 target: Target::El("e4".into()),
                 count: 1,
-                right: false,
+                button: input::Button::Left,
+                force: false,
                 synthetic: true
+            }))
+        );
+        assert_eq!(
+            parse("click", &args("e4 --force --middle")),
+            Ok(Command::Click(Click {
+                target: Target::El("e4".into()),
+                count: 1,
+                button: input::Button::Middle,
+                force: true,
+                synthetic: false
+            }))
+        );
+        assert_eq!(
+            parse("click", &args("e4 --button middle")),
+            Ok(Command::Click(Click {
+                target: Target::El("e4".into()),
+                count: 1,
+                button: input::Button::Middle,
+                force: false,
+                synthetic: false
             }))
         );
         assert_eq!(
@@ -2828,7 +3009,8 @@ mod tests {
             Ok(Command::Click(Click {
                 target: Target::El("e2".into()),
                 count: 2,
-                right: false,
+                button: input::Button::Left,
+                force: false,
                 synthetic: false
             }))
         );
@@ -2837,7 +3019,8 @@ mod tests {
             Ok(Command::Click(Click {
                 target: at(12.0, 40.0),
                 count: 1,
-                right: true,
+                button: input::Button::Right,
+                force: false,
                 synthetic: false
             }))
         );
@@ -2898,23 +3081,60 @@ mod tests {
         assert_eq!(
             parse("type", &args("e3 say --synthetic")),
             Ok(Command::Type {
-                target: "e3".into(),
+                target: Some("e3".into()),
                 text: "say --synthetic".into(),
                 synthetic: false
             })
         );
         assert_eq!(
             parse("scroll", &args("down 20000")),
-            Ok(Command::Scroll(Scroll::Down, Some(MOST_SCROLL)))
+            Ok(Command::Scroll {
+                to: Scroll::Down,
+                px: Some(MOST_SCROLL),
+                container: None
+            })
         );
         assert_eq!(
             parse("type", &args("--synthetic e3 hi there")),
             Ok(Command::Type {
-                target: "e3".into(),
+                target: Some("e3".into()),
                 text: "hi there".into(),
                 synthetic: true
             })
         );
+        assert_eq!(
+            parse("type", &args("--focused hello world")),
+            Ok(Command::Type {
+                target: None,
+                text: "hello world".into(),
+                synthetic: false
+            })
+        );
+        assert_eq!(
+            parse("type", &args("--focused --synthetic hello")),
+            Ok(Command::Type {
+                target: None,
+                text: "hello".into(),
+                synthetic: true
+            })
+        );
+        assert_eq!(
+            parse("type", &args("--synthetic --focused hello")),
+            Ok(Command::Type {
+                target: None,
+                text: "hello".into(),
+                synthetic: true
+            })
+        );
+        assert_eq!(
+            parse("type", &args("e3 --focused")),
+            Ok(Command::Type {
+                target: Some("e3".into()),
+                text: "--focused".into(),
+                synthetic: false
+            })
+        );
+        assert!(parse("type", &args("--focused")).is_err());
         for (cmd, a) in [
             ("press", "ş"),
             ("press", "Hyper+x"),
@@ -3347,10 +3567,10 @@ mod tests {
         // A blind wait even with --timeout before it still doesn't confirm the destination page.
         assert!(!on(&["click 'a#go'", "wait --timeout 5000 --load", "click '#x'"])[0]);
         assert!(!on(&["click 'a#go'", "wait --timeout 5000 --ms 100", "click '#x'"])[0]);
-        // A `type` usage error puts --synthetic before <ref|css>, matching the parser.
+        // A `type` usage error puts --focused/--synthetic before <ref|css>, matching the parser.
         assert_eq!(
             parse("type", &["#a".into()]).unwrap_err(),
-            "Usage: gitviber browser type [--synthetic] <ref|css> <text>"
+            "Usage: gitviber browser type [--focused] [--synthetic] [<ref|css>] <text>"
         );
         // A click with no wait after it, or a wait for time alone: where it lands is not checked.
         assert_eq!(on(&["click 'a#go'", "get text h1"]), [false, false]);
@@ -4343,7 +4563,8 @@ mod tests {
             Ok(Command::Click(Click {
                 target: Target::At(0.5, 10.25),
                 count: 1,
-                right: false,
+                button: input::Button::Left,
+                force: false,
                 synthetic: false
             }))
         );
@@ -4353,7 +4574,8 @@ mod tests {
             Ok(Command::Click(Click {
                 target: Target::At(12.0, 30.0),
                 count: 1,
-                right: true,
+                button: input::Button::Right,
+                force: false,
                 synthetic: false
             }))
         );
@@ -4643,5 +4865,114 @@ mod tests {
 
         // Another pane cannot hand off pane 1's tab.
         assert!(r.handoff(2, Some("t1"), None, all).is_err());
+    }
+
+    #[test]
+    fn complex_app_scroll_click_wait_gone_and_dialogs_parse_cleanly() {
+        // Horizontal and container-scoped scroll.
+        assert_eq!(
+            parse("scroll", &args("left 300")),
+            Ok(Command::Scroll {
+                to: Scroll::Left,
+                px: Some(300),
+                container: None
+            })
+        );
+        assert_eq!(
+            parse("scroll", &args("right --in e12")),
+            Ok(Command::Scroll {
+                to: Scroll::Right,
+                px: None,
+                container: Some("e12".into())
+            })
+        );
+        assert_eq!(
+            parse("scroll", &args("--in #grid down 500")),
+            Ok(Command::Scroll {
+                to: Scroll::Down,
+                px: Some(500),
+                container: Some("#grid".into())
+            })
+        );
+        assert!(parse("scroll", &args("e5 --in #grid")).is_err());
+        assert!(parse("scroll", &args("down --in")).is_err());
+        assert!(parse("scroll", &args("down --in #a --in #b")).is_err());
+
+        // Force click & middle/button clicks.
+        assert_eq!(
+            parse("click", &args("e9 --force --button right --synthetic")),
+            Ok(Command::Click(Click {
+                target: Target::El("e9".into()),
+                count: 1,
+                button: input::Button::Right,
+                force: true,
+                synthetic: true
+            }))
+        );
+        assert_eq!(
+            parse("dblclick", &args("e9 --force")),
+            Ok(Command::Click(Click {
+                target: Target::El("e9".into()),
+                count: 2,
+                button: input::Button::Left,
+                force: true,
+                synthetic: false
+            }))
+        );
+        assert_eq!(
+            parse("rightclick", &args("e9 --force")),
+            Ok(Command::Click(Click {
+                target: Target::El("e9".into()),
+                count: 1,
+                button: input::Button::Right,
+                force: true,
+                synthetic: false
+            }))
+        );
+        for bad in [
+            ("click", "e1 --middle --button right"),
+            ("click", "e1 --button back"),
+            ("click", "e1 --button"),
+            ("dblclick", "e1 --middle"),
+            ("rightclick", "e1 --button left"),
+        ] {
+            assert!(parse(bad.0, &args(bad.1)).is_err(), "{bad:?}");
+        }
+
+        // wait --gone with CSS, ref, and --frame.
+        assert_eq!(
+            parse("wait", &args("--gone .spinner --timeout 3000")),
+            Ok(Command::Wait(
+                Wait::Gone(".spinner".into()),
+                Duration::from_secs(3)
+            ))
+        );
+        assert_eq!(
+            parse("wait", &args("--gone e7")),
+            Ok(Command::Wait(Wait::Gone("e7".into()), WAIT))
+        );
+        assert_eq!(
+            parse("wait", &args("--gone .modal --frame #app")),
+            Ok(Command::Wait(
+                Wait::Gone("frame=#app >> .modal".into()),
+                WAIT
+            ))
+        );
+        assert!(parse("wait", &args("--gone .a --text Hi")).is_err());
+        assert!(parse("wait", &args("--gone")).is_err());
+
+        // Batch ref tying: --in e12 and wait --gone e7 tie to the previous page; type --focused does not.
+        let run = batch_run_on(&[
+            "open http://localhost:3000".into(),
+            "scroll down --in e12".into(),
+        ]);
+        assert!(run[0].is_err());
+        let run = batch_run_on(&["open http://localhost:3000".into(), "wait --gone e7".into()]);
+        assert!(run[0].is_err());
+        let run = batch_run_on(&[
+            "open http://localhost:3000".into(),
+            "type --focused hello".into(),
+        ]);
+        assert!(run[0].is_ok());
     }
 }

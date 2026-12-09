@@ -6,7 +6,7 @@ use super::control::{
     Sessions, Tabs, Target, Wait,
 };
 use super::downloads;
-use super::input::{self, Half, Keys, Pointer};
+use super::input::{self, Button, Half, Keys, Pointer};
 use super::marks;
 use super::network;
 use super::notes;
@@ -97,8 +97,8 @@ const INDEXED_DB: &str = include_str!("scripts/indexeddb.js");
 const INDEXED_DB_MAX: usize = 8 << 20;
 /// How long a page has to open its file chooser after the click that asks for it.
 const CHOOSER: Duration = Duration::from_secs(3);
-/// The page's height and how far down it is, for the wheel: its window's, not a panel's in it.
-const SCROLLED: &str = "return JSON.stringify([innerHeight, Math.round(scrollY), Math.max(0, Math.round(document.documentElement.scrollHeight - innerHeight))]);";
+/// The page's viewport size, current scroll position, and max scroll on both axes, for the wheel.
+const SCROLLED: &str = "return JSON.stringify([innerWidth, Math.round(scrollX), Math.max(0, Math.round(document.documentElement.scrollWidth - innerWidth)), innerHeight, Math.round(scrollY), Math.max(0, Math.round(document.documentElement.scrollHeight - innerHeight))]);";
 /// How long a page gets to scroll after the wheel turns: WebKit scrolls on a thread of its own.
 const SCROLLING: Duration = Duration::from_millis(100);
 
@@ -522,6 +522,8 @@ struct Memory {
     history: History,
     /// Filled with `fill --secret`, by name: hidden from every reply after.
     secrets: Vec<(String, String)>,
+    /// Optional answer text for `window.prompt()` set by `dialogs accept <text>`.
+    prompt_text: Option<String>,
 }
 
 /// The tab's last few commands with the page as each left it, for the nudge out of a loop.
@@ -696,6 +698,12 @@ fn secrets() -> Vec<(String, String)> {
         .values()
         .flat_map(|m| m.secrets.clone())
         .collect()
+}
+
+/// Custom answer text configured by `dialogs accept <text>` for `window.prompt()` on tab `id`.
+#[allow(dead_code)]
+pub(crate) fn dialog_prompt_text(id: &str) -> Option<String> {
+    memories().get(id).and_then(|m| m.prompt_text.clone())
 }
 
 /// A tab gone: what its commands kept goes too, its secrets with it, and any `tab show --wait`
@@ -1087,9 +1095,16 @@ impl Tab {
             }
             Command::Click(Click {
                 target: Target::El(target),
+                button,
+                force,
                 synthetic: true,
                 ..
-            }) => act(json!({ "cmd": "click", "target": target }))?,
+            }) => act(json!({
+                "cmd": "click",
+                "target": target,
+                "force": force,
+                "button": button_name(button),
+            }))?,
             Command::Click(click) => self.acted(|| self.click(click))?,
             Command::Fill(target, text) => {
                 act(json!({ "cmd": "fill", "target": target, "text": text }))?
@@ -1098,8 +1113,15 @@ impl Tab {
                 target,
                 text,
                 synthetic: true,
-            } => act(json!({ "cmd": "type", "target": target, "text": text }))?,
-            Command::Type { target, text, .. } => self.acted(|| self.type_in(&target, &text))?,
+            } => act(json!({
+                "cmd": "type",
+                "target": target,
+                "text": text,
+                "focused": target.is_none(),
+            }))?,
+            Command::Type { target, text, .. } => {
+                self.acted(|| self.type_in(target.as_deref(), &text))?
+            }
             Command::Select(target, values) => {
                 act(json!({ "cmd": "select", "target": target, "values": values }))?
             }
@@ -1119,10 +1141,25 @@ impl Tab {
             } => act(json!({ "cmd": "press", "key": chord }))?,
             Command::Press { chord, hold, .. } => self.acted(|| self.press(&chord, hold))?,
             Command::Key(down, key) => self.acted(|| self.key(down, &key))?,
-            Command::Scroll(Scroll::To(target), _) => {
-                act(json!({ "cmd": "scroll", "to": target }))?
-            }
-            Command::Scroll(way, px) => self.acted(|| self.wheel(way == Scroll::Up, px))?,
+            Command::Scroll {
+                to: Scroll::To(target),
+                ..
+            } => act(json!({ "cmd": "scroll", "to": target }))?,
+            Command::Scroll {
+                to,
+                px,
+                container: Some(container),
+            } => act(json!({
+                "cmd": "scroll",
+                "to": scroll_dir_name(&to),
+                "px": px,
+                "container": container,
+            }))?,
+            Command::Scroll {
+                to,
+                px,
+                container: None,
+            } => self.acted(|| self.wheel(to, px))?,
             Command::Wait(what, timeout) => plain(self.wait(what, timeout)?),
             Command::Eval(js) => plain(self.eval(&js)?),
             Command::Screenshot(shot) => plain(self.screenshot(shot, cwd)?),
@@ -1157,13 +1194,21 @@ impl Tab {
                     None => "The page is shown as the app is.",
                 }))
             }
-            Command::Dialogs(accept) => {
+            Command::Dialogs { accept, text } => {
+                let prompt = if accept { text } else { None };
+                remember(&self.id, |m| m.prompt_text = prompt.clone());
                 let id = self.id.clone();
                 main(&self.app, move |_| super::agent_dialogs(&id, accept))?;
-                plain(Reply::out(if accept {
-                    "The page's dialogs are accepted while commands run on it."
-                } else {
-                    "The page's dialogs are dismissed while commands run on it."
+                plain(Reply::out(match (accept, prompt) {
+                    (true, Some(t)) => format!(
+                        "The page's dialogs are accepted while commands run on it (prompt answers with {t:?})."
+                    ),
+                    (true, None) => {
+                        "The page's dialogs are accepted while commands run on it.".into()
+                    }
+                    (false, _) => {
+                        "The page's dialogs are dismissed while commands run on it.".into()
+                    }
                 }))
             }
         })
@@ -1436,9 +1481,26 @@ impl Tab {
         })
     }
 
-    /// Focused at the end of its text, then `text` put in as an input method puts it.
-    fn type_in(&self, target: &str, text: &str) -> Res<String> {
-        let focused = self.script(json!({ "cmd": "focus", "target": target }))?;
+    /// Focused at the end of its text (or at the current caret without resetting when `target` is
+    /// `None` / `--focused`), then `text` put in as an input method puts it.
+    fn type_in(&self, target: Option<&str>, text: &str) -> Res<String> {
+        let focused = match target {
+            Some(target) => self.script(json!({ "cmd": "focus", "target": target }))?,
+            None => {
+                let info = self.script(json!({ "cmd": "focused" }))?;
+                if info["hasFocus"] != true {
+                    return Err(
+                        "Nothing has focus: click or focus an element first, or pass a target"
+                            .into(),
+                    );
+                }
+                if info["readOnly"] == true {
+                    let label = info["label"].as_str().unwrap_or("the focused element");
+                    return Err(format!("{label} is read-only"));
+                }
+                info
+            }
+        };
         if focused["line"] == true && text.contains(['\n', '\r']) {
             return Err(
                 "A single-line field takes no line breaks: `press Enter` submits it".into(),
@@ -1466,10 +1528,10 @@ impl Tab {
 
     /// Where a pointer command acts once a person could act there, and what's there (act.js
     /// `aim`, which every action takes its point from).
-    fn aim(&self, target: &Target) -> Res<Spot> {
+    fn aim(&self, target: &Target, force: bool) -> Res<Spot> {
         let input = match target {
-            Target::El(target) => json!({ "cmd": "aim", "target": target }),
-            Target::At(x, y) => json!({ "cmd": "aim", "x": x, "y": y }),
+            Target::El(target) => json!({ "cmd": "aim", "target": target, "force": force }),
+            Target::At(x, y) => json!({ "cmd": "aim", "x": x, "y": y, "force": force }),
         };
         serde_json::from_value(self.script(input)?)
             .map_err(|_| "The page's answer wasn't readable.".into())
@@ -1496,7 +1558,7 @@ impl Tab {
                 return Err(e);
             }
             down = match what {
-                Pointer::Down { right, clicks } => Some(Pointer::Up { right, clicks }),
+                Pointer::Down { button, clicks } => Some(Pointer::Up { button, clicks }),
                 Pointer::Up { .. } => None,
                 _ => down,
             };
@@ -1505,7 +1567,7 @@ impl Tab {
     }
 
     fn click(&self, click: Click) -> Res<String> {
-        let spot = self.aim(&click.target)?;
+        let spot = self.aim(&click.target, click.force)?;
         if spot.picker {
             return Err(format!(
                 "{} opens a native picker, which would hold GitViber until it closed: select or \
@@ -1514,10 +1576,11 @@ impl Tab {
             ));
         }
         let at = Some((spot.x, spot.y));
-        let presses = input::clicks(click.count, click.right);
+        let presses = input::clicks(click.count, click.button);
         self.presses(presses.into_iter().map(|p| (p, at)))?;
-        let done = match (click.count, click.right) {
-            (_, true) => "Right-clicked",
+        let done = match (click.count, click.button) {
+            (_, Button::Right) => "Right-clicked",
+            (_, Button::Middle) => "Middle-clicked",
             (2, _) => "Double-clicked",
             _ => "Clicked",
         };
@@ -1525,7 +1588,7 @@ impl Tab {
     }
 
     fn hover(&self, target: &Target) -> Res<String> {
-        let spot = self.aim(target)?;
+        let spot = self.aim(target, false)?;
         let at = self.pointer(Pointer::Move, Some((spot.x, spot.y)))?;
         Ok(format!("Hovered {} at {}", spot.label, xy(at)))
     }
@@ -1533,13 +1596,13 @@ impl Tab {
     /// `files` for the file chooser a click on `target` opens: none after this command gets
     /// them, chosen or not.
     fn upload(&self, target: String, files: Vec<PathBuf>) -> Res<String> {
-        let spot = self.aim(&Target::El(target))?;
+        let spot = self.aim(&Target::El(target), false)?;
         let id = self.id.clone();
         main(&self.app, move |_| super::agent_upload(&id, files))?;
         let at = Some((spot.x, spot.y));
         let clicked = format!("Clicked {} at {}", spot.label, xy((spot.x, spot.y)));
         let chosen = self
-            .presses(input::clicks(1, false).into_iter().map(|p| (p, at)))
+            .presses(input::clicks(1, Button::Left).into_iter().map(|p| (p, at)))
             .and_then(|()| {
                 let until = Instant::now() + CHOOSER;
                 loop {
@@ -1564,12 +1627,14 @@ impl Tab {
     }
 
     /// Pressed at `from`, moved to `to` with the button held, let go: both ends as they show
-    /// together, as moving to one may scroll the other away.
+    /// together, as moving to one may scroll the other away. Draggable elements dispatch an HTML5
+    /// DragEvent + DataTransfer sequence; non-draggable elements (canvas/sliders) use native
+    /// pointer drag.
     fn drag(&self, from: &Target, to: &Target) -> Res<String> {
-        let mut a = self.aim(from)?;
-        let b = self.aim(to)?;
+        let mut a = self.aim(from, false)?;
+        let b = self.aim(to, false)?;
         if b.scrolled {
-            a = self.aim(from)?;
+            a = self.aim(from, false)?;
             if a.scrolled {
                 return Err(format!(
                     "{} and {} don't show together: scroll so both do, or drag to a point",
@@ -1578,11 +1643,11 @@ impl Tab {
             }
         }
         if a.drag {
-            return Err(format!(
-                "{} is draggable: HTML5 drag-and-drop follows the real mouse, so it isn't driven \
-                 here. Drag from a part of it that isn't, or use eval",
-                a.label
-            ));
+            return self.said(json!({
+                "cmd": "drag",
+                "from": target_json(from),
+                "to": target_json(to),
+            }));
         }
         let steps = input::drag((a.x, a.y), (b.x, b.y));
         self.presses(steps.into_iter().map(|(p, at)| (p, Some(at))))?;
@@ -1595,14 +1660,23 @@ impl Tab {
         ))
     }
 
-    /// The wheel where the pointer is, by `px` or most of the page's height; by script where
-    /// AppKit makes no wheel event.
-    fn wheel(&self, up: bool, px: Option<u32>) -> Res<String> {
-        let [height, _, _] = self.scrolled()?;
-        let px = px.unwrap_or((height * 0.8).round() as u32);
-        let way = if up { "up" } else { "down" };
+    /// The wheel where the pointer is, by `px` or 80% of the viewport along that axis; by script
+    /// where AppKit makes no wheel event.
+    fn wheel(&self, dir: Scroll, px: Option<u32>) -> Res<String> {
+        let [width, _, _, height, _, _] = self.scrolled()?;
+        let horizontal = matches!(dir, Scroll::Left | Scroll::Right);
+        let default_px = if horizontal { width } else { height };
+        let px = px.unwrap_or((default_px * 0.8).round() as u32);
+        let way = scroll_dir_name(&dir);
+        let (dx_sign, dy_sign) = match dir {
+            Scroll::Up => (0.0, -1.0),
+            Scroll::Down => (0.0, 1.0),
+            Scroll::Left => (-1.0, 0.0),
+            Scroll::Right => (1.0, 0.0),
+            Scroll::To(_) => unreachable!("Scroll::To handled before wheel"),
+        };
         let mut at = None;
-        for turn in input::wheel(px, up) {
+        for turn in input::wheel_dir(px, dx_sign, dy_sign) {
             match self.pointer(turn, at) {
                 Ok(here) => at = Some(here),
                 Err(e) if e == input::NO_WHEEL && at.is_none() => {
@@ -1612,15 +1686,21 @@ impl Tab {
             }
         }
         std::thread::sleep(SCROLLING);
-        let [_, y, most] = self.scrolled()?;
+        let [_, x, most_x, _, y, most_y] = self.scrolled()?;
         let at = at.map_or_else(String::new, |at| format!(" at {}", xy(at)));
-        Ok(format!(
-            "Scrolled {way} {px} px{at}: the page at {y} of {most}"
-        ))
+        if horizontal {
+            Ok(format!(
+                "Scrolled {way} {px} px{at}: the page at x={x} of {most_x}"
+            ))
+        } else {
+            Ok(format!(
+                "Scrolled {way} {px} px{at}: the page at {y} of {most_y}"
+            ))
+        }
     }
 
-    /// The page's height, how far down it is, and how far it goes (SCROLLED).
-    fn scrolled(&self) -> Res<[f64; 3]> {
+    /// The page's width/scrollX/maxX and height/scrollY/maxY (SCROLLED).
+    fn scrolled(&self) -> Res<[f64; 6]> {
         let id = self.id.clone();
         let out = later(&self.app, move |_, done| {
             super::agent_js(&id, false, SCROLLED, "", done)
@@ -1671,6 +1751,7 @@ impl Tab {
         }
         let wanted = match &what {
             Wait::Css(css) => format!("{css} to show"),
+            Wait::Gone(target) => format!("{target} to disappear"),
             Wait::Text(text, None) => format!("{text:?} to show"),
             Wait::Text(text, Some(frame)) => format!("{text:?} to show in frame {frame}"),
             Wait::Load => "the page to load".into(),
@@ -1724,6 +1805,14 @@ impl Tab {
                     Some(format!("{} element(s) match it, none showing", v["count"]))
                 }
                 Some(v) => Some(v["note"].as_str().unwrap_or("no element matches it").into()),
+                None => Some("the page didn't answer".into()),
+            },
+            Wait::Gone(css) => match asked(json!({ "cmd": "exists", "css": css }))? {
+                Some(v) if v["found"] == true => {
+                    let count = v["count"].as_u64().unwrap_or(1);
+                    Some(format!("{count} matching element(s) still showing"))
+                }
+                Some(_) => None,
                 None => Some("the page didn't answer".into()),
             },
             Wait::Text(text, frame) => {
@@ -2200,6 +2289,31 @@ impl Tab {
         let id = self.id.clone();
         main(&self.app, move |_| super::go(&id, Go::Reload))?;
         self.loaded(LOAD).map(drop)
+    }
+}
+
+fn button_name(button: Button) -> &'static str {
+    match button {
+        Button::Left => "left",
+        Button::Middle => "middle",
+        Button::Right => "right",
+    }
+}
+
+fn scroll_dir_name(dir: &Scroll) -> &'static str {
+    match dir {
+        Scroll::Up => "up",
+        Scroll::Down => "down",
+        Scroll::Left => "left",
+        Scroll::Right => "right",
+        Scroll::To(_) => "",
+    }
+}
+
+fn target_json(target: &Target) -> Value {
+    match target {
+        Target::El(s) => json!({ "target": s }),
+        Target::At(x, y) => json!({ "x": x, "y": y }),
     }
 }
 
@@ -2821,5 +2935,20 @@ mod tests {
             Ok("ok")
         );
         assert!(guard_step(true, || Ok(()), || Ok(Some("t1".into())), || Ok("ok")).is_err());
+    }
+
+    #[test]
+    fn dialog_prompt_text_is_stored_per_tab_and_cleared_on_forget() {
+        let id = "prompt-text-test";
+        assert_eq!(dialog_prompt_text(id), None);
+        remember(id, |m| m.prompt_text = Some("confirm-42".into()));
+        assert_eq!(dialog_prompt_text(id).as_deref(), Some("confirm-42"));
+        remember(id, |m| m.prompt_text = Some(String::new()));
+        assert_eq!(dialog_prompt_text(id).as_deref(), Some(""));
+        remember(id, |m| m.prompt_text = None);
+        assert_eq!(dialog_prompt_text(id), None);
+        remember(id, |m| m.prompt_text = Some("cleanup".into()));
+        forget(id);
+        assert_eq!(dialog_prompt_text(id), None);
     }
 }

@@ -297,9 +297,16 @@ mod tests {
             "  batch <command>... | batch -",
             "  check | uncheck <ref|css>",
             "  --tab <name>",
+            "  scroll <up|down|left|right|ref|css> [px] [--in <ref|css>]",
+            "  type [--focused] [--synthetic] [<ref|css>] <text>",
+            "  dialogs accept [text] | dialogs dismiss",
         ] {
             assert!(list.contains(f), "{f}");
         }
+        assert!(ask("click").unwrap().contains("--force"));
+        assert!(ask("click").unwrap().contains("--middle"));
+        assert!(ask("wait").unwrap().contains("--gone"));
+        assert!(ask("dialogs accept").unwrap().contains("window.prompt()"));
         assert!(list.contains("\nActing with the mouse and keyboard\n"));
         assert!(!list.contains("Each action waits") && !list.contains("Click an element"));
         assert!(
