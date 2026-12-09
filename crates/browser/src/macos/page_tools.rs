@@ -34,7 +34,7 @@ use objc2_web_kit::{
     WKUserScript, WKUserScriptInjectionTime, WKWebView,
 };
 use serde::Serialize;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ptr::NonNull;
 use std::rc::Rc;
@@ -514,12 +514,14 @@ pub(super) fn release_network(v: &View) {
         let page = WKContentWorld::pageWorld(mtm);
         content.removeScriptMessageHandlerForName_contentWorld(ns_string!("gvNetwork"), &page);
         content.removeScriptMessageHandlerForName_contentWorld(ns_string!("gvClipboard"), &page);
+        content.removeScriptMessageHandlerForName_contentWorld(ns_string!("gvSecret"), &ours(mtm));
         // There's no taking one script out: all go, and the user's tab's come back.
         content.removeAllUserScripts();
         v.web
             .evaluateJavaScript_completionHandler(&NSString::from_str(NETWORK_OFF), None);
     }
     add_scripts(&content, None, v.delegate.ivars().device.get(), mtm);
+    v.delegate.ivars().secret.set(false);
     v.delegate.ivars().network.take();
 }
 
@@ -908,19 +910,30 @@ pub fn agent_picture(id: &str, picture: Picture, done: Box<dyn FnOnce(Option<Tak
         }))
     });
     let first = Rc::new(Cell::new(Some(shot)));
-    let now = first.clone();
+    let timer_slot: Rc<RefCell<Option<Retained<NSTimer>>>> = Rc::default();
+    let web = Weak::new(&*v.web);
+    let late_first = first.clone();
+    let late_slot = timer_slot.clone();
+    let late = RcBlock::new(move |_: NonNull<NSTimer>| {
+        late_slot.borrow_mut().take();
+        if let Some(shot) = late_first.take() {
+            match web.load() {
+                Some(web) => snap(&web, Some(points), false, shot),
+                None => shot(None),
+            }
+        }
+    });
+    let timer =
+        unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(UPDATE_WAIT, false, &late) };
+    *timer_slot.borrow_mut() = Some(timer);
     snap(&v.web, Some(points), true, move |image| {
-        if let Some(shot) = now.take() {
+        if let Some(timer) = timer_slot.borrow_mut().take() {
+            timer.invalidate();
+        }
+        if let Some(shot) = first.take() {
             shot(image);
         }
     });
-    let web = v.web.clone();
-    let late = RcBlock::new(move |_: NonNull<NSTimer>| {
-        if let Some(shot) = first.take() {
-            snap(&web, Some(points), false, shot);
-        }
-    });
-    unsafe { NSTimer::scheduledTimerWithTimeInterval_repeats_block(UPDATE_WAIT, false, &late) };
     Ok(())
 }
 

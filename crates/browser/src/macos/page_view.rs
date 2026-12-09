@@ -7,8 +7,9 @@ use crate::reader::{self, Look};
 use crate::{Handle, PageState};
 use block2::RcBlock;
 use gitviber_core::Res;
+use objc2::rc::Weak;
 use objc2::runtime::AnyObject;
-use objc2::{sel, DefinedClass, Message as _};
+use objc2::{sel, DefinedClass};
 use objc2_app_kit::{
     NSAppearance, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
 };
@@ -120,7 +121,7 @@ pub fn reader_mode(id: &str, look: Option<&Look>, done: impl FnOnce(bool) + 'sta
     let mtm = main_thread()?;
     let v = view(id).ok_or(GONE)?;
     let script = look.map_or_else(|| reader::HIDE.to_string(), reader::show_script);
-    let delegate = v.delegate.clone();
+    let delegate = Weak::new(&*v.delegate);
     let on = super::url_text(unsafe { v.web.URL() });
     let done = Cell::new(Some(done));
     let block = RcBlock::new(move |answer: *mut AnyObject, _error: *mut NSError| {
@@ -129,13 +130,17 @@ pub fn reader_mode(id: &str, look: Option<&Look>, done: impl FnOnce(bool) + 'sta
             .and_then(|a| a.downcast_ref::<NSString>())
             .map(|a| a.to_string());
         let shown = answer.as_deref() == Some("shown");
-        let d = delegate.ivars();
-        *d.reader.borrow_mut() = shown.then(|| on.clone());
-        // Readability found less than its check promised: the button goes too.
-        if answer.as_deref() == Some("none") {
-            d.readerable.set(false);
+        if let Some(delegate) = delegate.load() {
+            let d = delegate.ivars();
+            if view(&d.id).is_some() {
+                *d.reader.borrow_mut() = shown.then(|| on.clone());
+                // Readability found less than its check promised: the button goes too.
+                if answer.as_deref() == Some("none") {
+                    d.readerable.set(false);
+                }
+                delegate.changed();
+            }
         }
-        delegate.changed();
         if let Some(done) = done.take() {
             done(shown);
         }
@@ -227,17 +232,20 @@ fn ask_readerable(delegate: &Delegate, web: &WKWebView, url: String, again: bool
     let Ok(mtm) = main_thread() else {
         return;
     };
-    let this = delegate.retain();
+    let this = Weak::new(delegate);
     let done = RcBlock::new(move |answer: *mut AnyObject, _error: *mut NSError| {
+        let Some(this) = this.load() else {
+            return;
+        };
+        let d = this.ivars();
+        // Closed or moved on meanwhile: the answer was the last page's.
+        if view(&d.id).is_none() || *d.reader_checked.borrow() != url {
+            return;
+        }
         // SAFETY: as in `reader_mode`.
         let yes = unsafe { answer.as_ref() }
             .and_then(|a| a.downcast_ref::<NSNumber>())
             .is_some_and(|n| n.boolValue());
-        let d = this.ivars();
-        // Moved on meanwhile: the answer was the last page's.
-        if *d.reader_checked.borrow() != url {
-            return;
-        }
         if d.readerable.replace(yes) != yes {
             this.changed();
         }

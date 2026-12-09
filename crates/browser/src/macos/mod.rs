@@ -850,9 +850,9 @@ define_class!(
                 // A copy was for the origin it was made on, not the next site's.
                 let origin = crate::control::origin(&url);
                 web.ivars().copied.borrow_mut().only(&origin);
-                // An agent's page loads guarded (scripts/clipboard.js); one released to the
-                // user is let go at once.
-                page_tools::guard_clipboard(&web, agent::routed(&self.ivars().id));
+                // An agent's page loads guarded (scripts/clipboard.js); one the user owns or took
+                // (or one released to the user) is let go at once.
+                page_tools::guard_clipboard(&web, agent::clipboard_guarded(&self.ivars().id));
             }
             self.changed();
         }
@@ -1356,7 +1356,7 @@ pub fn create(
         held: RefCell::default(),
         undo: NSUndoManager::new(mtm),
         clipboard,
-        guarded: Cell::new(agent),
+        guarded: Cell::new(agent::clipboard_guarded(id)),
         copied: RefCell::default(),
         frames: RefCell::default(),
     });
