@@ -10,7 +10,7 @@ const BURST_WINDOW: Duration = Duration::from_secs(10);
 
 /// Whether a page may open one more popup at `now`, given those it opened lately; counts it.
 pub fn allow(recent: &mut Vec<Instant>, now: Instant) -> bool {
-    recent.retain(|&at| now.duration_since(at) < BURST_WINDOW);
+    recent.retain(|&at| now.saturating_duration_since(at) < BURST_WINDOW);
     let ok = recent.len() < BURST;
     if ok {
         recent.push(now);
@@ -22,12 +22,18 @@ pub fn allow(recent: &mut Vec<Instant>, now: Instant) -> bool {
 const URL_MAX: usize = 200;
 
 /// The popup's tab name: its opener's with `-popup1`, `-popup2`, ..., the first no open tab of
-/// the pane has; `popup1`, ... when that would pass a name's 32 characters.
+/// the pane has; `popup1`, ... when that would pass a name's 32 characters or the opener is
+/// empty/invalid as a prefix.
 pub fn name(opener: &str, taken: impl Fn(&str) -> bool) -> String {
+    let valid_prefix = !opener.is_empty()
+        && !opener.starts_with('-')
+        && opener
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
     (1..)
         .map(|n| {
             let named = format!("{opener}-popup{n}");
-            if named.len() <= 32 {
+            if valid_prefix && named.len() <= 32 {
                 named
             } else {
                 format!("popup{n}")
@@ -109,5 +115,31 @@ mod tests {
             closed("t1-popup1"),
             "tab t1-popup1 closed: its page called window.close()"
         );
+    }
+
+    #[test]
+    fn empty_or_invalid_opener_falls_back_to_valid_popup_name() {
+        let none = |_: &str| false;
+        for opener in ["", "-", "-bad", "a/b", "has space"] {
+            let picked = name(opener, none);
+            assert_eq!(picked, "popup1", "opener={opener:?}");
+            assert!(tab_name(&picked).is_ok(), "opener={opener:?}");
+        }
+        assert_eq!(name("", |n| n == "popup1"), "popup2");
+    }
+
+    #[test]
+    fn allow_handles_non_monotonic_timestamps_and_utf8_opened_urls() {
+        let start = Instant::now();
+        let mut recent = vec![start + Duration::from_secs(5)];
+        // Earlier timestamp than recorded entry must not panic.
+        assert!(allow(&mut recent, start));
+        assert_eq!(recent.len(), 2);
+
+        // Multibyte UTF-8 URL past URL_MAX truncates cleanly on a char boundary.
+        let url = format!("https://example.test/{}", "ö".repeat(250));
+        let note = opened("t1-popup1", &url);
+        assert!(note.ends_with("…)"));
+        assert_eq!(blocked(""), "popup blocked: ");
     }
 }

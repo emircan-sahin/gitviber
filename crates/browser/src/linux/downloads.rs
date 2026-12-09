@@ -10,10 +10,10 @@ use crate::user_downloads::{allow, made_since, Claims, Progress, State};
 use glib::ffi::GError;
 use glib::gobject_ffi::{g_object_ref, g_object_unref, GObject};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{c_char, c_int, c_void, CString};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 /// How often a user download going tells how far it got.
@@ -33,7 +33,7 @@ fn user_state() -> &'static Mutex<UserState> {
 
 /// A tab with a user download going waits to park until its downloads end.
 pub(super) fn hold_park(tab: &str, since: u64) -> bool {
-    let mut state = user_state().lock().unwrap();
+    let mut state = user_state().lock().unwrap_or_else(PoisonError::into_inner);
     if state.active.get(tab).copied().unwrap_or(0) > 0 {
         state.held_park.insert(tab.to_string(), since);
         true
@@ -43,13 +43,13 @@ pub(super) fn hold_park(tab: &str, since: u64) -> bool {
 }
 
 fn user_count_inc(tab: &str) {
-    let mut state = user_state().lock().unwrap();
+    let mut state = user_state().lock().unwrap_or_else(PoisonError::into_inner);
     *state.active.entry(tab.to_string()).or_default() += 1;
 }
 
 fn user_count_dec(tab: &str) {
     let retry = {
-        let mut state = user_state().lock().unwrap();
+        let mut state = user_state().lock().unwrap_or_else(PoisonError::into_inner);
         let entry = state.active.entry(tab.to_string()).or_default();
         *entry = entry.saturating_sub(1);
         if *entry == 0 {
@@ -315,6 +315,27 @@ unsafe extern "C" fn on_destination(
 unsafe extern "C" fn on_failed(_download: Ptr, error: *mut GError, data: *mut c_void) {
     let Ok(api) = wpe::api() else { return };
     let key = data as usize as u64;
+    let Some((is_user, refused, made)) = GOING.with_borrow_mut(|g| {
+        g.iter_mut().find(|s| s.key == key).map(|s| match &s.kind {
+            Kind::User { reserved, .. } => {
+                let made = match (&s.path, *reserved) {
+                    (Some(p), Some(since)) if made_since(p, since) => Some(p.clone()),
+                    _ => None,
+                };
+                (true, s.refused.take(), made)
+            }
+            Kind::Agent { .. } => {
+                let made = s
+                    .path
+                    .as_ref()
+                    .filter(|p| p.symlink_metadata().is_ok_and(|m| m.is_file()))
+                    .cloned();
+                (false, s.refused.take(), made)
+            }
+        })
+    }) else {
+        return;
+    };
     let cancelled = !error.is_null()
         && (*error).domain == (api.webkit_download_error_quark)()
         && (*error).code == wpe::DOWNLOAD_CANCELLED;
@@ -323,20 +344,6 @@ unsafe extern "C" fn on_failed(_download: Ptr, error: *mut GError, data: *mut c_
     } else {
         take_error(glib::ffi::g_error_copy(error))
     };
-    let (is_user, refused, made) = GOING.with_borrow_mut(|g| {
-        g.iter_mut()
-            .find(|s| s.key == key)
-            .map_or((true, None, None), |s| match &s.kind {
-                Kind::User { reserved, .. } => {
-                    let made = match (&s.path, *reserved) {
-                        (Some(p), Some(since)) if made_since(p, since) => Some(p.clone()),
-                        _ => None,
-                    };
-                    (true, s.refused.take(), made)
-                }
-                Kind::Agent { .. } => (false, s.refused.take(), s.path.clone()),
-            })
-    });
     if let Some(path) = made {
         let _ = std::fs::remove_file(path);
     }
@@ -480,10 +487,9 @@ pub(super) fn cancel(key: u64) {
 
 /// The tab closed: its downloads stop, unreported, their partial files and agent folder go.
 pub(super) fn forget(tab: &str) {
-    let Ok(api) = wpe::api() else { return };
     RECENT.with_borrow_mut(|r| r.remove(tab));
     {
-        let mut state = user_state().lock().unwrap();
+        let mut state = user_state().lock().unwrap_or_else(PoisonError::into_inner);
         state.held_park.remove(tab);
     }
     let mut cancel_user = Vec::new();
@@ -508,25 +514,81 @@ pub(super) fn forget(tab: &str) {
         }
         *g = rest;
     });
-    for download in cancel_user {
-        // SAFETY: ours while in GOING; its failure ends it.
-        unsafe { (api.webkit_download_cancel)(download) };
-    }
-    for download in cancel_agent {
-        // SAFETY: removed from GOING so its callbacks are no-ops; cancel and release our ref.
-        unsafe {
-            (api.webkit_download_cancel)(download);
-            g_object_unref(download as *mut GObject);
+    if let Ok(api) = wpe::api() {
+        for download in cancel_user {
+            // SAFETY: ours while in GOING; its failure ends it.
+            unsafe { (api.webkit_download_cancel)(download) };
+        }
+        for download in cancel_agent {
+            // SAFETY: removed from GOING so its callbacks are no-ops; cancel and release our ref.
+            unsafe {
+                (api.webkit_download_cancel)(download);
+                g_object_unref(download as *mut GObject);
+            }
         }
     }
     agent_dl::state().forget(tab);
     agent_dl::remove_folder(tab);
 }
 
-/// Every tab went: clear all active downloads and agent folders.
+/// Every tab went: clear all active downloads (both agent and user) and agent folders.
 pub(super) fn forget_all() {
-    let ids = agent_dl::state().ids();
+    let mut ids: HashSet<String> = agent_dl::state().ids().into_iter().collect();
+    GOING.with_borrow(|g| {
+        for s in g {
+            ids.insert(s.tab.clone());
+        }
+    });
+    RECENT.with_borrow(|r| {
+        for id in r.keys() {
+            ids.insert(id.clone());
+        }
+    });
+    {
+        let state = user_state().lock().unwrap_or_else(PoisonError::into_inner);
+        for id in state.active.keys().chain(state.held_park.keys()) {
+            ids.insert(id.clone());
+        }
+    }
     for id in ids {
         forget(&id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn user_download_hold_park_tracks_active_count_and_forget_clears_state() {
+        let tab = format!("test-tab-{}", std::process::id());
+        assert!(!hold_park(&tab, 10));
+
+        user_count_inc(&tab);
+        user_count_inc(&tab);
+        assert!(hold_park(&tab, 42));
+
+        // First decrement keeps active count at 1 and preserves held_park.
+        user_count_dec(&tab);
+        assert!(hold_park(&tab, 43));
+
+        // Second decrement drops count to 0 and clears active + held_park.
+        user_count_dec(&tab);
+        assert!(!hold_park(&tab, 44));
+
+        // Extra decrement saturates cleanly without underflow.
+        user_count_dec(&tab);
+        assert!(!hold_park(&tab, 45));
+
+        // `forget` clears held_park and RECENT even without WPE loaded.
+        RECENT.with_borrow_mut(|r| {
+            r.insert(tab.clone(), vec![Instant::now()]);
+        });
+        user_count_inc(&tab);
+        assert!(hold_park(&tab, 99));
+        forget(&tab);
+        assert!(RECENT.with_borrow(|r| !r.contains_key(&tab)));
+        assert!(!user_state().lock().unwrap().held_park.contains_key(&tab));
+        user_count_dec(&tab);
     }
 }

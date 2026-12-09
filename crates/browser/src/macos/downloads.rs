@@ -182,14 +182,10 @@ define_class!(
                 (None, CANCELLED) => "cancelled".into(),
                 (None, _) => error.localizedDescription().to_string(),
             };
-            // Nothing half written is left to read; only a file it made.
-            if let Some(path) = self
-                .ivars()
-                .path
-                .borrow()
-                .as_ref()
-                .filter(|_| error.code() != NOT_MADE)
-            {
+            // Nothing half written is left to read; only a regular file it made (never a symlink).
+            if let Some(path) = self.ivars().path.borrow().as_ref().filter(|p| {
+                error.code() != NOT_MADE && p.symlink_metadata().is_ok_and(|m| m.is_file())
+            }) {
                 let _ = std::fs::remove_file(path);
             }
             let outcome = self.failed_as(why);
@@ -227,5 +223,17 @@ impl Saver {
         GOING.with_borrow_mut(|g| g.retain(|(w, _)| !std::ptr::eq(&**w, download)));
         let path = d.path.borrow().clone();
         downloads::state().ended(&d.id, path.as_deref(), outcome, Instant::now());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Saver;
+    use objc2::ClassType;
+
+    /// Registering the class checks its methods against WKDownloadDelegate's (debug builds).
+    #[test]
+    fn the_download_saver_matches_its_protocol() {
+        let _ = Saver::class();
     }
 }

@@ -102,5 +102,11 @@ mod tests {
         assert_eq!(ids(to_park(hidden(), false, agent)), ["u1", "a1"]);
         assert_eq!(ids(to_park(hidden(), true, agent)), ["u1", "a1", "u2"]);
         assert!(to_park(vec![], false, agent).is_empty());
+        // Single hidden user tab stays on Warn, parks on Critical; all-agent tabs park on Warn.
+        let one_user = vec![("u1".to_string(), 1)];
+        assert!(to_park(one_user.clone(), false, agent).is_empty());
+        assert_eq!(ids(to_park(one_user, true, agent)), ["u1"]);
+        let only_agents = vec![("a1".to_string(), 1), ("a2".to_string(), 2)];
+        assert_eq!(ids(to_park(only_agents, false, agent)), ["a1", "a2"]);
     }
 }

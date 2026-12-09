@@ -95,8 +95,9 @@ pub fn agent_set_cookies(id: &str, cookies: Vec<Cookie>, done: Box<dyn FnOnce(()
         for cookie in made {
             let (left, reply) = (left.clone(), reply.clone());
             let cb: Box<OneDone> = Box::new(Box::new(move || {
-                left.set(left.get() - 1);
-                if left.get() == 0 {
+                let rem = left.get().saturating_sub(1);
+                left.set(rem);
+                if rem == 0 {
                     if let Some(reply) = reply.take() {
                         reply.send(());
                     }
@@ -174,18 +175,30 @@ unsafe fn make_cookie(api: &Api, c: &Cookie) -> Option<Ptr> {
     }
     (api.soup_cookie_set_secure)(cookie, c.secure as i32);
     (api.soup_cookie_set_http_only)(cookie, c.http_only as i32);
-    let policy = match c.same_site.as_deref() {
-        Some("lax") => wpe::SOUP_SAME_SITE_LAX,
-        Some("strict") => wpe::SOUP_SAME_SITE_STRICT,
-        _ => wpe::SOUP_SAME_SITE_NONE,
-    };
-    (api.soup_cookie_set_same_site_policy)(cookie, policy);
+    (api.soup_cookie_set_same_site_policy)(cookie, same_site_policy(c.same_site.as_deref()));
     Some(cookie)
+}
+
+fn same_site_policy(same_site: Option<&str>) -> u32 {
+    match same_site {
+        Some(s) if s.eq_ignore_ascii_case("lax") => wpe::SOUP_SAME_SITE_LAX,
+        Some(s) if s.eq_ignore_ascii_case("strict") => wpe::SOUP_SAME_SITE_STRICT,
+        _ => wpe::SOUP_SAME_SITE_NONE,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn same_site_policy_is_case_insensitive_and_defaults_to_none() {
+        assert_eq!(same_site_policy(Some("lax")), wpe::SOUP_SAME_SITE_LAX);
+        assert_eq!(same_site_policy(Some("Lax")), wpe::SOUP_SAME_SITE_LAX);
+        assert_eq!(same_site_policy(Some("STRICT")), wpe::SOUP_SAME_SITE_STRICT);
+        assert_eq!(same_site_policy(Some("none")), wpe::SOUP_SAME_SITE_NONE);
+        assert_eq!(same_site_policy(None), wpe::SOUP_SAME_SITE_NONE);
+    }
 
     #[test]
     fn a_soup_cookie_round_trips_when_wpe_is_present() {
@@ -217,6 +230,24 @@ mod tests {
             let raw = make_cookie(api, &plain).unwrap();
             assert_eq!(read_cookie(api, raw), plain);
             (api.soup_cookie_free)(raw);
+
+            // Non-finite expiry drops expiry cleanly; NUL byte in name is rejected.
+            let nan_exp = Cookie {
+                expires: Some(f64::NAN),
+                same_site: Some("Lax".into()),
+                ..saved.clone()
+            };
+            let raw = make_cookie(api, &nan_exp).unwrap();
+            let got = read_cookie(api, raw);
+            assert_eq!(got.expires, None);
+            assert_eq!(got.same_site.as_deref(), Some("lax"));
+            (api.soup_cookie_free)(raw);
+
+            let nul = Cookie {
+                name: "a\0b".into(),
+                ..saved
+            };
+            assert!(make_cookie(api, &nul).is_none());
         }
     }
 }
