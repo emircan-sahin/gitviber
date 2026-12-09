@@ -45,6 +45,7 @@ mod stub {
 mod imp {
     use super::super::{drop_picture, BrowserTab};
     use crate::linux::{self, engine::Input, wpe, Answer, Ask, Cursor, Item};
+    use futures::channel::mpsc::TryRecvError;
     use futures::StreamExt as _;
     use gitviber_ui::theme::AppTheme;
     use gpui::{
@@ -101,8 +102,20 @@ mod imp {
             };
             self.live._frames = Some(cx.spawn_in(window, async move |this, cx| {
                 while rx.next().await.is_some() {
+                    // Coalesce bursts of queued wakeups (frame + cursor + ask) into one update.
+                    let mut closed = false;
+                    loop {
+                        match rx.try_recv() {
+                            Ok(()) => {}
+                            Err(TryRecvError::Empty) => break,
+                            Err(TryRecvError::Closed) => {
+                                closed = true;
+                                break;
+                            }
+                        }
+                    }
                     let taken = this.update_in(cx, |this, window, cx| this.take_live(window, cx));
-                    if taken.is_err() {
+                    if taken.is_err() || closed {
                         break;
                     }
                 }
@@ -118,6 +131,9 @@ mod imp {
             let Some(f) = linux::take_frame(&self.saved.id) else {
                 return;
             };
+            if f.width == 0 || f.height == 0 {
+                return;
+            }
             // BGRA already, the order RenderImage keeps: no conversion.
             let Some(buffer) = image::RgbaImage::from_raw(f.width, f.height, f.bgra) else {
                 return;
@@ -226,9 +242,9 @@ mod imp {
                 div()
                     .id("select-list")
                     .absolute()
-                    .left(px(x as f32))
-                    .top(px((y + h) as f32))
-                    .min_w(px(w as f32))
+                    .left(px(x.max(0) as f32))
+                    .top(px(y.saturating_add(h).max(0) as f32))
+                    .min_w(px(w.max(0) as f32))
                     .max_h(px(320.))
                     .overflow_y_scroll()
                     .py_1()
@@ -249,6 +265,9 @@ mod imp {
         /// The frame out of the window's atlas, and no more frames: the tab let its page go.
         pub(in super::super) fn drop_live(&mut self, cx: &mut App) {
             self.live._frames = None;
+            self.live.menu = None;
+            self.live.asked = None;
+            self.live.cursor = Cursor::Arrow;
             if let Some(old) = self.live.image.take() {
                 drop_picture(old, cx);
             }
@@ -302,10 +321,21 @@ mod imp {
             let frames = linux::frames(&id).map(|mut rx| {
                 cx.spawn_in(window, async move |this, cx| {
                     while rx.next().await.is_some() {
+                        let mut closed = false;
+                        loop {
+                            match rx.try_recv() {
+                                Ok(()) => {}
+                                Err(TryRecvError::Empty) => break,
+                                Err(TryRecvError::Closed) => {
+                                    closed = true;
+                                    break;
+                                }
+                            }
+                        }
                         let taken = this.update_in(cx, |this, window, cx| {
                             this.take_inspector_frame(window, cx)
                         });
-                        if taken.is_err() {
+                        if taken.is_err() || closed {
                             break;
                         }
                     }
@@ -330,6 +360,9 @@ mod imp {
             let Some(f) = linux::take_frame(&inspector.id) else {
                 return;
             };
+            if f.width == 0 || f.height == 0 {
+                return;
+            }
             let Some(buffer) = image::RgbaImage::from_raw(f.width, f.height, f.bgra) else {
                 return;
             };
@@ -602,13 +635,46 @@ mod imp {
             return 0xffbe + n - 1;
         }
         // Latin-1 keysyms are the code point; the rest of Unicode is 0x0100_0000 plus it.
+        // Skip control chars in `typed` (e.g. Ctrl+A -> '\x01') so the base key wins, and never
+        // turn unrecognized multi-character key names (e.g. "shift", "capslock") into their first letter.
+        let single_key = || {
+            let mut chars = key.chars();
+            let first = chars.next()?;
+            chars.next().is_none().then_some(first)
+        };
         match typed
             .and_then(|s| s.chars().next())
-            .or_else(|| key.chars().next())
+            .filter(|c| !c.is_control())
+            .or_else(single_key)
         {
             Some(c) if (c as u32) < 0x100 => c as u32,
             Some(c) => 0x0100_0000 | c as u32,
             None => 0,
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn keyval_maps_named_function_unicode_and_ignores_unknown_names() {
+            assert_eq!(keyval("enter", None), 0xff0d);
+            assert_eq!(keyval("escape", None), 0xff1b);
+            assert_eq!(keyval("f1", None), 0xffbe);
+            assert_eq!(keyval("f12", None), 0xffc9);
+            assert_eq!(keyval("f24", None), 0xffd5);
+            assert_eq!(keyval("f25", None), 0);
+            // Control character in `typed` falls back to base key (e.g. Ctrl+A).
+            assert_eq!(keyval("a", Some("\u{1}")), b'a' as u32);
+            // Printable typed character wins over unshifted key name.
+            assert_eq!(keyval("a", Some("A")), b'A' as u32);
+            // Non-Latin1 Unicode maps to 0x0100_0000 | codepoint.
+            assert_eq!(keyval("ş", Some("ş")), 0x0100_0000 | ('ş' as u32));
+            // Multi-character modifier/unknown key names must not become their first letter.
+            assert_eq!(keyval("shift", None), 0);
+            assert_eq!(keyval("capslock", None), 0);
+            assert_eq!(keyval("", None), 0);
         }
     }
 }

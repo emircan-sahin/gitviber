@@ -14,6 +14,9 @@ use image::{ExtendedColorType, ImageEncoder as _, RgbImage, RgbaImage};
 use std::time::Duration;
 
 const GONE: &str = "The page is gone.";
+/// Upper safety bounds for a single stitched output piece to prevent unbounded OOM allocations.
+const MAX_STITCH_DIM: u32 = 16_384;
+const MAX_STITCH_PIXELS: u64 = 64 * 1024 * 1024;
 
 /// The picked element's part of the page's picture (with a margin), as a PNG.
 pub(super) fn pick_png(
@@ -32,7 +35,7 @@ pub(super) fn pick_png(
     if w == 0 || h == 0 {
         return None;
     }
-    let rgba = crop_bgra_to_rgba(&shot, x, y, w, h);
+    let rgba = crop_bgra_to_rgba(&shot, x, y, w, h)?;
     encode_png(&rgba, w, h)
 }
 
@@ -66,10 +69,15 @@ pub(super) fn take_jpeg_data_url(id: &str, done: impl FnOnce(Option<String>) + S
     };
     engine::snapshot(num, move |shot| {
         let shot = shot.or(fallback);
-        std::thread::spawn(move || {
-            let url = shot.and_then(|s| jpeg_data_url(&s));
-            done(url);
-        });
+        let spawned = std::thread::Builder::new()
+            .name("browser-picture".into())
+            .spawn(move || {
+                let url = shot.and_then(|s| jpeg_data_url(&s));
+                done(url);
+            });
+        if spawned.is_err() {
+            // `done` was moved into the closure and dropped if spawn fails; no panic on GLib thread.
+        }
     });
 }
 
@@ -104,58 +112,96 @@ pub fn agent_picture(id: &str, picture: Picture, done: Box<dyn FnOnce(Option<Tak
     let reply = main_reply(done, || None)?;
     engine::snapshot(num, move |shot| {
         let shot = shot.or(fallback);
-        std::thread::spawn(move || {
-            let taken = shot.and_then(|s| {
-                let bytes = render_picture(&s, points, size, (w, h), &labels, jpeg)?;
-                Some(Taken {
-                    bytes,
-                    size: (w, h),
-                    scale,
-                })
+        let _ = std::thread::Builder::new()
+            .name("browser-picture".into())
+            .spawn(move || {
+                let taken = shot.and_then(|s| {
+                    let bytes = render_picture(&s, points, size, (w, h), &labels, jpeg)?;
+                    Some(Taken {
+                        bytes,
+                        size: (w, h),
+                        scale,
+                    })
+                });
+                reply.send(taken);
             });
-            reply.send(taken);
-        });
     });
     Ok(())
 }
 
 /// A full page's pictures, each `(its cuts, its height in pixels)` drawn from `tiles` (PNGs of
-/// one size), as PNGs or JPEGs.
+/// one size), as PNGs or JPEGs. Decodes each referenced tile lazily and drops it after its last
+/// referencing piece to bound peak memory.
 pub fn agent_stitch(
     tiles: &[Vec<u8>],
     pieces: &[(Vec<Cut>, u32)],
     jpeg: bool,
 ) -> Res<Vec<Vec<u8>>> {
     const FAILED: &str = "Couldn't put the page's pictures together.";
-    let mut decoded: Vec<RgbaImage> = Vec::with_capacity(tiles.len());
-    for png in tiles {
-        let img = image::load_from_memory(png)
-            .map_err(|_| FAILED.to_string())?
-            .to_rgba8();
-        decoded.push(img);
+    if tiles.is_empty() {
+        return Err(FAILED.into());
     }
-    let width = decoded.first().ok_or(FAILED)?.width();
+    let mut last_use: Vec<Option<usize>> = vec![None; tiles.len()];
+    for (piece_idx, (cuts, _)) in pieces.iter().enumerate() {
+        for cut in cuts {
+            if let Some(slot) = last_use.get_mut(cut.tile) {
+                *slot = Some(piece_idx);
+            }
+        }
+    }
+    let first = image::load_from_memory(&tiles[0])
+        .map_err(|_| FAILED.to_string())?
+        .to_rgba8();
+    let width = first.width();
+    if width == 0 || width > MAX_STITCH_DIM {
+        return Err(FAILED.into());
+    }
+    let mut decoded: Vec<Option<RgbaImage>> = (0..tiles.len()).map(|_| None).collect();
+    if last_use[0].is_some() {
+        decoded[0] = Some(first);
+    }
     let mut out = Vec::with_capacity(pieces.len());
-    for (cuts, height) in pieces {
+    for (piece_idx, (cuts, height)) in pieces.iter().enumerate() {
         let h = (*height).max(1);
+        if h > MAX_STITCH_DIM || u64::from(width).saturating_mul(u64::from(h)) > MAX_STITCH_PIXELS {
+            return Err(FAILED.into());
+        }
         let mut canvas = RgbaImage::from_pixel(width, h, image::Rgba([255, 255, 255, 255]));
         for cut in cuts {
-            let Some(tile) = decoded.get(cut.tile) else {
+            let Some(tile_bytes) = tiles.get(cut.tile) else {
+                continue;
+            };
+            if decoded[cut.tile].is_none() {
+                let img = image::load_from_memory(tile_bytes)
+                    .map_err(|_| FAILED.to_string())?
+                    .to_rgba8();
+                decoded[cut.tile] = Some(img);
+            }
+            let Some(tile) = decoded[cut.tile].as_ref() else {
                 continue;
             };
             let rows = cut
                 .rows
                 .min(tile.height().saturating_sub(cut.src))
                 .min(h.saturating_sub(cut.dst));
-            let copy_w = width.min(tile.width());
+            let copy_w = width.min(tile.width()) as usize;
+            let tile_stride = tile.width() as usize * 4;
+            let canvas_stride = width as usize * 4;
+            let row_bytes = copy_w * 4;
+            let src_raw = tile.as_raw();
+            let dst_raw = &mut canvas.as_flat_samples_mut().samples;
             for dy in 0..rows {
-                let sy = cut.src + dy;
-                let ty = cut.dst + dy;
-                let src_row = &tile.as_raw()[(sy * tile.width() * 4) as usize..];
-                let dst_row =
-                    &mut canvas.as_flat_samples_mut().samples[(ty * width * 4) as usize..];
-                let n = (copy_w * 4) as usize;
-                dst_row[..n].copy_from_slice(&src_row[..n]);
+                let sy = (cut.src + dy) as usize;
+                let ty = (cut.dst + dy) as usize;
+                let src_off = sy * tile_stride;
+                let dst_off = ty * canvas_stride;
+                dst_raw[dst_off..dst_off + row_bytes]
+                    .copy_from_slice(&src_raw[src_off..src_off + row_bytes]);
+            }
+        }
+        for (tile_idx, slot) in decoded.iter_mut().enumerate() {
+            if last_use[tile_idx] == Some(piece_idx) {
+                *slot = None;
             }
         }
         let encoded = encode_rgba(&canvas, jpeg).ok_or(FAILED)?;
@@ -172,7 +218,14 @@ fn render_picture(
     labels: &[Label],
     jpeg: bool,
 ) -> Option<Vec<u8>> {
-    if shot.width == 0 || shot.height == 0 {
+    if shot.width == 0 || shot.height == 0 || target.0 == 0 || target.1 == 0 {
+        return None;
+    }
+    if !points.x.is_finite()
+        || !points.y.is_finite()
+        || !points.w.is_finite()
+        || !points.h.is_finite()
+    {
         return None;
     }
     let sx = shot.width as f64 / view_size.0.max(1.0);
@@ -184,7 +237,13 @@ fn render_picture(
     if cw == 0 || ch == 0 {
         return None;
     }
-    let cropped_raw = crop_bgra_to_rgba(shot, cx, cy, cw, ch);
+    // Fast path: unscaled JPEG without ref overlays converts premultiplied BGRA directly to RGB
+    // on white without allocating an intermediate full-frame RgbaImage.
+    if jpeg && (cw, ch) == target && labels.is_empty() {
+        let rgb = crop_bgra_to_rgb_on_white(shot, cx, cy, cw, ch)?;
+        return encode_jpeg_rgb(&rgb, 85);
+    }
+    let cropped_raw = crop_bgra_to_rgba(shot, cx, cy, cw, ch)?;
     let cropped = RgbaImage::from_raw(cw, ch, cropped_raw)?;
     let mut img = if (cw, ch) == target {
         cropped
@@ -197,25 +256,102 @@ fn render_picture(
     encode_rgba(&img, jpeg)
 }
 
-fn crop_bgra_to_rgba(shot: &Snapshot, x: u32, y: u32, w: u32, h: u32) -> Vec<u8> {
-    let mut rgba = Vec::with_capacity(w as usize * h as usize * 4);
-    for row in y..y + h {
-        let start = (row as usize * shot.width as usize + x as usize) * 4;
-        for [b, g, r, a] in shot.bgra[start..start + w as usize * 4].as_chunks::<4>().0 {
-            let alpha = *a as u32;
-            let un = |c: u8| {
-                (c as u32 * 255 + alpha / 2)
-                    .checked_div(alpha)
-                    .map_or(0, |v| v.min(255) as u8)
+fn valid_crop(shot: &Snapshot, x: u32, y: u32, w: u32, h: u32) -> bool {
+    let Some(end_x) = x.checked_add(w) else {
+        return false;
+    };
+    let Some(end_y) = y.checked_add(h) else {
+        return false;
+    };
+    if end_x > shot.width || end_y > shot.height {
+        return false;
+    }
+    let Some(needed) = (shot.width as usize)
+        .checked_mul(shot.height as usize)
+        .and_then(|px| px.checked_mul(4))
+    else {
+        return false;
+    };
+    shot.bgra.len() >= needed
+}
+
+fn crop_bgra_to_rgba(shot: &Snapshot, x: u32, y: u32, w: u32, h: u32) -> Option<Vec<u8>> {
+    if !valid_crop(shot, x, y, w, h) {
+        return None;
+    }
+    let out_len = (w as usize).checked_mul(h as usize)?.checked_mul(4)?;
+    let mut rgba = vec![0u8; out_len];
+    let src_stride = shot.width as usize * 4;
+    let dst_stride = w as usize * 4;
+    let x_off = x as usize * 4;
+    for dy in 0..h as usize {
+        let src_start = (y as usize + dy) * src_stride + x_off;
+        let src_row = &shot.bgra[src_start..src_start + dst_stride];
+        let dst_row = &mut rgba[dy * dst_stride..(dy + 1) * dst_stride];
+        for (src, dst) in src_row
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(dst_row.as_chunks_mut::<4>().0.iter_mut())
+        {
+            let [b, g, r, a] = *src;
+            *dst = match a {
+                // Opaque (the vast majority of pixels): no division needed.
+                255 => [r, g, b, 255],
+                0 => [0, 0, 0, 0],
+                _ => {
+                    let alpha = a as u32;
+                    let half = alpha >> 1;
+                    let un = |c: u8| ((c as u32 * 255 + half) / alpha).min(255) as u8;
+                    [un(r), un(g), un(b), a]
+                }
             };
-            rgba.extend_from_slice(&[un(*r), un(*g), un(*b), *a]);
         }
     }
-    rgba
+    Some(rgba)
+}
+
+/// Converts premultiplied BGRA directly to opaque RGB composited over white in one pass.
+fn crop_bgra_to_rgb_on_white(shot: &Snapshot, x: u32, y: u32, w: u32, h: u32) -> Option<RgbImage> {
+    if !valid_crop(shot, x, y, w, h) {
+        return None;
+    }
+    let out_len = (w as usize).checked_mul(h as usize)?.checked_mul(3)?;
+    let mut rgb = vec![0u8; out_len];
+    let src_stride = shot.width as usize * 4;
+    let src_row_bytes = w as usize * 4;
+    let dst_stride = w as usize * 3;
+    let x_off = x as usize * 4;
+    for dy in 0..h as usize {
+        let src_start = (y as usize + dy) * src_stride + x_off;
+        let src_row = &shot.bgra[src_start..src_start + src_row_bytes];
+        let dst_row = &mut rgb[dy * dst_stride..(dy + 1) * dst_stride];
+        for (src, dst) in src_row
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(dst_row.as_chunks_mut::<3>().0.iter_mut())
+        {
+            let [b, g, r, a] = *src;
+            *dst = match a {
+                255 => [r, g, b],
+                0 => [255, 255, 255],
+                _ => {
+                    let inv = 255 - a;
+                    [
+                        r.saturating_add(inv),
+                        g.saturating_add(inv),
+                        b.saturating_add(inv),
+                    ]
+                }
+            };
+        }
+    }
+    RgbImage::from_raw(w, h, rgb)
 }
 
 fn encode_png(rgba: &[u8], w: u32, h: u32) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity((w as usize * h as usize / 8).max(4096));
     PngEncoder::new(&mut out)
         .write_image(rgba, w, h, ExtendedColorType::Rgba8)
         .ok()?;
@@ -230,7 +366,7 @@ fn encode_rgba(img: &RgbaImage, jpeg: bool) -> Option<Vec<u8>> {
 }
 
 fn encode_jpeg_rgb(rgb: &RgbImage, quality: u8) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
+    let mut out = Vec::with_capacity((rgb.width() as usize * rgb.height() as usize / 16).max(4096));
     JpegEncoder::new_with_quality(&mut out, quality)
         .encode(
             rgb.as_raw(),
@@ -244,12 +380,25 @@ fn encode_jpeg_rgb(rgb: &RgbImage, quality: u8) -> Option<Vec<u8>> {
 
 fn rgba_to_rgb_on_white(img: &RgbaImage) -> RgbImage {
     let (w, h) = (img.width(), img.height());
-    let mut rgb = Vec::with_capacity(w as usize * h as usize * 3);
-    for [r, g, b, a] in img.as_raw().as_chunks::<4>().0 {
-        let alpha = *a as u32;
-        let inv = 255 - alpha;
-        let blend = |c: u8| ((c as u32 * alpha + 255 * inv + 127) / 255) as u8;
-        rgb.extend_from_slice(&[blend(*r), blend(*g), blend(*b)]);
+    let mut rgb = vec![0u8; w as usize * h as usize * 3];
+    for (src, dst) in img
+        .as_raw()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(rgb.as_chunks_mut::<3>().0.iter_mut())
+    {
+        let [r, g, b, a] = *src;
+        *dst = match a {
+            255 => [r, g, b],
+            0 => [255, 255, 255],
+            _ => {
+                let alpha = a as u32;
+                let inv = 255 * (255 - alpha);
+                let blend = |c: u8| ((c as u32 * alpha + inv + 127) / 255) as u8;
+                [blend(r), blend(g), blend(b)]
+            }
+        };
     }
     RgbImage::from_raw(w, h, rgb).expect("rgb buffer size")
 }
@@ -258,9 +407,8 @@ fn jpeg_data_url(shot: &Snapshot) -> Option<String> {
     if shot.width == 0 || shot.height == 0 {
         return None;
     }
-    let rgba_raw = crop_bgra_to_rgba(shot, 0, 0, shot.width, shot.height);
-    let rgba = RgbaImage::from_raw(shot.width, shot.height, rgba_raw)?;
-    let bytes = encode_jpeg_rgb(&rgba_to_rgb_on_white(&rgba), 70)?;
+    let rgb = crop_bgra_to_rgb_on_white(shot, 0, 0, shot.width, shot.height)?;
+    let bytes = encode_jpeg_rgb(&rgb, 70)?;
     Some(format!("data:image/jpeg;base64,{}", base64_encode(&bytes)))
 }
 
@@ -301,16 +449,24 @@ fn draw_labels(img: &mut RgbaImage, labels: &[Label]) {
         let tag_h = 11.0;
         let (tx, ty) = place_tag((l.x, l.y), (tag_w, tag_h), (iw, ih));
         fill_rect(img, tx, ty, tag_w, tag_h, mark);
-        let mut cx = tx.round() as i32 + 2;
-        let cy = ty.round() as i32 + 2;
+        let mut cx = (tx.round() as i32).saturating_add(2);
+        let cy = (ty.round() as i32).saturating_add(2);
+        let max_x = img.width() as i32;
         for ch in chars {
+            if cx >= max_x {
+                break;
+            }
             draw_glyph(img, cx, cy, ch, white);
-            cx += 6;
+            cx = cx.saturating_add(6);
         }
     }
 }
 
 fn fill_rect(img: &mut RgbaImage, x: f64, y: f64, w: f64, h: f64, color: image::Rgba<u8>) {
+    if !x.is_finite() || !y.is_finite() || !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0
+    {
+        return;
+    }
     let x0 = x.round().max(0.0) as u32;
     let y0 = y.round().max(0.0) as u32;
     let x1 = ((x + w).round().max(0.0) as u32).min(img.width());
@@ -331,6 +487,10 @@ fn stroke_rect(
     thickness: u32,
     color: image::Rgba<u8>,
 ) {
+    if !x.is_finite() || !y.is_finite() || !w.is_finite() || !h.is_finite() || w <= 0.0 || h <= 0.0
+    {
+        return;
+    }
     let t = f64::from(thickness);
     fill_rect(img, x, y, w, t, color);
     fill_rect(img, x, (y + h - t).max(y), w, t, color);
@@ -482,5 +642,146 @@ mod tests {
         assert_eq!((img.width(), img.height()), (100, 100));
         // Border pixel at (10, 20) should be magenta.
         assert_eq!(*img.get_pixel(10, 20), image::Rgba([230, 0, 125, 255]));
+    }
+
+    #[test]
+    fn crop_and_render_reject_short_buffers_and_non_finite_bounds() {
+        let short = Snapshot {
+            width: 10,
+            height: 10,
+            bgra: vec![0; 12],
+        };
+        assert!(crop_bgra_to_rgba(&short, 0, 0, 10, 10).is_none());
+        assert!(crop_bgra_to_rgb_on_white(&short, 0, 0, 10, 10).is_none());
+        assert!(jpeg_data_url(&short).is_none());
+        assert!(render_picture(
+            &short,
+            picks::Bounds {
+                x: 0.0,
+                y: 0.0,
+                w: 10.0,
+                h: 10.0
+            },
+            (10.0, 10.0),
+            (10, 10),
+            &[],
+            false,
+        )
+        .is_none());
+
+        let valid = Snapshot {
+            width: 4,
+            height: 4,
+            bgra: vec![255; 4 * 4 * 4],
+        };
+        assert!(render_picture(
+            &valid,
+            picks::Bounds {
+                x: f64::NAN,
+                y: 0.0,
+                w: 4.0,
+                h: 4.0
+            },
+            (4.0, 4.0),
+            (4, 4),
+            &[],
+            true,
+        )
+        .is_none());
+        assert!(render_picture(
+            &valid,
+            picks::Bounds {
+                x: 0.0,
+                y: 0.0,
+                w: 4.0,
+                h: 4.0
+            },
+            (4.0, 4.0),
+            (0, 4),
+            &[],
+            false,
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn premultiplied_bgra_to_rgb_on_white_matches_alpha_compositing() {
+        // 3 pixels: opaque red (BGRA = 0,0,255,255), transparent (0,0,0,0),
+        // 50%-ish blue premultiplied (a=128, b_pm=128 -> over white: r=127,g=127,b=255).
+        let shot = Snapshot {
+            width: 3,
+            height: 1,
+            bgra: vec![
+                0, 0, 255, 255, // opaque red
+                0, 0, 0, 0, // fully transparent -> white
+                128, 0, 0, 128, // premultiplied blue at alpha 128
+            ],
+        };
+        let rgb = crop_bgra_to_rgb_on_white(&shot, 0, 0, 3, 1).unwrap();
+        assert_eq!(*rgb.get_pixel(0, 0), image::Rgb([255, 0, 0]));
+        assert_eq!(*rgb.get_pixel(1, 0), image::Rgb([255, 255, 255]));
+        assert_eq!(*rgb.get_pixel(2, 0), image::Rgb([127, 127, 255]));
+
+        let rgba = crop_bgra_to_rgba(&shot, 0, 0, 3, 1).unwrap();
+        assert_eq!(&rgba[0..4], &[255, 0, 0, 255]);
+        assert_eq!(&rgba[4..8], &[0, 0, 0, 0]);
+        assert_eq!(&rgba[8..12], &[0, 0, 255, 128]);
+    }
+
+    #[test]
+    fn agent_stitch_rejects_empty_tiles_and_excessive_dimensions() {
+        assert!(agent_stitch(&[], &[], false).is_err());
+        let tile = encode_png(&[255; 4 * 4 * 4], 4, 4).unwrap();
+        // Absurdly huge canvas height must be rejected instead of OOM-aborting.
+        assert!(agent_stitch(std::slice::from_ref(&tile), &[(vec![], u32::MAX)], false).is_err());
+        // Out-of-bounds tile index and src/dst offsets are safely ignored/clamped.
+        let cuts = vec![
+            Cut {
+                tile: 99,
+                src: 0,
+                dst: 0,
+                rows: 4,
+            },
+            Cut {
+                tile: 0,
+                src: 100,
+                dst: 0,
+                rows: 4,
+            },
+        ];
+        let out = agent_stitch(&[tile], &[(cuts, 4)], false).unwrap();
+        assert_eq!(out.len(), 1);
+    }
+
+    #[test]
+    fn draw_labels_clips_edges_long_text_and_ignores_degenerate_boxes() {
+        let mut img = RgbaImage::from_pixel(24, 24, image::Rgba([255, 255, 255, 255]));
+        let labels = vec![
+            // Near bottom-right edge with very long text.
+            Label {
+                text: "e1234567890_very_long_ref".into(),
+                x: 20.0,
+                y: 20.0,
+                w: 10.0,
+                h: 10.0,
+            },
+            // Zero/negative/NaN boxes should not panic or draw stray borders.
+            Label {
+                text: "e2".into(),
+                x: 5.0,
+                y: 5.0,
+                w: 0.0,
+                h: 10.0,
+            },
+            Label {
+                text: "e3".into(),
+                x: f64::NAN,
+                y: 5.0,
+                w: 10.0,
+                h: 10.0,
+            },
+        ];
+        draw_labels(&mut img, &labels);
+        assert_eq!((img.width(), img.height()), (24, 24));
     }
 }

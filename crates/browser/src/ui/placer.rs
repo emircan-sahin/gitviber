@@ -87,9 +87,12 @@ pub fn check_after_draw(window: &mut Window, cx: &mut App) {
 /// The page is gone from this window (its tab closed): nothing to place or hide any more.
 pub fn forget(id: &str, cx: &mut App) {
     if cx.has_global::<Placer>() {
-        for frame in cx.global_mut::<Placer>().0.values_mut() {
+        let map = &mut cx.global_mut::<Placer>().0;
+        for frame in map.values_mut() {
             frame.placed.remove(id);
+            frame.painted.retain(|p| p.id != id);
         }
+        map.retain(|_, f| f.scheduled || !f.placed.is_empty() || !f.painted.is_empty());
     }
 }
 
@@ -120,6 +123,11 @@ fn covered(p: &Painted, window: &Window) -> bool {
     const STEP: f32 = 24.;
     let b = p.bounds;
     let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
+    // Fast-path: check center first so centered modals/dialogs short-circuit in 1 probe.
+    let center = point(b.origin.x + px(w * 0.5), b.origin.y + px(h * 0.5));
+    if !p.hitbox.is_hovered_at(center, window) {
+        return true;
+    }
     let cols = ((w / STEP).ceil() as usize).max(1);
     let rows = ((h / STEP).ceil() as usize).max(1);
     for r in 0..=rows {
@@ -190,6 +198,12 @@ fn check(window: &mut Window, cx: &mut App) {
         crate::hide(&id, false);
         let _ = shown.tab.update(cx, |tab, cx| tab.out_of_sight(cx));
     }
+    // Drop entries for windows that no longer hold any browser tabs.
+    if cx.has_global::<Placer>() {
+        cx.global_mut::<Placer>()
+            .0
+            .retain(|_, f| f.scheduled || !f.placed.is_empty() || !f.painted.is_empty());
+    }
 }
 
 fn apply(p: &Painted, before: Option<Placed>, next: Placed, window: &mut Window, cx: &mut App) {
@@ -230,4 +244,18 @@ fn apply(p: &Painted, before: Option<Placed>, next: Placed, window: &mut Window,
 /// Whether the page is still covered: once its picture came, and once that's decoded.
 pub fn covered_now(id: &str, cx: &App) -> bool {
     placed(id, cx) == Some(Placed::Covered)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn half_rounds_to_nearest_half_point() {
+        assert_eq!(half(px(10.0)), 10.0);
+        assert_eq!(half(px(10.24)), 10.0);
+        assert_eq!(half(px(10.26)), 10.5);
+        assert_eq!(half(px(10.76)), 11.0);
+        assert_eq!(half(px(-1.3)), -1.5);
+    }
 }
