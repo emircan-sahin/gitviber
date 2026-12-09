@@ -24,9 +24,6 @@ pub enum TreeRow<T> {
     },
 }
 
-type FolderOrder<'a, T> = &'a dyn Fn(&&Node<T>, &&Node<T>) -> Ordering;
-type LeafOrder<'a, T> = &'a dyn Fn(&&(String, T, f64), &&(String, T, f64)) -> Ordering;
-
 struct Node<T> {
     name: String,
     path: String,
@@ -48,44 +45,137 @@ impl<T> Node<T> {
     }
 }
 
+/// A node whose child folders and leaves have been sorted once, so walking and collecting
+/// descendant items never re-sort at each depth.
+struct SortedNode<T> {
+    name: String,
+    path: String,
+    folders: Vec<SortedNode<T>>,
+    leaves: Vec<(String, T)>,
+    rank: f64,
+}
+
 /// Natural order, case-insensitive: "v9" before "v10".
-pub fn natural(a: &str, b: &str) -> Ordering {
-    let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
+pub fn natural(mut a: &str, mut b: &str) -> Ordering {
     loop {
-        match (x.peek().copied(), y.peek().copied()) {
+        match (a.as_bytes().first().copied(), b.as_bytes().first().copied()) {
             (None, None) => return Ordering::Equal,
-            (None, _) => return Ordering::Less,
-            (_, None) => return Ordering::Greater,
-            (Some(c), Some(d)) if c.is_ascii_digit() && d.is_ascii_digit() => {
-                let take = |it: &mut std::iter::Peekable<std::str::Chars>| {
-                    let mut s = String::new();
-                    while let Some(c) = it.peek().copied().filter(char::is_ascii_digit) {
-                        s.push(c);
-                        it.next();
-                    }
-                    s
-                };
-                let (m, n) = (take(&mut x), take(&mut y));
-                let (m, n) = (m.trim_start_matches('0'), n.trim_start_matches('0'));
+            (None, Some(_)) => return Ordering::Less,
+            (Some(_), None) => return Ordering::Greater,
+            (Some(x), Some(y)) if x.is_ascii_digit() && y.is_ascii_digit() => {
+                let la = a.bytes().take_while(u8::is_ascii_digit).count();
+                let lb = b.bytes().take_while(u8::is_ascii_digit).count();
+                let (na, ra) = a.split_at(la);
+                let (nb, rb) = b.split_at(lb);
+                let (m, n) = (na.trim_start_matches('0'), nb.trim_start_matches('0'));
                 match m.len().cmp(&n.len()).then_with(|| m.cmp(n)) {
-                    Ordering::Equal => {}
+                    Ordering::Equal => {
+                        a = ra;
+                        b = rb;
+                    }
                     o => return o,
                 }
             }
-            (Some(c), Some(d)) => {
-                let (c, d) = (
+            (Some(x), Some(y)) if x.is_ascii() && y.is_ascii() => {
+                match x.to_ascii_lowercase().cmp(&y.to_ascii_lowercase()) {
+                    Ordering::Equal => {
+                        a = &a[1..];
+                        b = &b[1..];
+                    }
+                    o => return o,
+                }
+            }
+            _ => {
+                let c = a.chars().next().unwrap();
+                let d = b.chars().next().unwrap();
+                let (lc, ld) = (
                     c.to_lowercase().next().unwrap_or(c),
                     d.to_lowercase().next().unwrap_or(d),
                 );
-                match c.cmp(&d) {
+                match lc.cmp(&ld) {
                     Ordering::Equal => {
-                        x.next();
-                        y.next();
+                        a = &a[c.len_utf8()..];
+                        b = &b[d.len_utf8()..];
                     }
                     o => return o,
                 }
             }
         }
+    }
+}
+
+fn build_sorted<T: Clone>(
+    items: &[T],
+    path_of: impl Fn(&T) -> &str,
+    rank: Option<&dyn Fn(&T) -> f64>,
+) -> SortedNode<T> {
+    let mut root: Node<T> = Node::new(String::new(), String::new());
+    for item in items {
+        let path = path_of(item).trim_end_matches('/');
+        let r = rank.map_or(0., |f| f(item));
+        let mut node = &mut root;
+        node.rank = node.rank.max(r);
+        let (dir, leaf) = path.rsplit_once('/').map_or(("", path), |(d, l)| (d, l));
+        if !dir.is_empty() {
+            for part in dir.split('/') {
+                let child_path = if node.path.is_empty() {
+                    part.to_string()
+                } else {
+                    format!("{}/{part}", node.path)
+                };
+                node = node
+                    .folders
+                    .entry(part.to_string())
+                    .or_insert_with(|| Node::new(part.to_string(), child_path));
+                node.rank = node.rank.max(r);
+            }
+        }
+        node.leaves.push((leaf.to_string(), item.clone(), r));
+    }
+    fn sort_node<T>(mut node: Node<T>, ranked: bool) -> SortedNode<T> {
+        let mut folders: Vec<SortedNode<T>> = node
+            .folders
+            .into_values()
+            .map(|child| sort_node(child, ranked))
+            .collect();
+        folders.sort_by(|a, b| {
+            (if ranked {
+                b.rank.partial_cmp(&a.rank).unwrap_or(Ordering::Equal)
+            } else {
+                Ordering::Equal
+            })
+            .then_with(|| natural(&a.name, &b.name))
+        });
+        node.leaves.sort_by(|a, b| {
+            (if ranked {
+                b.2.partial_cmp(&a.2).unwrap_or(Ordering::Equal)
+            } else {
+                Ordering::Equal
+            })
+            .then_with(|| natural(&a.0, &b.0))
+        });
+        let leaves = node
+            .leaves
+            .into_iter()
+            .map(|(name, item, _)| (name, item))
+            .collect();
+        SortedNode {
+            name: node.name,
+            path: node.path,
+            folders,
+            leaves,
+            rank: node.rank,
+        }
+    }
+    sort_node(root, rank.is_some())
+}
+
+fn collect_all<T: Clone>(node: &SortedNode<T>, out: &mut Vec<T>) {
+    for f in &node.folders {
+        collect_all(f, out);
+    }
+    for (_, item) in &node.leaves {
+        out.push(item.clone());
     }
 }
 
@@ -96,88 +186,35 @@ pub fn path_tree<T: Clone>(
     rank: Option<&dyn Fn(&T) -> f64>,
     closed: &dyn Fn(&str) -> bool,
 ) -> Vec<TreeRow<T>> {
-    let mut root: Node<T> = Node::new(String::new(), String::new());
-    for item in items {
-        let path = path_of(item).trim_end_matches('/');
-        let parts: Vec<&str> = path.split('/').collect();
-        let r = rank.map_or(0., |f| f(item));
-        let mut node = &mut root;
-        node.rank = node.rank.max(r);
-        for part in &parts[..parts.len() - 1] {
-            let child_path = if node.path.is_empty() {
-                part.to_string()
-            } else {
-                format!("{}/{part}", node.path)
-            };
-            node = node
-                .folders
-                .entry(part.to_string())
-                .or_insert_with(|| Node::new(part.to_string(), child_path));
-            node.rank = node.rank.max(r);
-        }
-        node.leaves
-            .push((parts[parts.len() - 1].to_string(), item.clone(), r));
-    }
-    let ranked = rank.is_some();
-    let folder_order = |a: &&Node<T>, b: &&Node<T>| {
-        (if ranked {
-            b.rank.partial_cmp(&a.rank).unwrap_or(Ordering::Equal)
-        } else {
-            Ordering::Equal
-        })
-        .then_with(|| natural(&a.name, &b.name))
-    };
-    let leaf_order = |a: &&(String, T, f64), b: &&(String, T, f64)| {
-        (if ranked {
-            b.2.partial_cmp(&a.2).unwrap_or(Ordering::Equal)
-        } else {
-            Ordering::Equal
-        })
-        .then_with(|| natural(&a.0, &b.0))
-    };
-    fn all<T: Clone>(node: &Node<T>, fo: FolderOrder<T>, lo: LeafOrder<T>) -> Vec<T> {
-        let mut folders: Vec<&Node<T>> = node.folders.values().collect();
-        folders.sort_by(fo);
-        let mut leaves: Vec<&(String, T, f64)> = node.leaves.iter().collect();
-        leaves.sort_by(lo);
-        folders
-            .into_iter()
-            .flat_map(|f| all(f, fo, lo))
-            .chain(leaves.into_iter().map(|l| l.1.clone()))
-            .collect()
-    }
+    let root = build_sorted(items, path_of, rank);
     fn walk<T: Clone>(
-        node: &Node<T>,
+        node: &SortedNode<T>,
         depth: usize,
         rows: &mut Vec<TreeRow<T>>,
         closed: &dyn Fn(&str) -> bool,
-        fo: FolderOrder<T>,
-        lo: LeafOrder<T>,
     ) {
-        let mut folders: Vec<&Node<T>> = node.folders.values().collect();
-        folders.sort_by(fo);
-        for mut folder in folders {
+        for mut folder in node.folders.iter() {
             let mut label = folder.name.clone();
             while folder.folders.len() == 1 && folder.leaves.is_empty() {
-                folder = folder.folders.values().next().expect("one folder");
+                folder = &folder.folders[0];
                 label.push('/');
                 label.push_str(&folder.name);
             }
             let open = !closed(&folder.path);
+            let mut items = Vec::new();
+            collect_all(folder, &mut items);
             rows.push(TreeRow::Folder {
                 path: folder.path.clone(),
                 label,
                 depth,
-                items: all(folder, fo, lo),
+                items,
                 open,
             });
             if open {
-                walk(folder, depth + 1, rows, closed, fo, lo);
+                walk(folder, depth + 1, rows, closed);
             }
         }
-        let mut leaves: Vec<&(String, T, f64)> = node.leaves.iter().collect();
-        leaves.sort_by(lo);
-        for (name, item, _) in leaves {
+        for (name, item) in &node.leaves {
             rows.push(TreeRow::Leaf {
                 item: item.clone(),
                 name: name.clone(),
@@ -185,8 +222,8 @@ pub fn path_tree<T: Clone>(
             });
         }
     }
-    let mut rows = vec![];
-    walk(&root, 0, &mut rows, closed, &folder_order, &leaf_order);
+    let mut rows = Vec::with_capacity(items.len());
+    walk(&root, 0, &mut rows, closed);
     rows
 }
 
@@ -196,13 +233,18 @@ pub fn tree_order<T: Clone>(
     path_of: impl Fn(&T) -> &str,
     rank: Option<&dyn Fn(&T) -> f64>,
 ) -> Vec<T> {
-    path_tree(items, path_of, rank, &|_| false)
-        .into_iter()
-        .filter_map(|r| match r {
-            TreeRow::Leaf { item, .. } => Some(item),
-            TreeRow::Folder { .. } => None,
-        })
-        .collect()
+    let root = build_sorted(items, path_of, rank);
+    let mut out = Vec::with_capacity(items.len());
+    fn take_all<T>(node: SortedNode<T>, out: &mut Vec<T>) {
+        for f in node.folders {
+            take_all(f, out);
+        }
+        for (_, item) in node.leaves {
+            out.push(item);
+        }
+    }
+    take_all(root, &mut out);
+    out
 }
 
 /// The folders `path` sits in, outermost first: "a/b/c.ts" → "a", "a/b".
