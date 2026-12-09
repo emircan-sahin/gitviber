@@ -668,8 +668,8 @@ pub fn cell_text(
     let mut end = 0;
     for (r, row) in rows.iter().enumerate() {
         starts.push(text.len());
-        for x in skip.get(r).copied().unwrap_or(0)..cols.min(row.cells.len()) {
-            let (chars, width) = &row.cells[x];
+        let start = skip.get(r).copied().unwrap_or(0);
+        for (x, (chars, width)) in row.cells.iter().enumerate().take(cols).skip(start) {
             if *width == 0 {
                 continue;
             }

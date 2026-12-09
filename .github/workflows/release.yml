@@ -62,7 +62,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable, 2026-09-03
         with:
-          toolchain: "1.99"
+          toolchain: "1.100"
           targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       # Everything that runs code from dependencies (build.rs, proc macros) happens before any
@@ -238,7 +238,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable, 2026-09-03
         with:
-          toolchain: "1.99"
+          toolchain: "1.100"
 
       # No secrets here: the app, the updater signer and the bundles (.deb, .rpm, AppImage) are
       # built without the updater key; only the signer sees it, in the next step but one.
