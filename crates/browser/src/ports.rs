@@ -16,27 +16,55 @@ pub struct Port {
     pub loopback: bool,
 }
 
-/// What the process trees under `shells` listen on: one entry a port, the lowest first.
-pub fn listening(shells: &[u32]) -> Vec<Port> {
-    let mut ports: Vec<Port> = sockets(&gitviber_core::procinfo::tree(shells))
-        .into_iter()
-        .map(|(pid, port, loopback)| Port {
-            port,
-            pid,
-            process: name(pid),
-            loopback,
-        })
-        .collect();
-    ports.sort_by_key(|p| p.port);
+/// Deduplicates raw `(pid, port, loopback)` entries into lowest-port-first order; a port bound on
+/// both loopback and wildcard interfaces is marked non-loopback.
+fn dedup_sockets(mut raw: Vec<(u32, u16, bool)>) -> Vec<(u32, u16, bool)> {
+    raw.sort_unstable_by_key(|&(pid, port, _)| (port, pid));
     // IPv4 and IPv6 both: loopback only if neither listens on every interface.
-    ports.dedup_by(|b, a| {
-        let same = a.port == b.port;
+    raw.dedup_by(|b, a| {
+        let same = a.1 == b.1;
         if same {
-            a.loopback &= b.loopback;
+            a.2 &= b.2;
         }
         same
     });
-    ports
+    raw
+}
+
+/// What the process trees under `shells` listen on: one entry a port, the lowest first.
+pub fn listening(shells: &[u32]) -> Vec<Port> {
+    if shells.is_empty() {
+        return Vec::new();
+    }
+    let pids = gitviber_core::procinfo::tree(shells);
+    if pids.is_empty() {
+        return Vec::new();
+    }
+    let raw = dedup_sockets(sockets(&pids));
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    // Cache process names per PID: a dev server listening on multiple ports only queries
+    // `procinfo::process` (which allocates KERN_ARGMAX on macOS) once per PID.
+    let mut names: Vec<(u32, String)> = Vec::new();
+    raw.into_iter()
+        .map(|(pid, port, loopback)| {
+            let process = match names.iter().find(|(p, _)| *p == pid) {
+                Some((_, found)) => found.clone(),
+                None => {
+                    let found = name(pid);
+                    names.push((pid, found.clone()));
+                    found
+                }
+            };
+            Port {
+                port,
+                pid,
+                process,
+                loopback,
+            }
+        })
+        .collect()
 }
 
 fn name(pid: u32) -> String {
@@ -184,36 +212,47 @@ mod platform {
         (got == size).then_some(info)
     }
 
-    /// A process's open files, however many: asked how many first, then read with room to spare.
-    fn files(pid: i32) -> Vec<libc::proc_fdinfo> {
+    /// A process's open files, however many: asked how many first, then read with room to spare,
+    /// reusing `fds` across processes to avoid repeated allocations.
+    fn fill_files(pid: i32, fds: &mut Vec<libc::proc_fdinfo>) {
+        fds.clear();
         let entry = size_of::<libc::proc_fdinfo>();
         // SAFETY: a null buffer asks only for the size the list takes.
         let needed =
             unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) };
+        if needed <= 0 {
+            return;
+        }
         // Files opened between the two calls: a few more than asked for.
-        let len = usize::try_from(needed).unwrap_or(0) / entry + 32;
+        let len = (needed as usize / entry).saturating_add(32);
+        let Some(size) = entry.checked_mul(len).and_then(|n| i32::try_from(n).ok()) else {
+            return;
+        };
         let empty = libc::proc_fdinfo {
             proc_fd: 0,
             proc_fdtype: 0,
         };
-        let mut fds = vec![empty; len];
-        let size = i32::try_from(entry * len).unwrap_or(0);
+        fds.resize(len, empty);
         // SAFETY: the buffer holds `size` bytes, which is all the kernel writes.
         let got = unsafe {
             libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, fds.as_mut_ptr().cast(), size)
         };
         fds.truncate(usize::try_from(got).unwrap_or(0) / entry);
-        fds
     }
 
     /// Every (pid, port, loopback) the processes listen on.
     pub fn sockets(pids: &[u32]) -> Vec<(u32, u16, bool)> {
+        if pids.is_empty() {
+            return Vec::new();
+        }
         let mut out = Vec::new();
+        let mut fds = Vec::new();
         for &pid in pids {
             let Ok(cpid) = i32::try_from(pid) else {
                 continue;
             };
-            for fd in files(cpid) {
+            fill_files(cpid, &mut fds);
+            for fd in &fds {
                 if fd.proc_fdtype != libc::PROX_FDTYPE_SOCKET as u32 {
                     continue;
                 }
@@ -234,12 +273,18 @@ mod platform {
     /// Every (pid, port, loopback) the processes listen on: their sockets' inodes, found in
     /// the kernel's TCP tables.
     pub fn sockets(pids: &[u32]) -> Vec<(u32, u16, bool)> {
+        if pids.is_empty() {
+            return Vec::new();
+        }
         let mut listening = HashMap::new();
         for (file, v6) in [("/proc/net/tcp", false), ("/proc/net/tcp6", true)] {
             let table = std::fs::read_to_string(file).unwrap_or_default();
             for l in super::parse_proc_net_tcp(&table, v6) {
                 listening.insert(l.inode, (l.port, l.loopback));
             }
+        }
+        if listening.is_empty() {
+            return Vec::new();
         }
         let mut out = Vec::new();
         for &pid in pids {
@@ -279,29 +324,34 @@ pub struct Listen {
 }
 
 /// The LISTEN rows (st 0A) of /proc/net/tcp, or tcp6 (`v6`). An address is hex, each 32-bit
-/// word in the kernel's byte order (little-endian here), then ":" and the port in hex.
+/// word in the kernel's byte order, then ":" and the port in hex.
 #[cfg(any(target_os = "linux", test))]
 pub fn parse_proc_net_tcp(table: &str, v6: bool) -> Vec<Listen> {
+    let expected_words = if v6 { 4 } else { 1 };
+    let expected_hex = expected_words * 8;
     table
         .lines()
         .skip(1)
         .filter_map(|row| {
-            let cols: Vec<&str> = row.split_whitespace().collect();
-            if cols.get(3) != Some(&"0A") {
+            let mut cols = row.split_ascii_whitespace();
+            let _sl = cols.next()?;
+            let local = cols.next()?;
+            let _rem = cols.next()?;
+            if cols.next()? != "0A" {
                 return None;
             }
-            let (address, port) = cols.get(1)?.split_once(':')?;
+            // Columns 4..=8: tx:rx, tr:tm, retrnsmt, uid, timeout; column 9 is inode.
+            let inode = cols.nth(5)?.parse().ok()?;
+            let (address, port) = local.split_once(':')?;
+            if address.len() != expected_hex {
+                return None;
+            }
             let port = u16::from_str_radix(port, 16).ok()?;
-            let inode = cols.get(9)?.parse().ok()?;
-            let words = address.len() / 8;
-            if words != if v6 { 4 } else { 1 } || address.len() % 8 != 0 {
-                return None;
-            }
             let mut bytes = [0u8; 16];
-            for w in 0..words {
+            for w in 0..expected_words {
                 let word = u32::from_str_radix(&address[w * 8..w * 8 + 8], 16).ok()?;
                 let at = if v6 { w * 4 } else { 12 };
-                bytes[at..at + 4].copy_from_slice(&word.to_le_bytes());
+                bytes[at..at + 4].copy_from_slice(&word.to_ne_bytes());
             }
             Some(Listen {
                 inode,
@@ -568,5 +618,21 @@ mod tests {
         assert!(listening(&[shell.id()]).iter().all(|p| p.port != port));
         assert!(listening(&[]).is_empty());
         assert!(listening(&[u32::MAX, 0]).iter().all(|p| p.pid != 0));
+    }
+
+    #[test]
+    fn dedup_sockets_merges_dual_stack_loopback_and_picks_lowest_pid() {
+        let deduped = dedup_sockets(vec![
+            (200, 3000, true),
+            (100, 3000, false),
+            (150, 8080, true),
+            (150, 8080, true),
+            (300, 5173, false),
+            (120, 5173, true),
+        ]);
+        assert_eq!(
+            deduped,
+            vec![(100, 3000, false), (120, 5173, false), (150, 8080, true),]
+        );
     }
 }
