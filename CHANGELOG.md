@@ -6,6 +6,8 @@ on GitHub are its section below.
 
 ## [Unreleased]
 
+## [0.1.30] - 2026-12-09
+
 ### Added
 
 - **Built-in browser tabs and agent browser control on Linux.** Powered by WPE WebKit 2.54+ loaded at run time (recommended by `.deb`/`.rpm`; the app starts cleanly without it), with offscreen frames drawn in GPUI, persistent cookies, user and agent downloads, inline Web Inspector, element picker, reader mode, device mode, full `gitviber browser` CLI support (isolated sessions, JS eval, screenshots, trusted input, network/console logs, uploads, clipboard isolation), automatic crash recovery, and memory-pressure tab parking.
@@ -943,7 +945,14 @@ with `.deb`, `.rpm` and AppImage builds for Linux.
   repository from the welcome screen.
 - Help → Show Logs and Copy Diagnostics for bug reports. No telemetry.
 
-[Unreleased]: https://github.com/emircan-sahin/gitviber/compare/v0.1.23...HEAD
+[Unreleased]: https://github.com/emircan-sahin/gitviber/compare/v0.1.30...HEAD
+[0.1.30]: https://github.com/emircan-sahin/gitviber/compare/v0.1.29...v0.1.30
+[0.1.29]: https://github.com/emircan-sahin/gitviber/compare/v0.1.28...v0.1.29
+[0.1.28]: https://github.com/emircan-sahin/gitviber/compare/v0.1.27...v0.1.28
+[0.1.27]: https://github.com/emircan-sahin/gitviber/compare/v0.1.26...v0.1.27
+[0.1.26]: https://github.com/emircan-sahin/gitviber/compare/v0.1.25...v0.1.26
+[0.1.25]: https://github.com/emircan-sahin/gitviber/compare/v0.1.24...v0.1.25
+[0.1.24]: https://github.com/emircan-sahin/gitviber/compare/v0.1.23...v0.1.24
 [0.1.23]: https://github.com/emircan-sahin/gitviber/compare/v0.1.22...v0.1.23
 [0.1.22]: https://github.com/emircan-sahin/gitviber/compare/v0.1.21...v0.1.22
 [0.1.21]: https://github.com/emircan-sahin/gitviber/compare/v0.1.20...v0.1.21
