@@ -64,6 +64,8 @@ tab to reorder them, or use Move Left / Move Right in its menu; the order is kep
   menu brings you to that terminal.
 - Other agents get the dot when they ring the terminal bell or send a notification.
 - Desktop notifications are off until you turn them on (Settings → Notifications, one switch per kind).
+  On Linux they go to the desktop's notification service; clicking one there doesn't bring
+  GitViber forward.
 - The **Agents menu** in the top bar lists every agent in your terminals, the ones waiting for you
   first, and the Dock icon counts those. A badge on its icon pulses while an agent works and stays
   lit while one waits for you or finished out of sight.
@@ -211,8 +213,9 @@ arguments, if you turned those on.
 ## The browser
 
 Open a browser tab beside the code with View → Open Browser (`⇧⌘B` in the classic shortcuts), and check the agent's work
-where you read it. Browser tabs are macOS only for now: on Linux a tab says it can't open the page
-there, and one opened from a link offers Open in your browser.
+where you read it. On macOS it uses the system's WKWebView; on Linux it uses WPE WebKit 2.54 or
+later (if WPE WebKit isn't installed, the tab names the package to install and offers Open in your
+browser).
 
 ### Tabs
 
@@ -260,7 +263,7 @@ name=viewport>` is ignored.
 
 ### Agents drive the browser
 
-Off until you turn it on in Settings → Browser, on macOS. Then the agents in a terminal pane get
+Off until you turn it on in Settings → Browser (macOS, and Linux with WPE WebKit 2.54+). Then the agents in a terminal pane get
 tabs of their own, opened in the background without taking yours. `gitviber browser help` lists
 every command, and `gitviber browser help <command>` prints one alone (`help click`, `help tab`).
 
@@ -294,7 +297,7 @@ every command, and `gitviber browser help <command>` prints one alone (`help cli
   Agent tabs drawing at once (4 to 24, 12 by default) sets how many; past it the one used longest
   ago sleeps.
 - **A tab nobody touched slows down** after ten minutes (`--idle` sets it), and one unused for an
-  hour closes, unless it's on show. When the Mac runs low on memory, hidden tabs give theirs back
+  hour closes, unless it's on show. When the machine runs low on memory, hidden tabs give theirs back
   at once, all but the one you left last (that one too once memory is critical).
 - **No second browser.** The tabs are the system's WebKit, so there is nothing extra to launch.
 - **Fewer turns.** `batch` runs several commands in one call. Past a new page it goes on when
@@ -379,6 +382,8 @@ writes a skill for them while agent control is on:
 
 - Change bars in the gutter, quick open (`⌘P`), and rename, create and delete from the right-click menu.
   Changing only a name's letter case reaches git too, as a rename to commit.
+- Open in (`⇧⌘O`) opens the project, or a file at its line, in an editor or terminal you have. On macOS it
+  finds the installed apps; on Linux it finds their commands on `PATH` (`code`, `zed`, `konsole`...).
 - Pick two files with `⌘`-click and Compare Selected from the right-click menu to see them as a diff.
 - Fix a line right in the file view and save it with `⌘S`. Go to Definition, references and `⌃G`
   for a line work there too.

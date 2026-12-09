@@ -113,6 +113,10 @@ fn half(v: Pixels) -> f64 {
 /// Whether anything drawn after the page's area takes the pointer somewhere over it: a menu, a
 /// dialog's backdrop, a popover. Sampled on a grid fine enough for the smallest of them.
 fn covered(p: &Painted, window: &Window) -> bool {
+    // Linux's page is drawn by gpui, so what covers it simply draws over it.
+    if cfg!(target_os = "linux") {
+        return false;
+    }
     const STEP: f32 = 24.;
     let b = p.bounds;
     let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
@@ -191,7 +195,13 @@ fn check(window: &mut Window, cx: &mut App) {
 fn apply(p: &Painted, before: Option<Placed>, next: Placed, window: &mut Window, cx: &mut App) {
     match next {
         Placed::At(rect, screen) => {
+            // Linux's tab draws the page itself: it needs the rect and the window's scale.
+            #[cfg(target_os = "linux")]
+            let placed =
+                crate::linux::place_scaled(&p.id, rect, screen, window.scale_factor() as f64)
+                    .is_ok();
             // A test's window has no view to lay it beside, and nothing else differs.
+            #[cfg(not(target_os = "linux"))]
             let placed = super::native_view(window)
                 .is_none_or(|view| crate::place(&p.id, rect, screen, view).is_ok());
             if placed && !matches!(before, Some(Placed::At(..))) {

@@ -6,6 +6,16 @@ on GitHub are its section below.
 
 ## [Unreleased]
 
+### Added
+
+- **Built-in browser tabs and agent browser control on Linux.** Powered by WPE WebKit 2.54+ loaded at run time (recommended by `.deb`/`.rpm`; the app starts cleanly without it), with offscreen frames drawn in GPUI, persistent cookies, user and agent downloads, inline Web Inspector, element picker, reader mode, device mode, full `gitviber browser` CLI support (isolated sessions, JS eval, screenshots, trusted input, network/console logs, uploads, clipboard isolation), automatic crash recovery, and memory-pressure tab parking.
+- **Open In finds your editors and terminals on Linux.** VS Code, Cursor, Zed, Sublime Text, the JetBrains IDEs and the common terminals (GNOME Terminal, Konsole, kitty, Alacritty, WezTerm, Ghostty, foot) are found on your PATH and open the project or a file at its line.
+
+### Fixed
+
+- **Desktop notifications work on Linux.** They go to the desktop's notification service; before, nothing was posted and Send Test failed.
+- **An address you're typing in a browser tab stays when you switch to another window.** Leaving GitViber to copy a link put the page's address back over what you had typed.
+
 ## [0.1.29] - 2026-12-01
 
 ### Fixed

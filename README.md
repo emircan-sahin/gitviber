@@ -30,7 +30,7 @@ window too.
 
 |  |  |
 | --- | --- |
-| **Agents get a browser** | On macOS, Claude Code and Codex open pages, click, type and read the console in tabs of their own, in the background. |
+| **Agents get a browser** | Claude Code and Codex open pages, click, type and read the console in tabs of their own, in the background (macOS, and Linux with WPE WebKit 2.54+). |
 | **~20 MB download** | Native Rust drawn on the GPU, with no web view under the window. About 100 MB of memory with a repo open, and a closed tab or terminal gives its memory back. [Measured](docs/FEATURES.md#size-memory-and-speed). |
 | **Waits for changes** | File changes come from the system's file events, not from scanning the disk. |
 | **Plain git, no telemetry** | Your own git, config, hooks and signing. No account, no API keys. [Details](docs/PRIVACY.md). |
@@ -57,7 +57,7 @@ window too.
 
 ## A browser your agents can use
 
-**Agents in your terminal can drive a real browser, right inside GitViber** (macOS for now).
+**Agents in your terminal can drive a real browser, right inside GitViber** (macOS, and Linux with WPE WebKit 2.54+).
 Turn it on in Settings → Browser: Claude Code and Codex learn the `gitviber browser` command by themselves, and any other agent gets a note to paste.
 
 - **Hidden, and out of your way.** Agents work in tabs of their own, opened in the background. They
@@ -121,8 +121,9 @@ No extra account: it runs the `claude` or `codex` CLI you're already signed in t
 
 ## A browser for you, too
 
-**Check the agent's work where you read it.** View → Open Browser opens a tab beside the code (macOS for now;
-on Linux a tab offers to open its page in your browser).
+**Check the agent's work where you read it.** View → Open Browser opens a tab beside the code
+(macOS, and Linux with WPE WebKit 2.54+; without WPE on Linux, a tab names the package and offers to
+open its page in your browser).
 
 - **Your dev server, one click away.** Beside the address, a list of every port your worktree's
   terminals serve. Device mode draws a phone or tablet around the page.
@@ -198,9 +199,9 @@ same item (under File) writes a launcher to `~/.local/bin`. GitViber tells you w
 update in place, and a `.deb` or `.rpm` sends you to the Releases page. Every release lists
 SHA-256 checksums in `SHA256SUMS`.
 
-GitViber is used daily on macOS. The Linux builds are tested in CI, but the app itself is only
-starting to get used there ([#35](https://github.com/emircan-sahin/gitviber/issues/35)), and its
-browser tabs are macOS only for now. Windows is untested and has no build yet.
+GitViber is used daily on macOS. The Linux builds are tested in CI and container runs, and browser
+tabs (including agent control) work on Linux with WPE WebKit 2.54+ ([#35](https://github.com/emircan-sahin/gitviber/issues/35);
+real-GPU Linux desktop verification is still ongoing). Windows is untested and has no build yet.
 
 ### Requirements
 
@@ -210,7 +211,9 @@ browser tabs are macOS only for now. Windows is untested and has no build yet.
   `xcode-select --install` or Homebrew's `git` will do.
 - **On Linux:** GTK 3, xkbcommon, X11 or Wayland, fontconfig, FreeType and a Vulkan driver for your
   GPU, which draws the window. The `.deb` and `.rpm` pull these in; the AppImage holds only the app
-  and uses your system's.
+  and uses your system's. Browser tabs also use **WPE WebKit 2.54 or later** (`wpewebkit` on Arch
+  and Fedora, `libwpewebkit-2.0-1` on Debian/Ubuntu), recommended by the `.deb` and `.rpm` and
+  loaded at run time so the app still starts without it.
 - **Optional:** the [GitHub CLI](https://cli.github.com) (`gh auth login`) for pull requests and
   issues; git's stored github.com credential works too. `claude` or `codex` for commit messages
   and guided reviews written for you.

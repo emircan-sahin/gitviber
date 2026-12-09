@@ -515,11 +515,14 @@ impl BrowserTab {
             )
             .children(console)
             .children(zoom)
-            .child(
-                icon_button("scheme", scheme.0, scheme.1)
-                    .selected(self.saved.scheme.is_some())
-                    .on_click(cx.listener(|this, _, window, cx| this.cycle_scheme(window, cx))),
-            )
+            // WPE shows every page light or dark at once, as the app is: no tab of its own.
+            .when(!cfg!(target_os = "linux"), |bar| {
+                bar.child(
+                    icon_button("scheme", scheme.0, scheme.1)
+                        .selected(self.saved.scheme.is_some())
+                        .on_click(cx.listener(|this, _, window, cx| this.cycle_scheme(window, cx))),
+                )
+            })
             .child(
                 icon_button(
                     "device",
@@ -1237,6 +1240,7 @@ impl BrowserTab {
                 }),
             )
             .child(self.measure());
+        let area = self.page_input(area, cx);
         if let Some(error) = self.error.clone() {
             let action = (!cfg!(target_os = "macos") && self.saved.url != BLANK).then(|| {
                 let url = self.saved.url.clone();
@@ -1276,7 +1280,9 @@ impl BrowserTab {
         let Some((device, choice, fitted)) = self.fitted() else {
             return area
                 .child(self.page_canvas(None, live, cx))
+                .children(self.live_frame())
                 .children(self.picture())
+                .children(self.live_menu(t, cx))
                 .children(self.marks(t))
                 .children(self.ask_box(t, cx))
                 .into_any_element();
@@ -1308,7 +1314,9 @@ impl BrowserTab {
                     .h(px(fitted.page.h as f32))
                     .overflow_hidden()
                     .child(self.page_canvas(Some(screen), live, cx))
+                    .children(self.live_frame())
                     .children(self.picture())
+                    .children(self.live_menu(t, cx))
                     .children(self.marks(t)),
             )
             .children(self.ask_box(t, cx))
@@ -1529,6 +1537,7 @@ impl Render for BrowserTab {
             .children(self.download_bar(&t, cx))
             .children(self.console_panel(&t, cx))
             .child(self.page_area(&t, cx))
+            .children(self.live_inspector(&t, cx))
     }
 }
 
