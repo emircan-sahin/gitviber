@@ -9,6 +9,7 @@ use std::rc::Rc;
 use gitviber_ui::actions::{diff, editor, file, repo, review, tab, terminal, view, workbench};
 use gitviber_ui::keymap::{CODE_AREA_CONTEXT, ROOT_CONTEXT};
 use gitviber_ui::memory::{self, Live};
+use gitviber_ui::settings::PinchZoom;
 use gitviber_ui::state::PanelSizes;
 use gitviber_ui::widgets::{CountBadge, PanelSkeleton, Pressable as _};
 use gitviber_ui::workspace::{
@@ -25,8 +26,8 @@ use gpui_kit::{
     AnyElement, AnyView, AnyWindowHandle, App, AppContext as _, Axis, Context, DragMoveEvent,
     Empty, Entity, ExternalPaths, FocusHandle, Global, InteractiveElement as _, IntoElement,
     KeyDownEvent, ModifiersChangedEvent, MouseButton, ParentElement as _, PathPromptOptions,
-    Render, ScrollHandle, StatefulInteractiveElement as _, StyleRefinement, Styled as _,
-    Subscription, Task, WeakEntity, Window, div, prelude::*, px, size,
+    PinchEvent, Render, ScrollHandle, StatefulInteractiveElement as _, StyleRefinement,
+    Styled as _, Subscription, Task, WeakEntity, Window, div, prelude::*, px, size,
 };
 
 use crate::layout::{self, LEFT, RIGHT};
@@ -101,6 +102,8 @@ pub struct WorkspaceView {
     terminal_news: Option<gitviber_ui::widgets::Look>,
     /// Reads the repo again when the window comes back to a change the watcher missed.
     wake: Entity<Wake>,
+    /// Accumulates trackpad pinch deltas that no child view consumed, to step app zoom.
+    pinch: PinchZoom,
     _live: Live,
     _subscriptions: Vec<Subscription>,
 }
@@ -252,6 +255,7 @@ impl WorkspaceView {
             _gone: None,
             terminal_news: None,
             wake: cx.new(|_| Wake::new()),
+            pinch: PinchZoom::new(),
             _live: Live::new("WorkspaceView"),
             _subscriptions: subs,
         };
@@ -1103,6 +1107,12 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(|_, _: &view::ZoomIn, _, cx| Settings::step_ui_scale(cx, 1)))
             .on_action(cx.listener(|_, _: &view::ZoomOut, _, cx| Settings::step_ui_scale(cx, -1)))
             .on_action(cx.listener(|_, _: &view::ZoomReset, _, cx| Settings::step_ui_scale(cx, 0)))
+            .on_pinch(cx.listener(|this, e: &PinchEvent, _, cx| {
+                let dir = this.pinch.step(e);
+                if dir != 0 {
+                    Settings::step_ui_scale(cx, dir);
+                }
+            }))
             .on_action(
                 cx.listener(|_, _: &editor::FontZoomIn, _, cx| Settings::step_code_font(cx, 1)),
             )
@@ -2939,6 +2949,30 @@ mod tests {
             cx.simulate_click(item.center(), Modifiers::none());
             cx.run_until_parked();
             assert_eq!(cx.update(|_, cx| cx.windows().len()), 2);
+        }
+
+        /// Trackpad pinch over the workspace steps app zoom past the deadzone without reacting
+        /// to accidental micro-pinches.
+        #[gpui_kit::test]
+        fn trackpad_pinch_on_workspace_steps_app_zoom(cx: &mut TestAppContext) {
+            let cx = &mut launch("pinch", None, cx);
+            let scale = |cx: &mut VisualTestContext| cx.update(|_, cx| Settings::get(cx).ui_scale);
+            let pinch = |delta: f32, cx: &mut VisualTestContext| {
+                cx.simulate_event(PinchEvent {
+                    position: point(px(700.), px(400.)),
+                    delta,
+                    ..Default::default()
+                });
+                cx.run_until_parked();
+            };
+            assert_eq!(scale(cx), 1.0);
+            pinch(0.05, cx);
+            assert_eq!(scale(cx), 1.0, "micro-pinch ignored");
+            pinch(0.05, cx);
+            assert_eq!(scale(cx), 1.1, "stepped up");
+            pinch(-0.1, cx);
+            assert_eq!(scale(cx), 1.0, "stepped back down");
+            cx.update(|_, cx| Settings::step_ui_scale(cx, 0));
         }
     }
 }

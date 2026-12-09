@@ -14,8 +14,10 @@ use gitviber_markdown::{
     is_markdown, reading,
 };
 use gitviber_ui::ActiveAppTheme as _;
+use gitviber_ui::Settings;
 use gitviber_ui::keymap::{editor, file, find};
 use gitviber_ui::memory::Live;
+use gitviber_ui::settings::PinchZoom;
 use gitviber_ui::widgets::{Toggle as _, segmented};
 use gitviber_ui::workspace::{
     Project, ProjectEvent, Selection, TabIcon, TabItem, Toast, Workspace,
@@ -25,8 +27,9 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::{
     AnyEntity, App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle,
-    InteractiveElement as _, IntoElement, ParentElement as _, PromptLevel, Render, SharedString,
-    Styled as _, Subscription, Task, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
+    InteractiveElement as _, IntoElement, ParentElement as _, PinchEvent, PromptLevel, Render,
+    SharedString, Styled as _, Subscription, Task, WeakEntity, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 
 use crate::code::{CodeEvent, CodeSource, CodeView, OnDisk};
@@ -110,6 +113,7 @@ pub struct FileView {
     find_open: bool,
     /// origin's page on GitHub, looked up as the project opens; None off GitHub.
     web: Option<String>,
+    pinch: PinchZoom,
     focus: FocusHandle,
     _load: Task<()>,
     _web: Task<()>,
@@ -165,6 +169,7 @@ impl FileView {
             find: None,
             find_open: false,
             web: None,
+            pinch: PinchZoom::new(),
             focus: cx.focus_handle(),
             _load: Task::ready(()),
             _web: Task::ready(()),
@@ -1149,7 +1154,18 @@ impl Render for FileView {
                 Content::Text { svg: Some(s), .. } if self.mode == Mode::Preview => {
                     s.clone().into_any_element()
                 }
-                Content::Text { code, .. } => code.clone().into_any_element(),
+                Content::Text { code, .. } => div()
+                    .id("file-code")
+                    .size_full()
+                    .on_pinch(cx.listener(|this, e: &PinchEvent, _, cx| {
+                        cx.stop_propagation();
+                        let dir = this.pinch.step(e);
+                        if dir != 0 {
+                            Settings::step_code_font(cx, dir);
+                        }
+                    }))
+                    .child(code.clone())
+                    .into_any_element(),
             };
         let path = self.source.path().to_string();
         let ws = self.workspace.clone();
@@ -1214,5 +1230,80 @@ impl Render for FileView {
                             .map(|f| div().absolute().top_2().right_4().child(f.bar.clone())),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+
+    use gpui_kit::{TestAppContext, VisualTestContext, point};
+
+    use super::*;
+
+    struct PinchHost {
+        _ws: Entity<Workspace>,
+        view: Entity<FileView>,
+        leaked: Rc<Cell<usize>>,
+    }
+
+    impl Render for PinchHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let leaked = self.leaked.clone();
+            div()
+                .size_full()
+                .on_pinch(move |_: &PinchEvent, _, _| leaked.set(leaked.get() + 1))
+                .child(self.view.clone())
+        }
+    }
+
+    #[gpui_kit::test]
+    fn trackpad_pinch_scales_code_font_on_text_file_and_stops_propagation(cx: &mut TestAppContext) {
+        let dir = gitviber_ui::test_support::config_dir("file-view-pinch");
+        let file = dir.join("sample.rs");
+        std::fs::write(&file, "fn main() {\n    println!(\"hi\");\n}\n").unwrap();
+        cx.update(gitviber_ui::init);
+        let ws = cx.update(|cx| cx.new(Workspace::new));
+        let leaked = Rc::new(Cell::new(0usize));
+        let path = file.to_string_lossy().into_owned();
+        let handle = cx.add_window(|window, cx| {
+            Workspace::register_window(&ws, window, cx);
+            let view =
+                cx.new(|cx| FileView::new(ws.downgrade(), FileSource::External(path), window, cx));
+            let host = cx.new(|_| PinchHost {
+                _ws: ws.clone(),
+                view,
+                leaked: leaked.clone(),
+            });
+            gpui_kit::base::Root::new(host, window, cx)
+        });
+        let cx = VisualTestContext::from_window(*handle, cx).into_mut();
+        for _ in 0..4 {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        let size = |cx: &mut VisualTestContext| cx.update(|_, cx| Settings::get(cx).code_font_size);
+        let pinch = |delta: f32, cx: &mut VisualTestContext| {
+            cx.simulate_event(PinchEvent {
+                position: point(px(300.), px(250.)),
+                delta,
+                ..Default::default()
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked();
+        };
+        let before = size(cx);
+        pinch(0.05, cx);
+        assert_eq!(size(cx), before, "below deadzone");
+        pinch(0.05, cx);
+        assert_eq!(size(cx), before + 0.5, "code font stepped up");
+        pinch(-0.1, cx);
+        assert_eq!(size(cx), before, "code font stepped back down");
+        assert_eq!(
+            leaked.get(),
+            0,
+            "pinch stopped at code container so workspace won't double-zoom"
+        );
+        cx.update(|_, cx| Settings::step_code_font(cx, 0));
     }
 }

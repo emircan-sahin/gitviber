@@ -74,6 +74,159 @@ fn slider_row(slider: &Entity<SliderState>, label: String, disabled: bool) -> An
         .into_any_element()
 }
 
+/// Reading body size in pixels (`reading_code_size() * 4 / 3`, matching `markdown::reading`),
+/// formatted cleanly without trailing `.0`.
+fn reading_px_label(s: &Settings) -> String {
+    let body = s.reading_code_size() * 4.0 / 3.0;
+    let rounded = (body * 10.0).round() / 10.0;
+    if (rounded - rounded.round()).abs() < 0.05 {
+        format!("{:.0}", rounded.round())
+    } else {
+        format!("{rounded:.1}")
+    }
+}
+
+/// Stepper for rendered Markdown & vault note text size, backed by `Settings::step_reading_size`.
+fn reading_size_row(id: &'static str, title: &str, hint: super::shell::Hint) -> Row {
+    Row::new(title.to_string(), move |_, _, cx| {
+        let s = Settings::get(cx);
+        let code_size = s.reading_code_size();
+        let label = reading_px_label(s);
+        let t = cx.app_theme();
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(
+                Button::new((id, 0usize))
+                    .small()
+                    .label("−")
+                    .disabled(code_size <= CODE_FONT_MIN)
+                    .on_click(|_, _, cx| Settings::step_reading_size(cx, -1)),
+            )
+            .child(
+                div()
+                    .w(px(40.))
+                    .text_center()
+                    .font_family(t.fonts.code.clone())
+                    .text_size(rems(0.75))
+                    .child(label),
+            )
+            .child(
+                Button::new((id, 1usize))
+                    .small()
+                    .label("+")
+                    .disabled(code_size >= CODE_FONT_MAX)
+                    .on_click(|_, _, cx| Settings::step_reading_size(cx, 1)),
+            )
+            .into_any_element()
+    })
+    .description(hint)
+    .on_reset(
+        |cx| Settings::get(cx).reading_font_offset != 0.0,
+        |cx| Settings::step_reading_size(cx, 0),
+    )
+}
+
+/// All zoom and text size controls in one place so users can scale the interface, code/diffs,
+/// terminals and reading views without hunting across pages.
+fn zoom_and_text_size() -> Group {
+    Group::new().title("Zoom & Text Size").items([
+        segmented(
+            "ui-scale",
+            "App zoom",
+            with_keys(
+                "Scales the whole interface — tabs, sidebars, pull requests, issues and menus. \
+                 Pinch on the trackpad to zoom too.",
+                &["view.zoomIn", "view.zoomOut", "view.zoomReset"],
+            ),
+            options(UI_SCALES, |z| format!("{:.0}%", z * 100.)),
+            |s| s.ui_scale.to_string(),
+            |s, v| s.ui_scale = v.parse().unwrap_or(s.ui_scale),
+        )
+        .keywords([
+            "interface scale",
+            "ui scale",
+            "zoom",
+            "text size",
+            "pull request",
+            "issue",
+            "sidebar",
+            "tabs",
+        ]),
+        stepper(
+            "appearance-code-size",
+            "Code & diff size",
+            with_keys(
+                "Code views and diffs. Pinch over code or a diff to adjust.",
+                &[
+                    "editor.fontZoomIn",
+                    "editor.fontZoomOut",
+                    "editor.fontZoomReset",
+                ],
+            ),
+            |s| s.code_font_size,
+            |s, v| s.code_font_size = v,
+            0.5,
+            CODE_FONT_MIN,
+            CODE_FONT_MAX,
+        )
+        .keywords([
+            "code font size",
+            "editor font size",
+            "diff font size",
+            "zoom",
+        ]),
+        stepper(
+            "appearance-terminal-size",
+            "Terminal size",
+            with_keys(
+                "Separate from code and diffs. Pinch over a terminal or use Ctrl+scroll.",
+                &[
+                    "terminal.fontZoomIn",
+                    "terminal.fontZoomOut",
+                    "terminal.fontZoomReset",
+                ],
+            ),
+            |s| s.terminal_font_size,
+            |s, v| s.terminal_font_size = v,
+            1.0,
+            TERMINAL_FONT_MIN,
+            TERMINAL_FONT_MAX,
+        )
+        .keywords(["terminal font size", "zoom"]),
+        reading_size_row(
+            "appearance-reading-size",
+            "Reading & Markdown size",
+            with_keys(
+                "Markdown previews and vault notes. Moves with Code & diff size until adjusted; \
+                 pinch to zoom.",
+                &["markdown.zoomIn", "markdown.zoomOut", "markdown.zoomReset"],
+            ),
+        )
+        .keywords([
+            "markdown font size",
+            "reading size",
+            "preview",
+            "vault",
+            "notes",
+            "zoom",
+        ]),
+        Row::new("Reset all sizes", |_, _, cx| {
+            let custom = Settings::get(cx).has_custom_sizes();
+            Button::new("reset-all-sizes")
+                .small()
+                .outline()
+                .label("Reset")
+                .disabled(!custom)
+                .on_click(|_, _, cx| Settings::reset_all_sizes(cx))
+                .into_any_element()
+        })
+        .description("Back to 100% app zoom and default code, terminal and reading sizes.")
+        .keywords(["reset zoom", "default size", "actual size"]),
+    ])
+}
+
 /// What Background blur stores when switched on: the old app's middle radius.
 const BLUR_ON: f32 = 20.;
 
@@ -200,17 +353,6 @@ pub fn appearance(w: &SettingsWindow, cx: &App) -> Page {
             |s| s.ui_font_weight.to_string(),
             |s, v| s.ui_font_weight = v.parse().unwrap_or(s.ui_font_weight),
         ),
-        segmented(
-            "ui-scale",
-            "Interface scale",
-            with_keys(
-                "Zooms the whole window. The code and terminal font sizes stay their own settings.",
-                &["view.zoomIn", "view.zoomOut", "view.zoomReset"],
-            ),
-            options(UI_SCALES, |z| format!("{:.0}%", z * 100.)),
-            |s| s.ui_scale.to_string(),
-            |s, v| s.ui_scale = v.parse().unwrap_or(s.ui_scale),
-        ),
         switch(
             "Projects in the sidebar",
             "List your projects at the top of the left panel, to switch with one click. The \
@@ -221,6 +363,7 @@ pub fn appearance(w: &SettingsWindow, cx: &App) -> Page {
     ]);
     let mut page = Page::new().groups([
         Group::new().title("Theme").items(theme),
+        zoom_and_text_size(),
         Group::new().title("Interface").items(interface),
     ]);
     // Last: set once, if ever.
@@ -316,7 +459,7 @@ pub fn editor(w: &SettingsWindow, cx: &App) -> Page {
             "code-size",
             "Font size",
             with_keys(
-                "",
+                "Also under Appearance → Zoom & Text Size. Pinch over code or a diff to adjust.",
                 &[
                     "editor.fontZoomIn",
                     "editor.fontZoomOut",
@@ -425,6 +568,18 @@ pub fn markdown(cx: &App) -> Page {
             |s, v| s.custom_reading_font = clean_font_name(v),
         ));
     }
+    markdown.push(
+        reading_size_row(
+            "markdown-reading-size",
+            "Text size",
+            with_keys(
+                "Also under Appearance → Zoom & Text Size. Moves with Code & diff size until \
+                 adjusted; pinch to zoom.",
+                &["markdown.zoomIn", "markdown.zoomOut", "markdown.zoomReset"],
+            ),
+        )
+        .keywords(["markdown font size", "reading size", "zoom"]),
+    );
     let layout = segmented(
         "markdown-width",
         "Width",
@@ -538,8 +693,8 @@ pub fn terminal(cx: &App) -> Page {
             "terminal-size",
             "Font size",
             with_keys(
-                "Separate from the code font size. With the terminal focused, the zoom keys or \
-                 Ctrl+scroll change it too.",
+                "Also under Appearance → Zoom & Text Size. Pinch over a terminal or use \
+                 Ctrl+scroll.",
                 &[
                     "terminal.fontZoomIn",
                     "terminal.fontZoomOut",
@@ -1375,5 +1530,42 @@ mod tests {
             permission_notice(true, Some(Permission::Prompt)).unwrap().1,
             Some("ask")
         );
+    }
+
+    #[test]
+    fn reading_size_labels_format_cleanly() {
+        let mut s = Settings::default();
+        assert_eq!(reading_px_label(&s), "18");
+        s.reading_font_offset = 0.5;
+        assert_eq!(reading_px_label(&s), "18.7");
+        s.reading_font_offset = 1.5;
+        assert_eq!(reading_px_label(&s), "20");
+    }
+
+    #[gpui_kit::test]
+    fn zoom_and_text_size_group_matches_all_expected_search_terms(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        gitviber_ui::test_support::config_dir("settings-zoom-search");
+        cx.update(gitviber_ui::init);
+        cx.update(|cx| {
+            for query in [
+                "interface scale",
+                "app zoom",
+                "pull request",
+                "code",
+                "diff",
+                "terminal",
+                "markdown",
+                "reading",
+                "reset all sizes",
+            ] {
+                let mut page = Page::new().group(zoom_and_text_size());
+                assert!(
+                    page.filter(query, cx),
+                    "expected Zoom & Text Size to match search query {query:?}"
+                );
+            }
+        });
     }
 }

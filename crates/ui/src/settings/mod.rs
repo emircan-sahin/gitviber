@@ -9,7 +9,7 @@ mod schema;
 
 use std::path::PathBuf;
 
-use gpui_kit::{App, Global};
+use gpui_kit::{App, Global, PinchEvent, TouchPhase};
 use serde_json::{Map, Value};
 
 pub use schema::*;
@@ -17,6 +17,51 @@ pub use schema::*;
 use crate::store;
 
 impl Global for Settings {}
+
+/// Trackpad pinch travel that makes one zoom step, matching the terminal and reading views.
+pub const PINCH_STEP: f32 = 0.08;
+
+/// Accumulates trackpad `PinchEvent` deltas into discrete zoom steps (`-1`, `0`, or `1`),
+/// ignoring micro-pinches below [`PINCH_STEP`] and resetting cleanly between gestures.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PinchZoom {
+    travel: f32,
+}
+
+impl PinchZoom {
+    pub const fn new() -> Self {
+        Self { travel: 0.0 }
+    }
+
+    /// Feeds one pinch event and returns the zoom direction (`1` zoom in, `-1` zoom out, `0` none).
+    pub fn step(&mut self, event: &PinchEvent) -> i32 {
+        match event.phase {
+            TouchPhase::Started => {
+                self.travel = 0.0;
+            }
+            TouchPhase::Cancelled => {
+                self.travel = 0.0;
+                return 0;
+            }
+            TouchPhase::Moved | TouchPhase::Ended => {}
+        }
+        if !event.delta.is_finite() {
+            return 0;
+        }
+        let travel = self.travel + event.delta;
+        let dir = if travel.abs() >= PINCH_STEP {
+            self.travel = 0.0;
+            if travel > 0.0 { 1 } else { -1 }
+        } else {
+            self.travel = travel;
+            0
+        };
+        if matches!(event.phase, TouchPhase::Ended) {
+            self.travel = 0.0;
+        }
+        dir
+    }
+}
 
 impl Settings {
     pub fn get(cx: &App) -> &Settings {
@@ -91,6 +136,26 @@ impl Settings {
             } else {
                 s.terminal_font_size + dir as f32
             }
+        });
+    }
+
+    /// Whether any zoom or text size setting differs from its default.
+    pub fn has_custom_sizes(&self) -> bool {
+        let d = Settings::default();
+        self.ui_scale != d.ui_scale
+            || self.code_font_size != d.code_font_size
+            || self.terminal_font_size != d.terminal_font_size
+            || self.reading_font_offset != d.reading_font_offset
+    }
+
+    /// Resets app zoom, code/diff, terminal and reading text sizes to their defaults.
+    pub fn reset_all_sizes(cx: &mut App) {
+        let d = Settings::default();
+        Settings::update(cx, |s| {
+            s.ui_scale = d.ui_scale;
+            s.code_font_size = d.code_font_size;
+            s.terminal_font_size = d.terminal_font_size;
+            s.reading_font_offset = d.reading_font_offset;
         });
     }
 
@@ -430,5 +495,56 @@ mod tests {
         assert_eq!(reset.ui_scale, 1.0);
         assert_eq!(reset.sign_off_repos, vec!["/r".to_string()]);
         assert_eq!(reset.clone_parent.as_deref(), Some("/c"));
+    }
+
+    #[test]
+    fn pinch_zoom_accumulates_past_deadzone_and_resets_between_gestures() {
+        let ev = |delta, phase| PinchEvent {
+            delta,
+            phase,
+            ..Default::default()
+        };
+        let mut p = PinchZoom::new();
+        assert_eq!(p.step(&ev(0.05, TouchPhase::Moved)), 0);
+        assert_eq!(p.step(&ev(0.04, TouchPhase::Moved)), 1);
+        // Leftover travel cleared after stepping; micro-pinch alone does nothing.
+        assert_eq!(p.step(&ev(-0.05, TouchPhase::Moved)), 0);
+        assert_eq!(p.step(&ev(-0.04, TouchPhase::Moved)), -1);
+        // Gesture ending clears partial travel so a later micro-pinch doesn't inherit it.
+        assert_eq!(p.step(&ev(0.05, TouchPhase::Moved)), 0);
+        assert_eq!(p.step(&ev(0.0, TouchPhase::Ended)), 0);
+        assert_eq!(p.step(&ev(0.05, TouchPhase::Started)), 0);
+        assert_eq!(p.step(&ev(0.0, TouchPhase::Cancelled)), 0);
+        assert_eq!(p.step(&ev(0.05, TouchPhase::Moved)), 0);
+        // Non-finite delta is ignored.
+        assert_eq!(p.step(&ev(f32::NAN, TouchPhase::Moved)), 0);
+    }
+
+    #[gpui_kit::test]
+    fn reset_all_sizes_restores_all_zoom_and_font_sizes_only(cx: &mut gpui_kit::TestAppContext) {
+        crate::test_support::config_dir("settings-reset-sizes");
+        cx.update(init);
+        assert!(!cx.update(|cx| Settings::get(cx).has_custom_sizes()));
+        cx.update(|cx| {
+            Settings::update(cx, |s| {
+                s.ui_scale = 1.3;
+                s.code_font_size = 16.0;
+                s.terminal_font_size = 18.0;
+                s.reading_font_offset = 2.0;
+                s.word_wrap = true;
+            });
+        });
+        assert!(cx.update(|cx| Settings::get(cx).has_custom_sizes()));
+        cx.update(Settings::reset_all_sizes);
+        cx.update(|cx| {
+            let s = Settings::get(cx);
+            let d = Settings::default();
+            assert!(!s.has_custom_sizes());
+            assert_eq!(s.ui_scale, d.ui_scale);
+            assert_eq!(s.code_font_size, d.code_font_size);
+            assert_eq!(s.terminal_font_size, d.terminal_font_size);
+            assert_eq!(s.reading_font_offset, d.reading_font_offset);
+            assert!(s.word_wrap, "non-size settings stay untouched");
+        });
     }
 }

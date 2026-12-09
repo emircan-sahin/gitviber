@@ -592,7 +592,7 @@ impl PullFileView {
             .flex_none()
             .items_center()
             .gap(px(6.))
-            .h(px(28.))
+            .h(px(28. * t.ui_scale))
             .px(px(12.))
             .bg(t.panel)
             .border_b_1()

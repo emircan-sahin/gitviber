@@ -687,6 +687,7 @@ impl Render for CanvasView {
                 }
             }))
             .on_pinch(cx.listener(|this, e: &PinchEvent, window, cx| {
+                cx.stop_propagation();
                 let (x, y) = this.local(e.position);
                 this.zoom_at((1. + e.delta as f64).max(0.1), x, y, window, cx);
             }))
