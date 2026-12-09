@@ -4,7 +4,7 @@ GitViber is early and has one maintainer, so small and focused lands much faster
 
 ## Get it running
 
-You need macOS 13+ or Linux, [rustup](https://rustup.rs) and git. `rust-toolchain.toml` pins the Rust version (1.99, which GPUI needs), and rustup installs it on the first build. On macOS, Xcode or its Command Line Tools (`xcode-select --install`) bring the compiler and the SDK. The [GitHub CLI](https://cli.github.com) is optional; it's the easiest way to sign in for the pull request features.
+You need macOS 13+ or Linux, [rustup](https://rustup.rs) and git. `rust-toolchain.toml` pins the Rust version (1.100, which GPUI needs), and rustup installs it on the first build. On macOS, Xcode or its Command Line Tools (`xcode-select --install`) bring the compiler and the SDK. The [GitHub CLI](https://cli.github.com) is optional; it's the easiest way to sign in for the pull request features.
 
 On Linux, install the libraries GPUI and the clipboard build against first. On Debian and Ubuntu (what CI runs):
 

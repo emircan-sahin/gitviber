@@ -11,12 +11,7 @@ pub fn diff_pair(
     whitespace: Option<String>,
 ) -> Res<git::DiffPair> {
     core.in_repo(move |r| {
-        // A plain folder has no HEAD: the file against itself, so no line shows as added.
-        let pair_kind = if kind == "worktree" && git::outside_repo(r) {
-            "files"
-        } else {
-            kind.as_str()
-        };
+        let pair_kind = plain_folder_kind(r, &kind);
         git::diff_pair(
             r,
             pair_kind,
@@ -34,6 +29,15 @@ pub fn diff_pair(
     })
 }
 
+/// A plain folder has no HEAD: its file against itself, so nothing shows as added.
+fn plain_folder_kind<'a>(repo: &std::path::Path, kind: &'a str) -> &'a str {
+    if kind == "worktree" && git::outside_repo(repo) {
+        "files"
+    } else {
+        kind
+    }
+}
+
 /// Raw bytes: a video can be large.
 pub fn media(
     core: &Core,
@@ -47,7 +51,7 @@ pub fn media(
     core.in_repo(move |r| {
         git::media(
             r,
-            &kind,
+            plain_folder_kind(r, &kind),
             &path,
             old_path.as_deref(),
             sha.as_deref(),
@@ -74,7 +78,8 @@ pub fn media_file(
         } else {
             &path
         };
-        if git::side_on_disk(&kind, sha.as_deref(), base.as_deref(), original)? {
+        let kind = plain_folder_kind(r, &kind);
+        if git::side_on_disk(kind, sha.as_deref(), base.as_deref(), original)? {
             return Ok(fs::resolve(r, side)?.to_string_lossy().into_owned());
         }
         let name = std::path::Path::new(side)
@@ -82,7 +87,7 @@ pub fn media_file(
             .map_or("file".into(), |n| n.to_string_lossy().into_owned());
         let bytes = git::media(
             r,
-            &kind,
+            kind,
             &path,
             old_path.as_deref(),
             sha.as_deref(),

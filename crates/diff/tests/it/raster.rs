@@ -136,6 +136,26 @@ fn both_sides_zoom_and_move_together_and_go_crisp(cx: &mut TestAppContext) {
     assert_eq!(view.read_with(cx, |v, _| v.zoom().scale), Some(1.));
 }
 
+/// The test window, as the app's, draws again only when a view asks: the first paint, which is
+/// when a side's room is known, must ask, or nothing is decoded until some other change redraws.
+#[gpui::test]
+fn an_image_is_decoded_without_anything_else_redrawing(cx: &mut TestAppContext) {
+    let dir = repo(
+        "first",
+        &png(400, 300, RED, GREEN),
+        &png(400, 300, RED, BLUE),
+    );
+    setup(cx, &dir);
+    let (view, cx) = window_with(cx, |_, cx| {
+        cx.new(|cx| ImageCompare::new(DiffSource::new(Compare::Unstaged, "a.png"), cx))
+    });
+    for _ in 0..3 {
+        cx.executor().advance_clock(Duration::from_millis(200));
+        cx.run_until_parked();
+    }
+    assert!(view.read_with(cx, |v, _| v.held().iter().all(Option::is_some)));
+}
+
 struct Host(Option<Entity<ImageCompare>>);
 
 impl Render for Host {

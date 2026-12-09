@@ -130,6 +130,64 @@ fn a_reader_gives_the_images_instead_of_the_disk(cx: &mut TestAppContext) {
     cx.update(|_, cx| cx.assert_no_new_leaks(&snapshot));
 }
 
+/// The document read again reads the images that changed on disk since, or failed, again.
+#[gpui_kit::test]
+fn a_reload_reads_changed_images_again(cx: &mut TestAppContext) {
+    gitviber_ui::test_support::config_dir("markdown-test");
+    cx.update(gitviber_ui::init);
+    let root = std::env::temp_dir().join(format!("gitviber-md-reload-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let write = |name: &str, side: u32| {
+        image::DynamicImage::new_rgba8(side, side)
+            .save(root.join(name))
+            .unwrap()
+    };
+    write("same.png", 4);
+    write("changed.png", 4);
+    _ = std::fs::remove_file(root.join("missing.png"));
+    let (host, cx) = cx.add_window_view(|_, _| Host(None));
+    let doc = "![a](same.png)\n\n![b](changed.png)\n\n![c](missing.png)\n";
+    let view = cx.update(|window, cx| {
+        let base = MarkdownBase::file(root.clone(), "notes.md");
+        let view = cx.new(|cx| MarkdownView::new(doc, base, window, cx));
+        host.update(cx, |h, cx| {
+            h.0 = Some(view.clone().into());
+            cx.notify();
+        });
+        view
+    });
+    let shown = |cx: &mut gpui_kit::VisualTestContext| {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        view.read_with(cx, |v, cx| {
+            let images = v.images().read(cx);
+            (images.len(), images.loaded())
+        })
+    };
+    assert_eq!(shown(cx), (3, 2));
+    write("changed.png", 8);
+    write("missing.png", 4);
+    view.update(cx, |v, cx| {
+        v.set_source(doc, cx);
+        assert_eq!(
+            v.images().read(cx).len(),
+            1,
+            "only the unchanged image stays"
+        );
+    });
+    assert_eq!(shown(cx), (3, 3));
+    drop(view);
+    cx.update(|window, cx| {
+        host.update(cx, |h, cx| {
+            h.0 = None;
+            cx.notify();
+        });
+        window.draw(cx).clear(cx);
+    });
+    _ = std::fs::remove_dir_all(&root);
+}
+
 /// Bytes allocated and not freed, for the test below: the shaped text a closed document leaves in
 /// gpui-base's frame-to-frame table is invisible to the leak detector (no entity holds it).
 struct Counting;

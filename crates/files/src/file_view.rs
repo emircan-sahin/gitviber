@@ -1039,6 +1039,11 @@ impl FileView {
 }
 
 impl TabItem for FileView {
+    /// A PDF's or a video's native view is placed from its paint, which a cached frame skips.
+    fn cacheable(&self, cx: &App) -> bool {
+        !matches!(&self.content, Content::Media(m) if m.read(cx).is_native())
+    }
+
     fn tab_title(&self, _: &App) -> SharedString {
         let path = self.source.path();
         path.rsplit(['/', '\\'])

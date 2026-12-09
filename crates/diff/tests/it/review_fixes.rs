@@ -200,3 +200,22 @@ fn a_list_reordered_while_its_files_load_keeps_each_diff_with_its_file(cx: &mut 
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A text diff still being read when the view moves to an image isn't laid over the image.
+#[gpui::test]
+fn a_text_read_for_the_last_file_doesnt_land_on_an_image(cx: &mut TestAppContext) {
+    let dir = repo(
+        "image-after-text",
+        &[("a.txt", "one\n", "two\n"), ("b.png", "old", "new")],
+    );
+    setup(cx, &dir);
+    let (view, cx) = window_with(cx, |_, cx| {
+        cx.new(|cx| {
+            let mut view = DiffView::new(DiffSource::new(Compare::Unstaged, "a.txt"), cx);
+            view.set_source(DiffSource::new(Compare::Unstaged, "b.png"), cx);
+            view
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(view.read_with(cx, |v, _| v.counts()), None);
+}

@@ -59,12 +59,89 @@ pub fn send(title: &str, body: &str, target: Option<&str>) -> Result<(), String>
     if let Some(sent) = mac::send(title, body, target) {
         return sent;
     }
-    let _ = (title, body, target);
-    Err(UNPOSTED.into())
+    // No click comes back from the daemon here: a notification only tells.
+    let _ = target;
+    #[cfg(target_os = "linux")]
+    {
+        linux::send(title, body)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (title, body);
+        Err(UNPOSTED.into())
+    }
 }
 
-/// What `send` says where it can't post: off macOS, or outside an app bundle.
+/// What `send` says where it can't post: outside an app bundle, or on a platform with no sender.
 pub const UNPOSTED: &str = "Notifications are posted by the app here";
+
+/// The session's notification daemon (org.freedesktop.Notifications) through `gdbus`, which
+/// comes with GLib as the file-manager call in `launch::reveal` relies on.
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::process::Stdio;
+
+    /// A GVariant text string: gdbus parses its arguments as GVariant.
+    fn quoted(s: &str) -> String {
+        let escaped = s
+            .replace('\0', "")
+            .replace('\\', "\\\\")
+            .replace('\'', "\\'")
+            .replace('\n', "\\n")
+            .replace('\r', "\\r");
+        format!("'{escaped}'")
+    }
+
+    /// Daemons may read the body as markup: a commit message's `<` or `&` shows as written.
+    fn plain(s: &str) -> String {
+        s.replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+    }
+
+    pub fn send(title: &str, body: &str) -> Result<(), String> {
+        // Typed, so it marshals the same with or without the daemon's introspection.
+        let mut cmd = crate::launch::desktop_tool("gdbus");
+        cmd.args([
+            "call",
+            "--session",
+            "--dest=org.freedesktop.Notifications",
+            "--object-path=/org/freedesktop/Notifications",
+            "--method=org.freedesktop.Notifications.Notify",
+            "'GitViber'",
+            "uint32 0",
+            "'gitviber'",
+        ])
+        .args([quoted(title), quoted(&plain(body))])
+        .args(["@as []", "@a{sv} {}", "int32 -1"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+        let out = crate::process::spawn(&mut cmd)
+            .and_then(|c| c.wait_with_output())
+            .map_err(|e| format!("gdbus: {e}"))?;
+        if out.status.success() {
+            return Ok(());
+        }
+        let why = String::from_utf8_lossy(&out.stderr);
+        Err(format!("No notification daemon answered: {}", why.trim()))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        #[test]
+        fn text_is_quoted_for_gvariant() {
+            assert_eq!(
+                super::quoted("it's a\\b\r\nc\0d"),
+                "'it\\'s a\\\\b\\r\\ncd'"
+            );
+        }
+
+        #[test]
+        fn a_body_shows_markup_as_written() {
+            assert_eq!(super::plain("a <b> & c"), "a &lt;b&gt; &amp; c");
+        }
+    }
+}
 
 #[cfg(target_os = "macos")]
 mod mac {

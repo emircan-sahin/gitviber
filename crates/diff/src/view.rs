@@ -369,6 +369,9 @@ impl DiffView {
         self.find = None;
         self.caret = None;
         self.places = None;
+        // A lookup still running carries the last file's path and lines.
+        self._lookup = Task::ready(());
+        self._peek = Task::ready(());
         self.preview = None;
         self.preview_stale = true;
         self.markdown_preview = false;
@@ -710,11 +713,13 @@ impl DiffView {
 
     fn load(&mut self, cx: &mut Context<Self>) {
         self.fetch_web(cx);
+        // Also for an image: a text read still running for the last file is now old.
+        self.seq += 1;
         if let Some(image) = &self.image {
+            self._load = Task::ready(());
             image.update(cx, |i, cx| i.refresh(cx));
             return;
         }
-        self.seq += 1;
         let seq = self.seq;
         let (core, source, ws) = (
             self.core.clone(),
@@ -938,7 +943,9 @@ impl DiffView {
         {
             self.scroll.scroll_to(ix, a.offset, Place::Top);
         }
-        cx.notify();
+        // Measured while the list prepaints, when gpui drops a notify: told past the frame.
+        let me = cx.entity_id();
+        cx.defer(move |cx| cx.notify(me));
     }
 
     fn anchor(&self) -> Option<Anchor> {
@@ -2052,7 +2059,8 @@ impl DiffView {
             Some(preview::Preview::Svg(v)) => Some(v.read(cx).has_both()),
             _ => None,
         };
-        let image = self.image.is_some() || svg == Some(true);
+        // Swipe and onion skin need both versions: an added or a deleted image has one.
+        let image = self.image.as_ref().is_some_and(|v| v.read(cx).has_both()) || svg == Some(true);
         // An SVG's two versions stack or sit side by side as its lines would, unless laid over.
         let svg_layout = svg.is_some_and(|both| !both || o.image == ImageMode::Side);
         let layout_toggle = |cx: &mut Context<Self>| {
