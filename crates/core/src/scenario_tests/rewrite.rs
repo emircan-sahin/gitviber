@@ -387,13 +387,39 @@ fn tree(r: &Path) -> String {
     git(r, &["rev-parse", "HEAD^{tree}"])
 }
 /// `n` commits each adding its own file, subjects c0, c1, ...
+/// Built through `git fast-import` rather than `2n` separate git invocations.
 fn many(r: &Path, n: usize) {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+    let mut stream = String::with_capacity(n * 128);
     for i in 0..n {
-        let f = format!("f{i}.txt");
-        fs::write(r.join(&f), format!("{i}\n")).unwrap();
-        run(r, &["add", "--", &f]).unwrap();
-        run(r, &["commit", "-q", "-m", &format!("c{i}")]).unwrap();
+        let msg = format!("c{i}\n");
+        let body = format!("{i}\n");
+        let ts = 1_700_000_000 + i;
+        stream.push_str(&format!(
+            "commit refs/heads/main\n\
+             committer Test <test@example.com> {ts} +0000\n\
+             data {}\n{msg}\
+             M 100644 inline f{i}.txt\n\
+             data {}\n{body}\n",
+            msg.len(),
+            body.len(),
+        ));
     }
+    let mut child = Command::new("git")
+        .args(["fast-import", "--quiet"])
+        .current_dir(r)
+        .stdin(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(stream.as_bytes())
+        .unwrap();
+    assert!(child.wait().unwrap().success(), "git fast-import failed");
+    run(r, &["checkout", "-q", "-f", "HEAD"]).unwrap();
 }
 /// Subject -> sha for the whole branch.
 fn by_subject(r: &Path) -> std::collections::HashMap<String, String> {

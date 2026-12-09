@@ -111,7 +111,10 @@ fn holds_only_the_files_near_the_screen(cx: &mut TestAppContext) {
         let (loaded, top) = view.read_with(cx, |v, _| (v.loaded_count(), v.top_file()));
         most = most.max(loaded);
         // The last file is shorter than the window: at the end, the one before it is on top.
-        seen_last |= top.is_some_and(|t| t >= FILES - 2);
+        if top.is_some_and(|t| t >= FILES - 2) {
+            seen_last = true;
+            break;
+        }
     }
     assert!(seen_last, "never got to the last file");
     assert!(most > 0 && most <= 32, "held {most} files at once");

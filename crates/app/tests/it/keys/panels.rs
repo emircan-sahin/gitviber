@@ -680,15 +680,81 @@ fn run(preset: Preset, keys: &[Key], cx: &mut TestAppContext) -> usize {
     cases
 }
 
-/// Each panel key from each place, with its panel hidden, shown, and focused.
+/// Run the subset of `keys` targeting `slot`, so nextest executes each slot in parallel.
+fn run_slot(preset: Preset, keys: &[Key], slot: Slot, cx: &mut TestAppContext) -> usize {
+    let subset: Vec<Key> = keys
+        .iter()
+        .filter(|k| k.slot == slot)
+        .map(|k| Key {
+            keys: k.keys,
+            kind: k.kind,
+            slot: k.slot,
+            tab: k.tab,
+        })
+        .collect();
+    let expected: usize = subset
+        .iter()
+        .flat_map(|k| {
+            STARTS.iter().flat_map(move |&s| {
+                [State::Hidden, State::Shown, State::Focused]
+                    .into_iter()
+                    .filter(move |&st| want(k, s, st).is_some())
+            })
+        })
+        .count();
+    let got = run(preset, &subset, cx);
+    assert_eq!(got, expected);
+    got
+}
+
+#[test]
+fn panel_key_matrix_sizes() {
+    let count = |keys: &[Key]| -> usize {
+        keys.iter()
+            .flat_map(|k| {
+                assert!(matches!(k.slot, Slot::Left | Slot::Right | Slot::Bottom));
+                STARTS.iter().flat_map(move |&s| {
+                    [State::Hidden, State::Shown, State::Focused]
+                        .into_iter()
+                        .filter(move |&st| want(k, s, st).is_some())
+                })
+            })
+            .count()
+    };
+    assert_eq!(count(&VSCODE), 210, "the VS Code matrix's size");
+    assert_eq!(count(&CLASSIC), 186, "the Classic matrix's size");
+}
+
+/// Each panel key from each place, with its panel hidden, shown, and focused — split by slot so
+/// nextest runs the 210 VS Code and 186 Classic cases in parallel across workers.
 #[gpui::test]
-fn every_panel_key_works_from_everywhere(cx: &mut TestAppContext) {
-    assert_eq!(run(Preset::VsCode, &VSCODE, cx), 210, "the matrix's size");
+fn vscode_right_panel_keys_work_from_everywhere(cx: &mut TestAppContext) {
+    run_slot(Preset::VsCode, &VSCODE, Slot::Right, cx);
 }
 
 #[gpui::test]
-fn the_classic_panel_keys_work_the_same(cx: &mut TestAppContext) {
-    assert_eq!(run(Preset::Classic, &CLASSIC, cx), 186, "the matrix's size");
+fn vscode_left_panel_keys_work_from_everywhere(cx: &mut TestAppContext) {
+    run_slot(Preset::VsCode, &VSCODE, Slot::Left, cx);
+}
+
+#[gpui::test]
+fn vscode_bottom_panel_keys_work_from_everywhere(cx: &mut TestAppContext) {
+    run_slot(Preset::VsCode, &VSCODE, Slot::Bottom, cx);
+}
+
+#[gpui::test]
+fn classic_right_panel_keys_work_the_same(cx: &mut TestAppContext) {
+    run_slot(Preset::Classic, &CLASSIC, Slot::Right, cx);
+}
+
+#[gpui::test]
+fn classic_left_panel_keys_work_the_same(cx: &mut TestAppContext) {
+    run_slot(Preset::Classic, &CLASSIC, Slot::Left, cx);
+}
+
+#[gpui::test]
+fn classic_bottom_panel_keys_work_the_same(cx: &mut TestAppContext) {
+    run_slot(Preset::Classic, &CLASSIC, Slot::Bottom, cx);
 }
 
 /// Repeated presses alternate cleanly: a focus key in and back, a visibility key shown and hidden,

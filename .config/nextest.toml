@@ -5,3 +5,18 @@
 retries = 0
 # On a loaded machine the slowest tests take about two minutes; one still going at five is hung.
 slow-timeout = { period = "60s", terminate-after = 5 }
+
+# Start the longest tests first so they overlap with the rest instead of straggling at the end
+# (gitviber-terminal sorts last alphabetically and previously left other cores idle for ~45s).
+[[profile.default.overrides]]
+filter = '''
+  test(panes_get_only_their_input_and_paint_their_grid)
+  | test(a_long_scroll_keeps_memory_flat)
+  | test(holds_only_the_files_near_the_screen)
+  | test(keys::panels::)
+  | test(a_long_branch_with_picks_far_apart)
+  | test(closed_documents_leave_no_shaped_text_behind)
+  | test(zooming_a_document_keeps_its_memory_flat)
+  | test(a_large_image_opened_and_closed_again_and_again_keeps_nothing)
+'''
+priority = 100
