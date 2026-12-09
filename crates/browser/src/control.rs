@@ -107,6 +107,11 @@ Sessions
   session clear                The tab's own cookies and storage, gone
   session list                 Each saved session's name, origin, cookie count and age
   session delete <name>        A saved session gone. A session's name is one whatever its case
+  session import <name> <file|-> [--origin <url>] [--force] [--delete-source]
+                               Import cookies JSON exported from Chrome, Safari, Firefox, Edge,
+                               Brave, Arc (Cookie-Editor, EditThisCookie) or Playwright
+                               storageState, encrypted at rest with AES-256-GCM. --delete-source
+                               removes the plaintext file after saving
 
 Pages
   open <url> [-i | --snapshot] [-u]
@@ -609,6 +614,14 @@ pub enum Sessions {
     Clear,
     List,
     Delete(String),
+    /// Import browser cookies/storage JSON (Chrome, Safari, Firefox, Playwright, or native).
+    Import {
+        name: String,
+        source: String,
+        origin: Option<String>,
+        force: bool,
+        delete_source: bool,
+    },
 }
 
 /// Where a pointer command acts: an element by ref or CSS, or a point in the viewport (CSS px).
@@ -1302,12 +1315,51 @@ fn sessions(args: &[String]) -> Result<Sessions, String> {
         ["clear"] => Ok(Sessions::Clear),
         ["list"] => Ok(Sessions::List),
         ["delete", name] => Ok(Sessions::Delete(session_name(name)?)),
+        ["import", ref rest @ ..] => {
+            let (mut name, mut source, mut origin) = (None, None, None);
+            let (mut force, mut delete_source) = (false, false);
+            let mut it = rest.iter().copied();
+            while let Some(arg) = it.next() {
+                match arg {
+                    "--force" => force = true,
+                    "--delete-source" => delete_source = true,
+                    "--origin" => {
+                        let val = it.next().ok_or(USAGE)?;
+                        if val.starts_with('-') || origin.is_some() {
+                            return Err(USAGE.into());
+                        }
+                        origin = Some(val.to_string());
+                    }
+                    a if a == "-" && name.is_some() && source.is_none() => {
+                        source = Some(a.to_string());
+                    }
+                    a if !a.starts_with('-') && name.is_none() => name = Some(a),
+                    a if !a.starts_with('-') && source.is_none() => source = Some(a.to_string()),
+                    _ => return Err(USAGE.into()),
+                }
+            }
+            let name = session_name(name.ok_or(USAGE)?)?;
+            let source = source.ok_or(USAGE)?;
+            if source == "-" && delete_source {
+                return Err(
+                    "`--delete-source` only applies to a file path, not stdin (`-`).".into(),
+                );
+            }
+            Ok(Sessions::Import {
+                name,
+                source,
+                origin,
+                force,
+                delete_source,
+            })
+        }
         _ => Err(USAGE.into()),
     }
 }
 
 const USAGE: &str = "Usage: gitviber browser session save <name> [--force] [--indexeddb] | \
-                     load <name> | clear | list | delete <name>";
+                     load <name> | clear | list | delete <name> | \
+                     import <name> <file|-> [--origin <url>] [--force] [--delete-source]";
 
 /// `fill <ref|css> --secret <NAME>`'s variable, as the CLI reads it and the app parses it; None
 /// for a fill of text.

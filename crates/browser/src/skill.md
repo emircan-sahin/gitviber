@@ -50,10 +50,13 @@ Only when `GITVIBER_BROWSER_SOCKET` is set (a GitViber terminal); otherwise this
   `tab list` and `url` (text and `--json`).
 - **Showing pages (`--show`) & handoff (`tab show`):** Use `tab new <url> --show` only when the
   user asks to see/try a page, never for your own testing (opens active in a private session; max 3
-  open, 3 s apart). Whenever you hit a login, 2FA, CAPTCHA, passkey, or human-verification screen,
-  hand the tab off with `tab show [name] --reason "Sign in to continue" --wait`: it brings the tab
-  forward in private mode (no reads, actions, or network recording) and resumes once they click
-  "Done — give back to agent" — then run `session save <name>` if they want to reuse the login.
+  open, 3 s apart). Before asking the user to sign in again, check `session list` and reuse any
+  saved session with `tab new <name> <url> --session <name>` (or `session load <name>`). Whenever
+  you hit a login, 2FA, CAPTCHA, passkey, or human-verification screen, hand the tab off with
+  `tab show [name] --reason "Sign in to continue" --wait`: it brings the tab forward in private
+  mode (no reads, actions, or network recording), automatically saves the encrypted session as soon
+  as they click "Done — give back to agent", and updates it again on `tab close`. Users can also
+  import cookies JSON from Chrome/Safari/Firefox via `session import <name> <file.json> [--delete-source]`.
 - **Auth & secrets:** Never ask for passwords and never use `--shared` for third-party sign-ins.
   Use saved `session`s or `tab show --reason "Sign in to continue" --wait` for sign-ins. For
   project test credentials, pass secrets via `fill <ref> --secret <NAME>` from an exported env var,

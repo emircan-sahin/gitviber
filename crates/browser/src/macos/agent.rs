@@ -272,6 +272,11 @@ pub(super) fn user_took(id: &str) {
 /// None when it was theirs already.
 pub fn agent_give_back(app: &Handle, id: &str) -> Res<Option<String>> {
     main_thread()?;
+    let auto_save = ROUTES.with_borrow(|r| {
+        r.named(id)
+            .filter(|t| (t.handoff || t.shown) && !t.shared)
+            .map(|t| (t.route.root.clone(), t.name.clone()))
+    });
     let name = ROUTES.with_borrow_mut(|r| r.give_back(id));
     if name.is_some() {
         if let Some(v) = view(id) {
@@ -294,7 +299,12 @@ pub fn agent_give_back(app: &Handle, id: &str) -> Res<Option<String>> {
                 reason: None,
             },
         );
-        crate::agent::notify_handoff(id, crate::agent::HandoffDone::Returned);
+        let notified = crate::agent::notify_handoff(id, crate::agent::HandoffDone::Returned);
+        if !notified {
+            if let Some((root, tab_name)) = auto_save {
+                crate::agent::auto_save_soon(app.clone(), id.to_string(), root, tab_name);
+            }
+        }
     }
     Ok(name)
 }

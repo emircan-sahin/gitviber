@@ -95,7 +95,11 @@ fn run(args: Vec<String>) -> i32 {
         return print(&Reply::out(control::device_list()), cli.json);
     }
     let found = batch_args(&cmd, cli.args, piped).and_then(|args| {
-        let one = secret(&cmd, &args)?;
+        let one = if cmd == "session" && session_import_stdin(&args) {
+            Some(piped_import()?)
+        } else {
+            secret(&cmd, &args)?
+        };
         Ok((secrets(&cmd, &args)?, one, args))
     });
     let (secrets, secret, args) = match found {
@@ -177,6 +181,36 @@ fn secrets(cmd: &str, args: &[String]) -> Result<Vec<(String, String)>, String> 
 
 fn env_secret(name: &str) -> Result<String, String> {
     std::env::var(name).map_err(|_| format!("${name} isn't set in this shell: export it first"))
+}
+
+/// True when `session import <name> - ...` asks to read cookies JSON from stdin.
+fn session_import_stdin(args: &[String]) -> bool {
+    matches!(
+        control::parse_pane("session", args),
+        Some(Ok(control::Pane::Session(control::Sessions::Import {
+            source,
+            ..
+        }))) if source == "-"
+    )
+}
+
+/// Reads piped cookie JSON from stdin (capped at 16 MiB).
+fn piped_import() -> Result<String, String> {
+    use std::io::{IsTerminal, Read};
+    let stdin = std::io::stdin();
+    if stdin.is_terminal() {
+        return Err("Pipe JSON into `session import <name> -`, or pass a file path.".into());
+    }
+    const MAX: u64 = 16 << 20;
+    let mut text = String::new();
+    stdin
+        .take(MAX + 1)
+        .read_to_string(&mut text)
+        .map_err(|e| format!("Couldn't read stdin: {e}"))?;
+    if text.len() as u64 > MAX {
+        return Err("Import JSON is larger than 16 MiB.".into());
+    }
+    Ok(text)
 }
 
 /// A command's arguments; `batch -`'s, its lines from `stdin`. A batch with none fails at once:

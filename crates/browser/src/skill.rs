@@ -20,25 +20,24 @@ const HEAD: &str = "---\nname: gitviber-browser\n";
 const MARKER_START: &str = "<!-- managed by GitViber ";
 const MARKER_END: &str = "; edits are replaced -->";
 
-/// An agent that reads skills: its own folder under home, there only where it's installed, and the
-/// skill's file under home.
+/// An agent that reads skills: its own folder(s) under home, there only where it's installed, and
+/// the skill's file under home.
 struct Agent {
     name: &'static str,
-    dir: &'static str,
+    dirs: &'static [&'static str],
     file: &'static str,
 }
 
-// Codex reads ~/.agents/skills; its own ~/.codex/skills is deprecated (codex-rs/ext/skills
-// host_roots.rs, developers.openai.com/codex/skills).
+// Codex and Antigravity CLI both read ~/.agents/skills; Codex's own ~/.codex/skills is deprecated.
 const AGENTS: [Agent; 2] = [
     Agent {
         name: "Claude Code",
-        dir: ".claude",
+        dirs: &[".claude"],
         file: ".claude/skills/gitviber-browser/SKILL.md",
     },
     Agent {
-        name: "Codex",
-        dir: ".codex",
+        name: "Codex / Antigravity CLI",
+        dirs: &[".codex", ".gemini/antigravity-cli"],
         file: ".agents/skills/gitviber-browser/SKILL.md",
     },
 ];
@@ -198,7 +197,8 @@ fn sync_in(home: &Path, act: Act, text: &str) -> Vec<Target> {
     AGENTS
         .iter()
         .map(|a| {
-            let (status, error) = match place(&home.join(a.dir), &home.join(a.file), act, text) {
+            let installed = a.dirs.iter().any(|d| home.join(d).is_dir());
+            let (status, error) = match place(installed, &home.join(a.file), act, text) {
                 Ok(status) => (status, None),
                 Err(e) => (Status::Failed, Some(e.to_string())),
             };
@@ -237,8 +237,7 @@ fn found(file: &Path) -> std::io::Result<Found> {
     })
 }
 
-fn place(dir: &Path, file: &Path, act: Act, text: &str) -> std::io::Result<Status> {
-    let installed = dir.is_dir();
+fn place(installed: bool, file: &Path, act: Act, text: &str) -> std::io::Result<Status> {
     let had = found(file)?;
     let mine = owner(text).ok_or_else(|| Error::other("the skill's text has no marker"))?;
     let folder = file
@@ -539,10 +538,14 @@ mod tests {
             [Status::NoAgent, Status::NoAgent]
         );
         assert!(!h.join(".claude").exists() && !h.join(".agents").exists());
-        // Codex's skills live outside its folder: with ~/.agents there but no ~/.codex, still none.
+        // Codex/Antigravity skills live outside their folder: with ~/.agents there but neither
+        // ~/.codex nor ~/.gemini/antigravity-cli, still none; with Antigravity CLI alone, it writes.
         std::fs::create_dir(h.join(".agents")).unwrap();
         assert_eq!(sync_in(h, true, &text())[1].status, Status::NoAgent);
         assert!(!h.join(".agents/skills").exists());
+        std::fs::create_dir_all(h.join(".gemini/antigravity-cli")).unwrap();
+        assert_eq!(sync_in(h, true, &text())[1].status, Status::Written);
+        assert!(h.join(".agents/skills/gitviber-browser/SKILL.md").is_file());
     }
 
     #[cfg(unix)]

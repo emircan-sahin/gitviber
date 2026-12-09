@@ -53,6 +53,81 @@ fn option_key(k: &gpui::Keystroke) -> Option<char> {
     (held && matches!(c, 'c' | 'w' | 'r')).then_some(c)
 }
 
+/// The saved sessions menu: encrypted sessions for this repo, plus Chrome/Safari/Firefox JSON import.
+fn session_items(
+    mut menu: PopupMenu,
+    tab: &WeakEntity<BrowserTab>,
+    sessions: Option<&[(String, String, usize)]>,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let import_tab = tab.clone();
+    menu = menu
+        .item(
+            PopupMenuItem::new("Import Cookies JSON…").on_click(move |_, window, cx| {
+                let _ =
+                    import_tab.update(cx, |this, cx| this.import_session_from_dialog(window, cx));
+            }),
+        )
+        .separator()
+        .label(match sessions {
+            None => "Loading saved sessions…",
+            Some([]) => "No saved sessions yet (auto-saves on login handoff)",
+            Some(_) => "Saved sessions (AES-256-GCM)",
+        });
+    for (name, origin, cookies) in sessions.unwrap_or_default() {
+        let host = ::url::Url::parse(origin)
+            .ok()
+            .and_then(|u| u.host_str().map(String::from))
+            .unwrap_or_else(|| origin.clone());
+        let label = format!("{name}  ·  {host}  ({cookies} cookies)");
+        let sub_tab = tab.clone();
+        let name = name.clone();
+        let origin = origin.clone();
+        menu = menu.submenu(label, window, cx, move |sub, _, _| {
+            let open_tab = sub_tab.clone();
+            let open_url = origin.clone();
+            let copy_tab = sub_tab.clone();
+            let copy_cmd = format!("gitviber browser tab new {name} {origin} --session {name}");
+            let copy_name = name.clone();
+            let del_tab = sub_tab.clone();
+            let del_name = name.clone();
+            sub.item(
+                PopupMenuItem::new(format!("Open {origin}")).on_click(move |_, window, cx| {
+                    let _ = open_tab.update(cx, |this, cx| this.open_url(&open_url, window, cx));
+                }),
+            )
+            .item(
+                PopupMenuItem::new(format!("Copy `--session {copy_name}` command")).on_click(
+                    move |_, window, cx| {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy_cmd.clone()));
+                        let _ = copy_tab.update(cx, |this, cx| {
+                            this.toast(
+                                Toast::success(format!("Copied command for `{copy_name}`.")),
+                                window,
+                                cx,
+                            );
+                        });
+                    },
+                ),
+            )
+            .separator()
+            .item(
+                PopupMenuItem::new("Delete session").on_click(move |_, window, cx| {
+                    let _ = del_tab.update(cx, |this, cx| {
+                        this.delete_session(del_name.clone(), window, cx)
+                    });
+                }),
+            )
+        });
+    }
+    menu.separator().item(
+        PopupMenuItem::new("Clear Browsing Data…").on_click(|_, window, cx| {
+            window.dispatch_action(Box::new(gitviber_ui::keymap::browser::ClearData), cx);
+        }),
+    )
+}
+
 /// The ports menu: what this worktree's terminals serve, or that it's being read (None).
 fn port_items(
     mut menu: PopupMenu,
@@ -317,8 +392,6 @@ impl BrowserTab {
         let progress = state.as_ref().map_or(0.0, |s| s.progress);
         let insecure = state.as_ref().is_some_and(|s| s.insecure);
         let info = self.page_info(cx);
-        let taken = info.is_some_and(|p| p.taken);
-        let handoff = info.is_some_and(|p| p.handoff && p.taken && !p.released);
         let (errors, warnings) = info.map_or((0, 0), |p| (p.errors, p.warnings));
         let capture = Settings::get(cx).browser_console;
         let reload = if loading {
@@ -335,6 +408,28 @@ impl BrowserTab {
                 this.go(if hard { Go::HardReload } else { Go::Reload }, window, cx)
             }))
         };
+        let weak = cx.weak_entity();
+        let sessions_menu = icon_button(
+            "sessions",
+            IconName::Lock,
+            "Saved sessions (encrypted) & cookie import",
+        )
+        .dropdown_menu(move |menu, window, cx| {
+            let tab = weak.clone();
+            cx.spawn_in(window, async move |menu, cx| {
+                let Ok(read) = tab.update(cx, |tab, cx| tab.read_sessions(cx)) else {
+                    return;
+                };
+                let list = read.await;
+                let _ = menu.update_in(cx, |menu, window, cx| {
+                    menu.rebuild(window, cx, |menu, window, cx| {
+                        session_items(menu, &tab, Some(&list), window, cx)
+                    })
+                });
+            })
+            .detach();
+            session_items(menu, &weak, None, window, cx)
+        });
         let weak = cx.weak_entity();
         let ports_menu = icon_button("ports", IconName::Network, "Ports the terminals serve")
             .dropdown_menu(move |menu, window, cx| {
@@ -480,27 +575,6 @@ impl BrowserTab {
                         }),
                 )
             })
-            .when(taken && !handoff, |bar| {
-                bar.child(
-                    Button::new("give-back")
-                        .ghost()
-                        .xsmall()
-                        .icon(Icon::new(IconName::Bot))
-                        .label("Give back to agent")
-                        .tooltip("Its agents only read the page while it's yours")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            if let Some(handle) = handle() {
-                                if let Err(e) = crate::agent_give_back(handle, &this.saved.id) {
-                                    this.toast(
-                                        Toast::error(e).title("Could not give the tab back"),
-                                        window,
-                                        cx,
-                                    );
-                                }
-                            }
-                        })),
-                )
-            })
             .children(reader)
             .children(reader_text)
             .child(
@@ -548,6 +622,7 @@ impl BrowserTab {
                 .selected(self.saved.device.is_some())
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_device(window, cx))),
             )
+            .child(sessions_menu)
             .child(ports_menu)
             .child(
                 icon_button("external", IconName::ExternalLink, "Open in Browser")
@@ -579,13 +654,34 @@ impl BrowserTab {
 
     fn handoff_bar(&self, t: &AppTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let info = self.page_info(cx)?;
-        if !info.handoff || !info.taken || info.released {
+        if !info.taken || info.released {
             return None;
         }
-        let headline = match &info.handoff_reason {
-            Some(reason) => reason.clone(),
-            None if info.shown_by.is_some() => "Opened for you by an agent".to_string(),
-            None => "An agent handed this tab to you".to_string(),
+        let is_handoff = info.handoff;
+        let (icon, accent, headline, subtitle, button_id, button_label) = if is_handoff {
+            let headline = match &info.handoff_reason {
+                Some(reason) => reason.clone(),
+                None if info.shown_by.is_some() => "Opened for you by an agent".to_string(),
+                None => "An agent handed this tab to you".to_string(),
+            };
+            (
+                IconName::ShieldCheck,
+                t.primary,
+                headline,
+                "Private while yours — agent cannot read or record this tab; \
+                 login auto-saves encrypted on return",
+                "handoff-give-back",
+                "Done — give back to agent",
+            )
+        } else {
+            (
+                IconName::Bot,
+                t.modified,
+                "Agent paused — you have control of this tab".to_string(),
+                "The agent is waiting while you interact. Click Give back to resume.",
+                "give-back",
+                "Give back to agent",
+            )
         };
         Some(
             h_flex()
@@ -597,14 +693,9 @@ impl BrowserTab {
                 .py(px(5.))
                 .gap(px(8.))
                 .border_b_1()
-                .border_color(t.primary.opacity(0.35))
-                .bg(t.primary.opacity(0.08))
-                .child(
-                    Icon::new(IconName::ShieldCheck)
-                        .size(px(15.))
-                        .text_color(t.primary)
-                        .flex_none(),
-                )
+                .border_color(accent.opacity(0.35))
+                .bg(accent.opacity(0.08))
+                .child(Icon::new(icon).size(px(15.)).text_color(accent).flex_none())
                 .child(
                     v_flex()
                         .flex_1()
@@ -625,17 +716,15 @@ impl BrowserTab {
                                 .truncate()
                                 .text_size(px(11.))
                                 .text_color(t.muted_foreground)
-                                .child(
-                                    "Private while yours — agent cannot read or record this tab",
-                                ),
+                                .child(subtitle),
                         ),
                 )
                 .child(
-                    Button::new("handoff-give-back")
+                    Button::new(button_id)
                         .primary()
                         .xsmall()
                         .icon(Icon::new(IconName::Bot))
-                        .label("Done — give back to agent")
+                        .label(button_label)
                         .on_click(cx.listener(|this, _, window, cx| {
                             if let Some(handle) = handle() {
                                 if let Err(e) = crate::agent_give_back(handle, &this.saved.id) {

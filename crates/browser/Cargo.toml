@@ -24,6 +24,8 @@ serde_json.workspace = true
 url = "=2.5.8"
 # Saved sessions are kept by their repository's hash (sessions.rs); already in core.
 sha2 = "=0.10.9"
+# Saved sessions are encrypted at rest with AES-256-GCM (sessions.rs); already in the tree through rustls.
+ring = "=0.17.14"
 # The window's NSView, which the pages lie beside; already in the tree through gpui.
 raw-window-handle = "=0.6.2"
 

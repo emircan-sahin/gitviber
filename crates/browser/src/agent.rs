@@ -77,7 +77,7 @@ fn writes(r: &output::Request) -> bool {
     )
 }
 /// The page still this long counts as done redrawing.
-const QUIET: Duration = Duration::from_millis(100);
+const QUIET: Duration = Duration::from_millis(60);
 /// How long a full-page screenshot may take in all.
 const FULL_PAGE: Duration = Duration::from_secs(60);
 /// An eval's result, cut: an agent reads it.
@@ -95,6 +95,9 @@ const INDEXED_DB: &str = include_str!("scripts/indexeddb.js");
 /// The most of a page's IndexedDB a session keeps, as the JSON the script makes of its values; a
 /// database that doesn't fit is named when the session is saved, not saved in part.
 const INDEXED_DB_MAX: usize = 8 << 20;
+/// How long an agent action pauses when the user clicks or types in its tab before returning
+/// an error, giving them time to finish or click "Give back to agent" without breaking the flow.
+const USER_PAUSE_WAIT: Duration = Duration::from_secs(60);
 /// How long a page has to open its file chooser after the click that asks for it.
 const CHOOSER: Duration = Duration::from_secs(3);
 /// The page's viewport size, current scroll position, and max scroll on both axes, for the wheel.
@@ -121,7 +124,10 @@ fn command(app: &Handle, req: Request) -> Res<Reply> {
                 tabs(app, pty, root, req.tab, op, &req.cwd, req.reveal),
                 !shows,
             ),
-            Pane::Session(op) => (sessions(app, pty, root, req.tab, op), false),
+            Pane::Session(op) => (
+                sessions(app, pty, root, req.tab, op, &req.cwd, req.secret.as_deref()),
+                false,
+            ),
         };
         // What happened to the pane's tabs meanwhile, marked and cleaned as the rest (notes.rs).
         let told = if shows {
@@ -312,6 +318,11 @@ fn tabs(
             };
             if let Some((session, s)) = &saved {
                 more(&mut said, load(app, (id.clone(), Found::Made), s, session))?;
+                bind_session(&id, s);
+            } else if shelf(app, &root).is_ok_and(|sh| sh.exists(&name)) {
+                said.push(format!(
+                    "Saved session `{name}` exists: pass `--session {name}` or run `session load {name}` to reuse it."
+                ));
             }
             if let Some(url) = url {
                 let made = saved.is_none();
@@ -364,17 +375,23 @@ fn tabs(
             };
             match waiter.wait_timeout(timeout) {
                 Some(HandoffDone::Returned) => {
-                    let url = main(app, move |_| super::agent_page(&id))
-                        .ok()
-                        .map(|(page, _)| page.url)
-                        .filter(|u| !u.is_empty());
-                    Ok(Reply::out(match url {
-                        Some(url) => format!(
-                            "Returned by user at {url} (use `session save <name>` to reuse this \
-                             login)."
+                    let url = main(app, {
+                        let id = id.clone();
+                        move |_| super::agent_page(&id)
+                    })
+                    .ok()
+                    .map(|(page, _)| page.url)
+                    .filter(|u| !u.is_empty());
+                    let saved_note = auto_save_tab(app, &id, &root, &tab_name);
+                    Ok(Reply::out(match (url, saved_note) {
+                        (Some(url), Some((saved_name, summary))) => format!(
+                            "Returned by user at {url} — session auto-saved as `{saved_name}` ({summary})."
                         ),
-                        None => "Returned by user (use `session save <name>` to reuse this login)."
-                            .into(),
+                        (None, Some((saved_name, summary))) => format!(
+                            "Returned by user — session auto-saved as `{saved_name}` ({summary})."
+                        ),
+                        (Some(url), None) => format!("Returned by user at {url}."),
+                        (None, None) => "Returned by user.".into(),
                     }))
                 }
                 Some(HandoffDone::Closed) => Err(format!(
@@ -418,18 +435,34 @@ fn tabs(
             if let Some(name) = main(app, move |_| super::agent_users(&users))? {
                 return Err(control::users_tab(&name));
             }
+            // Auto-save refreshed cookies/storage for session-backed or handed-off tabs before closing.
+            let auto_saved = bound_session(&id)
+                .and_then(|session_name| auto_save_tab(app, &id, &root, &session_name));
             // After a command running on it, not through it.
             let queue = queue(&id);
             let _turn = take_turn(&queue, STEP)?;
             let gone = id.clone();
             let closed = main(app, move |app| super::agent_close_tab(app, &gone))?;
-            Ok(Reply::out(format!("Closed tab {closed}")))
+            Ok(Reply::out(match auto_saved {
+                Some((saved_name, _)) => {
+                    format!("Closed tab {closed} (session `{saved_name}` updated)")
+                }
+                None => format!("Closed tab {closed}"),
+            }))
         }
     }
 }
 
 /// `session …`, saved with the pane's repository; `to`: the tab the command goes to.
-fn sessions(app: &Handle, pty: u32, root: String, to: Option<String>, op: Sessions) -> Res<Reply> {
+fn sessions(
+    app: &Handle,
+    pty: u32,
+    root: String,
+    to: Option<String>,
+    op: Sessions,
+    cwd: &str,
+    stdin_json: Option<&str>,
+) -> Res<Reply> {
     let shelf_here = || shelf(app, &root);
     let tab = || {
         let (root, name) = (root.clone(), target(to)?);
@@ -443,11 +476,68 @@ fn sessions(app: &Handle, pty: u32, root: String, to: Option<String>, op: Sessio
             shelf_here()?.delete(&s)?;
             Ok(Reply::out(format!("Deleted session {s}")))
         }
+        Sessions::Import {
+            name,
+            source,
+            origin,
+            force,
+            delete_source,
+        } => {
+            let shelf = shelf_here()?;
+            let (raw, source_path) = if source == "-" {
+                let text = stdin_json.ok_or_else(|| {
+                    "Pipe JSON into `session import <name> -`, or pass a file path.".to_string()
+                })?;
+                (text.to_string(), None)
+            } else {
+                let path = std::path::Path::new(&source);
+                let resolved = if path.is_absolute() {
+                    path.to_path_buf()
+                } else {
+                    std::path::Path::new(cwd).join(path)
+                };
+                const MAX_IMPORT_BYTES: u64 = 16 << 20;
+                let meta = std::fs::metadata(&resolved)
+                    .map_err(|e| format!("Couldn't read {}: {e}", resolved.display()))?;
+                if !meta.is_file() {
+                    return Err(format!("{} isn't a regular file.", resolved.display()));
+                }
+                if meta.len() > MAX_IMPORT_BYTES {
+                    return Err("Import JSON is larger than 16 MiB.".into());
+                }
+                let text = std::fs::read_to_string(&resolved)
+                    .map_err(|e| format!("Couldn't read {}: {e}", resolved.display()))?;
+                (text, Some(resolved))
+            };
+            let (session, skipped) = sessions::parse_import_json(&raw, origin.as_deref(), now())?;
+            shelf.save(&name, &session, force)?;
+            let mut notes = Vec::new();
+            if skipped > 0 {
+                notes.push(format!("{skipped} invalid cookie entries skipped"));
+            }
+            if delete_source {
+                if let Some(path) = source_path {
+                    match std::fs::remove_file(&path) {
+                        Ok(()) => notes.push("deleted plaintext source file".into()),
+                        Err(e) => notes.push(format!("couldn't delete source file: {e}")),
+                    }
+                }
+            }
+            let suffix = if notes.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", notes.join("; "))
+            };
+            Ok(Reply::out(format!(
+                "Imported session {name} (encrypted at rest): {}.{suffix}",
+                summary(&session)
+            )))
+        }
         Sessions::Save(s, save) => {
             let shelf = shelf_here()?;
             let (id, found) = tab()?;
             // The user's tab holds the user's sign-ins: not saved for the agents.
-            let (session, left_out) = drive(app, id, found, |tab| {
+            let (session, left_out) = drive(app, id.clone(), found, |tab| {
                 tab.strict()?;
                 tab.yours()?;
                 let res = tab.session(save.indexeddb)?;
@@ -455,6 +545,7 @@ fn sessions(app: &Handle, pty: u32, root: String, to: Option<String>, op: Sessio
                 Ok(res)
             })?;
             shelf.save(&s, &session, save.force)?;
+            bind_session(&id, &s);
             Ok(Reply::out(format!(
                 "Saved session {s}: {}.{}",
                 summary(&session),
@@ -464,15 +555,17 @@ fn sessions(app: &Handle, pty: u32, root: String, to: Option<String>, op: Sessio
         Sessions::Load(s) => {
             let session = shelf_here()?.load(&s)?;
             let (id, found) = tab()?;
-            drive(app, id, found, |tab| {
+            let out = drive(app, id.clone(), found, |tab| {
                 tab.strict()?;
                 tab.yours()?;
                 tab.load_session(&s, &session)
-            })
-            .map(Reply::out)
+            })?;
+            bind_session(&id, &s);
+            Ok(Reply::out(out))
         }
         Sessions::Clear => {
             let (id, found) = tab()?;
+            clear_bound_session(&id);
             drive(app, id, found, |tab| {
                 tab.strict()?;
                 tab.yours()?;
@@ -524,6 +617,62 @@ struct Memory {
     secrets: Vec<(String, String)>,
     /// Optional answer text for `window.prompt()` set by `dialogs accept <text>`.
     prompt_text: Option<String>,
+    /// Saved session name bound to this tab (loaded, saved, or auto-saved after handoff),
+    /// so `tab close` can persist refreshed cookies without relying on the agent to remember.
+    session_name: Option<String>,
+}
+
+fn bind_session(id: &str, name: &str) {
+    remember(id, |m| {
+        m.session_name = Some(name.to_string());
+    });
+}
+
+fn bound_session(id: &str) -> Option<String> {
+    remember(id, |m| m.session_name.clone())
+}
+
+fn clear_bound_session(id: &str) {
+    remember(id, |m| {
+        m.session_name = None;
+    });
+}
+
+/// Best-effort automatic session save for a private agent tab (after handoff return or before
+/// `tab close`). Never touches `--shared` tabs, blank pages, or IndexedDB (avoids macOS keychain
+/// prompts). Returns `(saved_name, summary)` on success.
+fn auto_save_tab(
+    app: &Handle,
+    id: &str,
+    root: &str,
+    fallback_tab_name: &str,
+) -> Option<(String, String)> {
+    let shelf = shelf(app, root).ok()?;
+    let (session, _) = drive(app, id.to_string(), Found::Open, |tab| {
+        tab.strict()?;
+        tab.yours()?;
+        let own = tab.id.clone();
+        main(&tab.app, move |_| super::agent_own_store(&own))?;
+        let res = tab.session(false)?;
+        tab.strict()?;
+        Ok(res)
+    })
+    .ok()?;
+    if session.cookies.is_empty() && session.local.is_empty() && session.session.is_empty() {
+        return None;
+    }
+    let name = bound_session(id)
+        .unwrap_or_else(|| sessions::auto_session_name(fallback_tab_name, &session.origin));
+    shelf.save(&name, &session, true).ok()?;
+    bind_session(id, &name);
+    Some((name, summary(&session)))
+}
+
+/// Spawns a background auto-save when the user returns a non-`--wait` handoff tab via the UI.
+pub(crate) fn auto_save_soon(app: Handle, id: String, root: String, tab_name: String) {
+    std::thread::spawn(move || {
+        let _ = auto_save_tab(&app, &id, &root, &tab_name);
+    });
 }
 
 /// The tab's last few commands with the page as each left it, for the nudge out of a loop.
@@ -801,8 +950,8 @@ pub(crate) fn register_handoff_waiter(id: &str) -> HandoffWaiter {
     }
 }
 
-/// Wakes every `tab show --wait` waiting on tab `id`.
-pub(crate) fn notify_handoff(id: &str, outcome: HandoffDone) {
+/// Wakes every `tab show --wait` waiting on tab `id`. Returns true if any waiter was notified.
+pub(crate) fn notify_handoff(id: &str, outcome: HandoffDone) -> bool {
     let slots: Vec<Arc<HandoffSlot>> = {
         let mut table = handoff_waiters();
         table
@@ -812,13 +961,16 @@ pub(crate) fn notify_handoff(id: &str, outcome: HandoffDone) {
             .filter_map(|w| w.upgrade())
             .collect()
     };
+    let mut woke = false;
     for slot in slots {
         let mut guard = slot.outcome.lock().unwrap_or_else(PoisonError::into_inner);
         if guard.is_none() {
             *guard = Some(outcome);
             slot.cv.notify_all();
+            woke = true;
         }
     }
+    woke
 }
 
 /// Wakes every `tab show --wait` across all tabs (used on `close_all`).
@@ -1017,9 +1169,27 @@ impl Tab {
         }
     }
 
+    /// If the user clicked or typed in this tab (non-strict takeover), pause and wait for them
+    /// to click "Give back to agent" instead of immediately failing the agent's workflow.
+    fn wait_if_user_took(&self) -> Res<()> {
+        let Some(name) = self.users()? else {
+            return Ok(());
+        };
+        // Register the waiter first, then re-check ownership so a give-back in between isn't missed.
+        let waiter = register_handoff_waiter(&self.id);
+        if self.users()?.is_none() {
+            return Ok(());
+        }
+        match waiter.wait_timeout(USER_PAUSE_WAIT) {
+            Some(HandoffDone::Returned) => Ok(()),
+            Some(HandoffDone::Closed) | None => Err(control::users_tab(&name)),
+        }
+    }
+
     /// A command, refused unconditionally in strict private mode (including queued or in-flight
-    /// reads), refused on a user-taken tab if it acts, and failed if ownership changed meanwhile;
-    /// with `then`, the page's tree after it once it went to another page.
+    /// reads), paused when the user took over a non-strict tab until they click "Give back to
+    /// agent" (up to `USER_PAUSE_WAIT`), and failed if ownership changed mid-action; with `then`,
+    /// the page's tree after it once it went to another page.
     fn step(
         &self,
         cmd: Command,
@@ -1029,6 +1199,10 @@ impl Tab {
         reveal: bool,
     ) -> Res<(Reply, Meta)> {
         let acts = cmd.acts();
+        if acts {
+            self.strict()?;
+            self.wait_if_user_took()?;
+        }
         let ran = guard_step(
             acts,
             || self.strict(),
@@ -1369,7 +1543,7 @@ impl Tab {
         let start = Instant::now();
         let until = start + SETTLE;
         let mut answered = false;
-        std::thread::sleep(POLL / 2);
+        std::thread::sleep(Duration::from_millis(25));
         loop {
             let page = self.page()?.0;
             // A load the action started; one going on since before isn't the action's to await.

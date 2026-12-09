@@ -4,10 +4,10 @@
 /** How long an element gets to show, stop moving or come out from under another one. */
 const PATIENCE = 1000;
 
-// A page that draws no frames (out of sight, throttled) still moves on.
+// A page that draws no frames (out of sight, throttled) still moves on without stalling 50ms/step.
 const frame = () =>
   new Promise((done) => {
-    const late = setTimeout(done, 50);
+    const late = setTimeout(done, 20);
     window.requestAnimationFrame?.(() => {
       clearTimeout(late);
       done();
@@ -140,10 +140,42 @@ function covered(el, at) {
 }
 
 /**
+ * When `el`'s center is covered (commonly by a sticky/fixed top header or bottom bar), probes
+ * alternative points inside its visible rect `[left..right, high..low]` — including just below
+ * the covering element — and returns the first uncovered point that reaches `el`, or null.
+ */
+function uncoveredPoint(el, left, right, high, low, cover) {
+  const cx = (left + right) / 2;
+  const cy = (high + low) / 2;
+  const insetX = Math.min(8, (right - left) / 4);
+  const insetY = Math.min(8, (low - high) / 4);
+  const candidates = [];
+  if (cover && typeof cover !== "string" && cover.getBoundingClientRect) {
+    const cr = cover.getBoundingClientRect();
+    // Just below a sticky top header, or just above a sticky bottom bar.
+    if (cr.bottom + 4 < low && cr.bottom + 4 > high) candidates.push({ x: cx, y: cr.bottom + 4 });
+    if (cr.top - 4 > high && cr.top - 4 < low) candidates.push({ x: cx, y: cr.top - 4 });
+  }
+  candidates.push(
+    { x: cx, y: low - insetY },
+    { x: cx, y: high + insetY },
+    { x: left + insetX, y: cy },
+    { x: right - insetX, y: cy },
+    { x: left + insetX, y: low - insetY },
+    { x: right - insetX, y: low - insetY },
+  );
+  for (const p of candidates) {
+    if (p.x > left && p.x < right && p.y > high && p.y < low && !covered(el, p)) return p;
+  }
+  return null;
+}
+
+/**
  * Where a pointer acts on `el`, in the viewport's CSS px, once a person could: on the page,
  * visible, enabled (unless `enabled` is false), still from one frame to the next, and on top at
- * its middle (unless `hit` is false). Else why not, once PATIENCE is up. Every action, synthetic
- * or native, takes its point from here.
+ * its middle (or an uncovered part of its visible box if a sticky header overlaps the middle,
+ * unless `hit` is false). Else why not, once PATIENCE is up. Every action, synthetic or native,
+ * takes its point from here.
  */
 async function point(el, { enabled = true, hit = true } = {}) {
   const until = performance.now() + PATIENCE;
@@ -165,10 +197,16 @@ async function point(el, { enabled = true, hit = true } = {}) {
         const at = { x: (left + right) / 2, y: (high + low) / 2 };
         if (right <= left || low <= high) why = "is outside the viewport";
         else if (!hit || !(why = covered(el, at))) return at;
-        // In view under a fixed header or footer: the middle of the viewport is clear of it.
+        // In view under a fixed header or footer: first try scrolling to the middle of the viewport.
         else if (!centred && typeof why !== "string") {
           centred = true;
           centre(el);
+          // If the container is already at scrollTop=0, `centre` couldn't move it: fall back to an uncovered point.
+          const alt = uncoveredPoint(el, left, right, high, low, why);
+          if (alt) return alt;
+        } else if (typeof why !== "string") {
+          const alt = uncoveredPoint(el, left, right, high, low, why);
+          if (alt) return alt;
         }
       }
     }

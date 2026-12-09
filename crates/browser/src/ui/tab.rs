@@ -1415,6 +1415,133 @@ impl BrowserTab {
         cx.notify();
     }
 
+    /// Reads the saved encrypted sessions for this tab's repository off the UI thread:
+    /// `(name, origin, cookie_count)`.
+    fn read_sessions(&self, cx: &Context<Self>) -> Task<Vec<(String, String, usize)>> {
+        let root = self.root.clone();
+        let data = handle().and_then(|h| h.path().app_data_dir().ok());
+        cx.background_spawn(async move {
+            let Some(data) = data else {
+                return vec![];
+            };
+            let Ok(repo) = crate::sessions::repository(&root) else {
+                return vec![];
+            };
+            crate::Shelf::of(&data, &repo)
+                .list()
+                .into_iter()
+                .map(|(name, s)| (name, s.origin, s.cookies.len()))
+                .collect()
+        })
+    }
+
+    /// Opens a native file picker to import browser cookies JSON (Chrome, Safari, Firefox, Edge,
+    /// Brave, Arc, Playwright) and saves it encrypted with AES-256-GCM to this repository's shelf.
+    fn import_session_from_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(data) = handle().and_then(|h| h.path().app_data_dir().ok()) else {
+            self.toast(
+                Toast::error("App data folder isn't available.").title("Could not import session"),
+                window,
+                cx,
+            );
+            return;
+        };
+        let root = self.root.clone();
+        let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Import cookies JSON (Chrome, Safari, Firefox, Playwright)".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(paths))) = picked.await else {
+                return;
+            };
+            let Some(path) = paths.into_iter().next() else {
+                return;
+            };
+            let result: Result<(String, String, usize, usize), String> = cx
+                .background_spawn(async move {
+                    const MAX_IMPORT_BYTES: u64 = 16 << 20;
+                    let meta = std::fs::metadata(&path)
+                        .map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
+                    if !meta.is_file() {
+                        return Err("Selected path isn't a regular file.".into());
+                    }
+                    if meta.len() > MAX_IMPORT_BYTES {
+                        return Err("Import JSON is larger than 16 MiB.".into());
+                    }
+                    let text = std::fs::read_to_string(&path)
+                        .map_err(|e| format!("Couldn't read {}: {e}", path.display()))?;
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_secs());
+                    let (session, skipped) = crate::sessions::parse_import_json(&text, None, now)?;
+                    let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("t1");
+                    let name = crate::sessions::auto_session_name(stem, &session.origin);
+                    let repo = crate::sessions::repository(&root)?;
+                    crate::Shelf::of(&data, &repo).save(&name, &session, true)?;
+                    Ok((name, session.origin, session.cookies.len(), skipped))
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| match result {
+                Ok((name, origin, count, skipped)) => {
+                    let extra = if skipped > 0 {
+                        format!(" ({skipped} skipped)")
+                    } else {
+                        String::new()
+                    };
+                    this.toast(
+                        Toast::success(format!(
+                            "{count} cookies for {origin}, encrypted at rest{extra}"
+                        ))
+                        .title(format!("Imported session `{name}`")),
+                        window,
+                        cx,
+                    );
+                }
+                Err(e) => {
+                    this.toast(
+                        Toast::error(e).title("Could not import cookies JSON"),
+                        window,
+                        cx,
+                    );
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Deletes a saved session from this repository's shelf off the UI thread.
+    fn delete_session(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(data) = handle().and_then(|h| h.path().app_data_dir().ok()) else {
+            return;
+        };
+        let root = self.root.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let deleted = cx
+                .background_spawn(async move {
+                    let repo = crate::sessions::repository(&root)?;
+                    crate::Shelf::of(&data, &repo).delete(&name)?;
+                    Ok::<_, String>(name)
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| match deleted {
+                Ok(name) => this.toast(
+                    Toast::success(format!("Deleted saved session `{name}`.")),
+                    window,
+                    cx,
+                ),
+                Err(e) => this.toast(
+                    Toast::error(e).title("Could not delete session"),
+                    window,
+                    cx,
+                ),
+            });
+        })
+        .detach();
+    }
+
     /// Ask (↵) starts a session with it sent; Skip one with it waiting in the prompt box.
     fn send_ask(&mut self, send: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ask) = self.ask.take() else {

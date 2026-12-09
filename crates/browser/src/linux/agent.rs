@@ -311,6 +311,9 @@ pub(super) fn user_took(id: &str) {
 
 /// Tab `id` back to its agents from the user (`tab release`, or the tab's button).
 pub fn agent_give_back(app: &Handle, id: &str) -> Res<Option<String>> {
+    let auto_save = routes().lock().unwrap().named(id).and_then(|t| {
+        ((t.handoff || t.shown) && !t.shared).then(|| (t.route.root.clone(), t.name.clone()))
+    });
     let name = routes().lock().unwrap().give_back(id);
     if name.is_some() {
         if let Some(num) = super::num(id) {
@@ -333,7 +336,12 @@ pub fn agent_give_back(app: &Handle, id: &str) -> Res<Option<String>> {
                 reason: None,
             },
         );
-        crate::agent::notify_handoff(id, crate::agent::HandoffDone::Returned);
+        let notified = crate::agent::notify_handoff(id, crate::agent::HandoffDone::Returned);
+        if !notified {
+            if let Some((root, tab_name)) = auto_save {
+                crate::agent::auto_save_soon(app.clone(), id.to_string(), root, tab_name);
+            }
+        }
     }
     Ok(name)
 }
