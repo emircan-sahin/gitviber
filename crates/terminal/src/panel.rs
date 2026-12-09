@@ -2327,13 +2327,19 @@ impl TerminalPanel {
         let dots = if order.len() > 1 {
             let panes: Vec<_> = order
                 .iter()
-                .map(|&id| (self.look_of_pane(id), id == focused))
+                .enumerate()
+                .map(|(i, &id)| tab_dots::PaneDot {
+                    id,
+                    look: self.look_of_pane(id),
+                    focused: id == focused,
+                    label: lines.get(i).cloned().unwrap_or_default(),
+                })
                 .collect();
-            Some(tab_dots::split_dots(gid, &panes, cx))
+            Some(tab_dots::split_dots(gid, active, &panes, cx))
         } else {
             look.map(|l| attention::look_dot(l, cx))
         };
-        let dots = dots.map(|d| div().flex().items_center().child(d));
+        let dots = dots.map(|d| div().flex().h_full().items_center().child(d));
         let weak = cx.entity().downgrade();
         let alone = count == 1;
         let dragged = reorder::DraggedTerminal::new(gid, at, title.clone());
@@ -2344,6 +2350,7 @@ impl TerminalPanel {
         };
         div()
             .id(("terminal-tab", gid))
+            .debug_selector(move || format!("terminal-tab-{gid}"))
             .role(gpui::Role::Tab)
             .aria_label(aria)
             .aria_selected(active)
@@ -4479,6 +4486,188 @@ mod tests {
             p.close_pane(last, window, cx);
             assert!(p.divider.is_none());
         });
+
+        panel.update(cx, |p, cx| p.close_all(cx));
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+    }
+
+    /// The active tab's split dots clearly mark the focused pane with an aligned caret indicator
+    /// even when multiple panes are running/pulsing, track focus across 5 panes, respond to dot
+    /// clicks without shifting siblings, and follow closes and tab switches.
+    #[gpui::test]
+    fn active_pane_dot_indicator_tracks_focus_clicks_closes_and_tabs(cx: &mut TestAppContext) {
+        let (panel, _, cx) = beside(cx);
+        cx.simulate_resize(gpui::size(px(1200.), px(500.)));
+        let dir = std::env::temp_dir();
+        panel.update_in(cx, |p, window, cx| {
+            // Tab A: 5 panes.
+            p.open_terminal(dir.clone(), None, window, cx);
+            for _ in 0..4 {
+                p.split(Dir::Row, None, window, cx);
+            }
+            // Tab B: 3 panes.
+            p.open_terminal(dir.clone(), None, window, cx);
+            for _ in 0..2 {
+                p.split(Dir::Row, None, window, cx);
+            }
+        });
+        draw(cx);
+
+        let (tab_a, a_panes, tab_b, b_panes) = panel.read_with(cx, |p, _| {
+            let a = &p.tabs.groups[0];
+            let b = &p.tabs.groups[1];
+            (
+                a.id,
+                layout::pane_order(&a.layout),
+                b.id,
+                layout::pane_order(&b.layout),
+            )
+        });
+        assert_eq!(a_panes.len(), 5);
+        assert_eq!(b_panes.len(), 3);
+
+        // Give Tab A's panes mixed active/pulsing states (3 working, 1 waiting, 1 idle) so the
+        // test verifies the indicator works even when multiple dots are pulsing.
+        panel.update_in(cx, |p, window, cx| {
+            let states = [
+                Some(crate::agent::AgentState::Working),
+                Some(crate::agent::AgentState::Working),
+                Some(crate::agent::AgentState::Working),
+                Some(crate::agent::AgentState::Waiting),
+                None,
+            ];
+            for (&id, state) in a_panes.iter().zip(states) {
+                if let Some(slot) = p.panes.get_mut(&id) {
+                    slot.agent = state.map(|st| crate::agent::PaneAgent {
+                        name: "Claude Code".into(),
+                        command: None,
+                        session: None,
+                        cwd: None,
+                        state: Some(st),
+                    });
+                }
+            }
+            p.activate_group(tab_a, window, cx);
+            p.focus_pane(a_panes[0], cx);
+        });
+        draw(cx);
+
+        let bounds_of = |selector: String, cx: &mut VisualTestContext| {
+            cx.debug_bounds(Box::leak(selector.into_boxed_str()))
+        };
+        let all_ids: Vec<PaneId> = a_panes.iter().chain(&b_panes).copied().collect();
+        let assert_indicator =
+            |expected_tab: u64, expected_pane: PaneId, label: &str, cx: &mut VisualTestContext| {
+                let tab_b = bounds_of(format!("terminal-tab-{expected_tab}"), cx)
+                    .unwrap_or_else(|| panic!("{label}: tab {expected_tab} not drawn"));
+                let dot_b = bounds_of(format!("tab-pane-dot-{expected_pane}"), cx)
+                    .unwrap_or_else(|| panic!("{label}: dot for pane {expected_pane} not drawn"));
+                let ind_b = bounds_of(format!("tab-pane-active-indicator-{expected_pane}"), cx)
+                    .unwrap_or_else(|| {
+                        panic!("{label}: active indicator for pane {expected_pane} not drawn")
+                    });
+                // Aligned horizontally with the focused pane's dot and strictly inside the tab.
+                assert!(
+                    (f32::from(ind_b.center().x) - f32::from(dot_b.center().x)).abs() <= 1.0,
+                    "{label}: indicator x {:?} not aligned with dot x {:?}",
+                    ind_b.center().x,
+                    dot_b.center().x
+                );
+                assert!(
+                    ind_b.top() >= dot_b.center().y && ind_b.bottom() <= tab_b.bottom(),
+                    "{label}: indicator {:?} clipped or mispositioned in tab {:?}",
+                    ind_b,
+                    tab_b
+                );
+                // No other pane (on active or inactive tab) carries an active indicator.
+                for &id in &all_ids {
+                    if id != expected_pane {
+                        assert!(
+                            bounds_of(format!("tab-pane-active-indicator-{id}"), cx).is_none(),
+                            "{label}: stale active indicator shown for pane {id}"
+                        );
+                    }
+                }
+            };
+
+        // Record baseline x-centers for all 5 dots; focus changes must never shift neighbors.
+        let baseline_xs: Vec<f32> = a_panes
+            .iter()
+            .map(|id| {
+                f32::from(
+                    bounds_of(format!("tab-pane-dot-{id}"), cx)
+                        .unwrap()
+                        .center()
+                        .x,
+                )
+            })
+            .collect();
+
+        // Cycle focus through all 5 panes.
+        for (i, &id) in a_panes.iter().enumerate() {
+            panel.update(cx, |p, cx| p.focus_pane(id, cx));
+            draw(cx);
+            assert_indicator(tab_a, id, &format!("focus pane {i}"), cx);
+            let now_xs: Vec<f32> = a_panes
+                .iter()
+                .map(|id| {
+                    f32::from(
+                        bounds_of(format!("tab-pane-dot-{id}"), cx)
+                            .unwrap()
+                            .center()
+                            .x,
+                    )
+                })
+                .collect();
+            assert_eq!(
+                now_xs, baseline_xs,
+                "focusing pane {i} shifted sibling dots"
+            );
+        }
+
+        // Clicking pane 3's dot directly in the tab focuses pane 3 and moves the indicator there.
+        let dot_3 = bounds_of(format!("tab-pane-dot-{}", a_panes[2]), cx).unwrap();
+        cx.simulate_click(dot_3.center(), gpui::Modifiers::none());
+        draw(cx);
+        assert_eq!(
+            panel.read_with(cx, |p, _| p.active_group().unwrap().focused),
+            a_panes[2]
+        );
+        assert_indicator(tab_a, a_panes[2], "clicked 3rd dot", cx);
+
+        // Closing the focused 3rd pane moves the indicator to the newly focused remaining pane.
+        panel.update_in(cx, |p, window, cx| p.close_pane(a_panes[2], window, cx));
+        draw(cx);
+        let next_focused = panel.read_with(cx, |p, _| p.active_group().unwrap().focused);
+        assert_ne!(next_focused, a_panes[2]);
+        assert!(
+            bounds_of(format!("tab-pane-dot-{}", a_panes[2]), cx).is_none(),
+            "closed pane's dot must be removed"
+        );
+        assert_indicator(tab_a, next_focused, "after closing focused pane", cx);
+
+        // Switching to Tab B moves the active indicator to Tab B's focused pane and clears Tab A's.
+        panel.update_in(cx, |p, window, cx| {
+            p.activate_group(tab_b, window, cx);
+            p.focus_pane(b_panes[1], cx);
+            p.focus_active(window, cx);
+        });
+        draw(cx);
+        assert_indicator(tab_b, b_panes[1], "switched to Tab B", cx);
+
+        // Clicking a dot on inactive Tab A switches directly to Tab A and focuses that exact pane.
+        let inactive_dot = bounds_of(format!("tab-pane-dot-{}", a_panes[4]), cx).unwrap();
+        cx.simulate_click(inactive_dot.center(), gpui::Modifiers::none());
+        draw(cx);
+        assert_eq!(
+            panel.read_with(cx, |p, _| (
+                p.tabs.active,
+                p.active_group().unwrap().focused
+            )),
+            (Some(tab_a), a_panes[4])
+        );
+        assert_indicator(tab_a, a_panes[4], "clicked dot on inactive Tab A", cx);
 
         panel.update(cx, |p, cx| p.close_all(cx));
         cx.update(|window, _| window.remove_window());
