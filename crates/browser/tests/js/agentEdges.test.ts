@@ -407,3 +407,58 @@ test("a full page's tile waits for the images in view that are still coming, but
   assert.equal(asked, 5, "waited for the one in view, and for it alone");
   await run(p, { cmd: "tile", step: "end" });
 });
+
+test("focus, aria-labelledby, aria-controls, dialogs and press reach into open shadow roots", async () => {
+  const innerLabel = el("span", { id: "s-lbl" }, ["Search query"], { id: "s-lbl" });
+  const innerInput = input("text", { id: "s-in" });
+  innerInput.getAttribute = (k: string) => ({ type: "text", "aria-labelledby": "s-lbl" }[k] ?? null);
+  const innerMenu = el("div", { id: "s-menu" }, [el("button", {}, ["Item 1"])], { id: "s-menu" });
+  const toggle = el("button", { "aria-controls": "s-menu", "aria-expanded": "false" }, ["Menu"], { id: "s-btn" });
+  const modal = el("dialog", { open: "" }, [el("button", {}, ["Close"])], { id: "s-dlg" });
+  const shadow: Record<string, any> = {
+    childNodes: [innerLabel, innerInput, toggle, innerMenu],
+    activeElement: null as Node | null,
+    host: null as Node | null,
+    getElementById: (id: string) => shadow.childNodes.find((n: Node) => n.id === id) ?? null,
+    querySelectorAll: (css: string) => (css === "*" ? shadow.childNodes : css.includes("dialog") ? shadow.childNodes.filter((n: Node) => n.localName === "dialog" && n.hasAttribute("open")) : []),
+  };
+  const host = el("x-search", {}, [], { id: "search-host", shadowRoot: shadow });
+  shadow.host = host;
+  for (const n of shadow.childNodes) {
+    n.parentNode = shadow as unknown as Node;
+    n.getRootNode = () => shadow;
+  }
+  const p = page([host]);
+  host.focus = () => {
+    p.document.activeElement = host;
+    shadow.activeElement = innerInput;
+  };
+  p.document.querySelectorAll = (css: string) => (css === "*" ? [host] : css === "iframe" ? [] : [find(p.document.body, css)].filter(Boolean));
+  (p.document as any).addEventListener = () => {};
+  (p.document as any).removeEventListener = () => {};
+
+  // focus() succeeds on a web component whose real <input> lives in its shadow root, and marks it single-line.
+  const focused = await run(p, { cmd: "focus", target: "#search-host" });
+  assert.equal(focused.error, undefined);
+  assert.equal(focused.line, true);
+
+  // snapshot resolves aria-labelledby inside the shadow root (not top document).
+  const snap = await run(p, { cmd: "snapshot" });
+  assert.match(snap.out, /textbox "Search query"/);
+
+  // press() dispatches to the shadow root's activeElement, not the host.
+  const pressed = await run(p, { cmd: "press", key: "Escape" });
+  assert.equal(pressed.error, undefined);
+  assert.ok(innerInput.events.includes("keydown"));
+  assert.ok(!host.events.includes("keydown"));
+
+  // watch() counts dialogs opened inside shadow roots and resolves aria-controls inside shadow roots.
+  await run(p, { cmd: "watch" });
+  shadow.childNodes.push(modal);
+  modal.parentNode = shadow as unknown as Node;
+  toggle.setAttribute("aria-expanded", "true");
+  Observer.live!.fn([{ type: "attributes", target: toggle, attributeName: "aria-expanded", oldValue: "false" }]);
+  const changed = await run(p, { cmd: "changes", quiet: 1, most: 20 });
+  assert.equal(changed.dialogs, 1);
+  assert.ok(changed.revealed.some((l: string) => l.includes('button "Item 1"')));
+});

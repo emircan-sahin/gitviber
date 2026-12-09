@@ -188,7 +188,7 @@ function focus({ target }) {
     // An email or number field has no caret to place: it types at its end anyway.
   }
   const active = deepActive();
-  if (!el.contains(active)) throw new Error(`${label(el)} doesn't take focus: click it, or fill it`);
+  if (!isIn(active, el)) throw new Error(`${label(el)} doesn't take focus: click it, or fill it`);
   // An <input> is one line, a web component's own too: a line break there would submit its form.
   return { label: label(el), line: active?.localName === "input" };
 }
@@ -362,8 +362,8 @@ async function type({ target, text }) {
   return { out: `Typed into ${label(el)}` };
 }
 
-const tabbable = () =>
-  [...document.querySelectorAll("a[href], button, input, select, textarea, [tabindex], [contenteditable]")].filter(
+const tabbable = (doc = document) =>
+  [...doc.querySelectorAll("a[href], button, input, select, textarea, [tabindex], [contenteditable]")].filter(
     (e) => !e.disabled && e.tabIndex >= 0 && e.getClientRects().length > 0,
   );
 
@@ -377,9 +377,7 @@ function press({ key: chord }) {
     if (!flag) throw new Error(`Not a modifier: ${m} (Meta, Control, Alt, Shift)`);
     mods[flag] = true;
   }
-  let el = document.activeElement ?? document.body;
-  // Focus inside a same-origin frame: the key goes to what has it there.
-  for (let inner = frameDoc(el); inner?.activeElement; inner = frameDoc(el)) el = inner.activeElement;
+  const el = deepActive() ?? document.body;
   if (keyEvent(el, "keydown", key, mods)) {
     const command = mods.metaKey || mods.ctrlKey;
     if (key === "Enter" && !command) {
@@ -387,7 +385,7 @@ function press({ key: chord }) {
       else if (el.localName === "textarea" || el.isContentEditable) insert(el, "\n");
       else if (el.localName === "button" || el.localName === "a" || el.getAttribute("role") === "button") el.click();
     } else if (key === "Tab") {
-      const all = tabbable();
+      const all = tabbable(docOf(el));
       const next = all[(all.indexOf(el) + (mods.shiftKey ? -1 : 1) + all.length) % all.length];
       next?.focus();
     } else if (key === "Backspace" || key === "Delete") {

@@ -53,7 +53,7 @@ function nameOf(el, byText) {
   const label = flat(el.getAttribute("aria-label"));
   if (label) return label;
   const by = el.getAttribute("aria-labelledby");
-  const labelled = by && flat(by.split(/\s+/).map((id) => document.getElementById(id)?.textContent ?? "").join(" "));
+  const labelled = by && flat(by.split(/\s+/).map((id) => byId(el, id)?.textContent ?? "").join(" "));
   if (labelled) return labelled;
   const tag = el.localName;
   if (tag === "input" || tag === "textarea" || tag === "select") {

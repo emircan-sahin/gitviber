@@ -2,7 +2,13 @@
 
 const DIALOGS = "dialog[open], [role=dialog], [role=alertdialog], [aria-modal=true]";
 
-const dialogs = () => [...document.querySelectorAll(DIALOGS)].filter(shows).length;
+const dialogs = () => {
+  const docs = documents();
+  return [...docs, ...docs.flatMap(shadowRoots)].reduce(
+    (n, root) => n + [...(root.querySelectorAll?.(DIALOGS) ?? [])].filter(shows).length,
+    0,
+  );
+};
 
 /**
  * The page as an agent would find it again, the same after an action that did nothing: cheap
@@ -169,7 +175,7 @@ function unhidden({ attributeName: name, target: el, oldValue: was }) {
   if (name === "open") return was === null && now !== null ? el : null;
   if (name === "style") return /display:\s*none|visibility:\s*hidden/.test(was ?? "") ? el : null;
   const controls = el.getAttribute("aria-controls")?.trim().split(/\s+/)[0];
-  return name === "aria-expanded" && now === "true" && controls ? docOf(el).getElementById(controls) : null;
+  return name === "aria-expanded" && now === "true" && controls ? byId(el, controls) : null;
 }
 
 // A style attribute counts once per element in this many ms: a menu shown by style.display is a

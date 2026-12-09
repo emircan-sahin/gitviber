@@ -143,8 +143,15 @@ function shop() {
   return { window, top, cartDoc, payDoc, pay, payFrame, cartFrame, coupon };
 }
 
-async function run(p: ReturnType<typeof shop>, input: Record<string, unknown>) {
-  const args = [p.window, p.top, (e: Node) => e.style, FakeEvent, FakeEvent, FakeEvent, FakeEvent, FakeEvent, valueSetter, valueSetter, class {}, { href: "http://localhost:3000/shop" }];
+async function run(p: { window: Record<string, any>; top: Record<string, any> }, input: Record<string, unknown>) {
+  class FakeObserver {
+    observe() {}
+    disconnect() {}
+    takeRecords() {
+      return [];
+    }
+  }
+  const args = [p.window, p.top, (e: Node) => e.style, FakeEvent, FakeEvent, FakeEvent, FakeEvent, FakeEvent, valueSetter, valueSetter, FakeObserver, { href: "http://localhost:3000/shop" }];
   return JSON.parse(await agent(JSON.stringify(input), ...args));
 }
 
@@ -317,4 +324,48 @@ test("a frame's selector is cut at the first ' >> ' outside quotes and brackets"
   // The first frame is the one missing, whatever follows; a lone frame= is no step at all.
   assert.equal(await note("frame=#nope >> frame=#cart >> #x"), "No frame matches #nope");
   assert.equal((await run(p, { cmd: "exists", css: "frame=#cart" })).found, false);
+});
+
+test("aria-labelledby, dialogs and synthetic Tab stay scoped to a same-origin frame", async () => {
+  const frameView: Record<string, any> = { innerWidth: 400, innerHeight: 300, scrollX: 0, scrollY: 0 };
+  const lbl = el("span", { id: "card-lbl" }, ["Card number"], { id: "card-lbl" });
+  const field1 = el("input", { type: "text", "aria-labelledby": "card-lbl" }, [], { id: "f1", tabIndex: 0 });
+  const field2 = el("input", { type: "text" }, [], { id: "f2", tabIndex: 0 });
+  const dlg = el("dialog", { open: "" }, ["Confirm"], { id: "fdlg" });
+  const frameDoc = documentOf([lbl, field1, field2], frameView);
+  frameDoc.getElementById = (id: string) => (id === "card-lbl" ? lbl : null);
+  frameDoc.querySelectorAll = (css: string) => {
+    if (css.includes("tabindex")) return [field1, field2];
+    if (css.includes("dialog")) return frameDoc.body.childNodes.filter((n: Node) => n.localName === "dialog");
+    return [];
+  };
+  frameDoc.addEventListener = () => {};
+  frameDoc.removeEventListener = () => {};
+  field1.focus = () => void (frameDoc.activeElement = field1);
+  field2.focus = () => void (frameDoc.activeElement = field2);
+
+  const iframe = el("iframe", { title: "Pay" }, [], { id: "pay", contentDocument: frameDoc });
+  frameView.frameElement = iframe;
+  const topView: Record<string, any> = { innerWidth: 1280, innerHeight: 800, scrollX: 0, scrollY: 0 };
+  const topDoc = documentOf([iframe], topView);
+  topDoc.addEventListener = () => {};
+  topDoc.removeEventListener = () => {};
+  topDoc.activeElement = iframe;
+  frameDoc.activeElement = field1;
+
+  const p = { window: topView, top: topDoc };
+  // aria-labelledby resolves in the frame's own document.
+  const snap = await run(p, { cmd: "snapshot" });
+  assert.match(snap.out, /textbox "Card number"/);
+
+  // Synthetic Tab moves focus to the next tabbable element inside the frame, not top document.
+  await run(p, { cmd: "press", key: "Tab" });
+  assert.equal(frameDoc.activeElement, field2);
+
+  // watch/changes counts a dialog opened inside the same-origin frame.
+  await run(p, { cmd: "watch" });
+  frameDoc.body.childNodes.push(dlg);
+  dlg.ownerDocument = frameDoc;
+  const changed = await run(p, { cmd: "changes", quiet: 1, most: 20 });
+  assert.equal(changed.dialogs, 1);
 });
