@@ -811,12 +811,14 @@ impl TerminalPanel {
                 focused: ids.get(g.focused).copied().unwrap_or(ids[0]),
                 panes: ids,
                 layout,
+                zoomed: false,
             });
         }
         if groups.is_empty() {
             return;
         }
         let active = groups.get(saved.active).or(groups.first()).map(|g| g.id);
+        self.divider = None;
         self.tabs.groups.extend(groups);
         self.tabs.active = active;
         self.apply_dims(cx);

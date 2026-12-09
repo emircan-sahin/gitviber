@@ -84,6 +84,8 @@ struct Group {
     panes: Vec<PaneId>,
     layout: Layout,
     focused: PaneId,
+    /// Only the focused pane fills this tab; cleared on split or when its pane closes.
+    zoomed: bool,
 }
 
 #[derive(Default)]
@@ -176,7 +178,6 @@ pub struct TerminalPanel {
     tabs: TabSet,
     panes: HashMap<PaneId, PaneSlot>,
     maximized: bool,
-    zoomed: bool,
     worktrees: Vec<WorktreeInfo>,
     find: Option<FindBar>,
     rename: Option<Rename>,
@@ -198,6 +199,9 @@ pub struct TerminalPanel {
     offer: Option<saved::SavedSet>,
     divider: Option<DividerDrag>,
     split_bounds: SplitBounds,
+    /// The pane header that took the first click, so a double-click on a header button that moves
+    /// a newly split pane's header under the pointer doesn't rename it.
+    last_header_click: Option<PaneId>,
     killing: bool,
     focus: FocusHandle,
     /// The tab strip, reached by keyboard only (a click goes into the terminal).
@@ -216,6 +220,7 @@ pub struct TerminalPanel {
     /// The saved projects, for the new-terminal menu: kept so other UiState writes (bounds,
     /// panel sizes) don't redraw the panel.
     recent: Vec<String>,
+    _subscriptions: Vec<Subscription>,
 }
 
 fn recent_projects(cx: &App) -> &[String] {
@@ -505,9 +510,16 @@ impl TerminalPanel {
         root: PathBuf,
         config: TerminalConfig,
         theme: TerminalTheme,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let subscriptions = vec![cx.observe_window_activation(window, |this, window, cx| {
+            // Minimizing or switching away mid-drag can drop the mouse-up; end the drag so
+            // returning doesn't drag the divider with no button held.
+            if !window.is_window_active() && this.divider.take().is_some() {
+                cx.notify();
+            }
+        })];
         TerminalPanel {
             core,
             config,
@@ -516,7 +528,6 @@ impl TerminalPanel {
             tabs: TabSet::default(),
             panes: HashMap::new(),
             maximized: false,
-            zoomed: false,
             worktrees: Vec::new(),
             find: None,
             rename: None,
@@ -532,6 +543,7 @@ impl TerminalPanel {
             offer: None,
             divider: None,
             split_bounds: Rc::default(),
+            last_header_click: None,
             killing: false,
             focus: cx.focus_handle(),
             strip_focus: cx.focus_handle().tab_stop(true),
@@ -542,6 +554,7 @@ impl TerminalPanel {
             bound: None,
             home: None,
             recent: Vec::new(),
+            _subscriptions: subscriptions,
         }
     }
 
@@ -1101,7 +1114,9 @@ impl TerminalPanel {
             panes: vec![id],
             layout: Layout::Pane(id),
             focused: id,
+            zoomed: false,
         });
+        self.divider = None;
         self.tabs.active = Some(gid);
         self.apply_dims(cx);
         self.focus_active(window, cx);
@@ -1180,9 +1195,11 @@ impl TerminalPanel {
         g.panes.insert(i + 1, id);
         g.layout = layout::split_pane(&g.layout, from, id, dir);
         g.focused = id;
-        self.tabs.active = Some(g.id);
         // A zoomed pane's split shows the two side by side.
-        self.zoomed = false;
+        g.zoomed = false;
+        let gid = g.id;
+        self.divider = None;
+        self.tabs.active = Some(gid);
         self.apply_dims(cx);
         self.focus_active(window, cx);
         cx.notify();
@@ -1203,16 +1220,21 @@ impl TerminalPanel {
             going.push(f.input.focus_handle(cx));
             self.close_find_bar(cx);
         }
+        self.divider = None;
         let mut last = false;
         if let Some(gi) = self.tabs.groups.iter().position(|g| g.panes.contains(&id)) {
             let g = &mut self.tabs.groups[gi];
+            let was_focused = g.focused == id;
             let i = g.panes.iter().position(|&p| p == id).unwrap_or(0);
             g.panes.retain(|&p| p != id);
             match layout::remove_pane(&g.layout, id) {
                 Some(l) => {
                     g.layout = l;
-                    if g.focused == id {
+                    if was_focused {
                         g.focused = g.panes[i.min(g.panes.len() - 1)];
+                    }
+                    if g.zoomed && (was_focused || g.panes.len() <= 1) {
+                        g.zoomed = false;
                     }
                 }
                 None => {
@@ -1382,6 +1404,7 @@ impl TerminalPanel {
         }
         Self::release_memory_soon(cx);
         self.tabs = TabSet::default();
+        self.divider = None;
         self.find = None;
         self.rename = None;
         cx.notify();
@@ -1492,6 +1515,7 @@ impl TerminalPanel {
     }
 
     fn activate_group(&mut self, gid: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.divider = None;
         self.tabs.active = Some(gid);
         self.apply_dims(cx);
         self.focus_active(window, cx);
@@ -1647,6 +1671,7 @@ impl TerminalPanel {
         }
         if self.maximized != on {
             self.maximized = on;
+            self.divider = None;
             cx.emit(PanelEvent::MaximizeChanged(on));
             cx.notify();
         }
@@ -1659,7 +1684,16 @@ impl TerminalPanel {
 
     /// The open tab's focused pane alone, or all of them again.
     pub fn toggle_zoom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.zoomed = !self.zoomed;
+        self.divider = None;
+        if let Some(g) = self
+            .tabs
+            .groups
+            .iter_mut()
+            .find(|g| Some(g.id) == self.tabs.active)
+            && g.panes.len() > 1
+        {
+            g.zoomed = !g.zoomed;
+        }
         self.focus_active(window, cx);
         cx.notify();
     }
@@ -1683,6 +1717,7 @@ impl TerminalPanel {
     }
 
     fn equalize(&mut self, gid: u64, path: Option<Vec<usize>>, cx: &mut Context<Self>) {
+        self.divider = None;
         if let Some(g) = self.tabs.groups.iter_mut().find(|g| g.id == gid) {
             g.layout = match &path {
                 Some(p) => layout::equalize(&g.layout, p, false),
@@ -1881,11 +1916,17 @@ impl TerminalPanel {
         let mut node = &g.layout;
         for &i in &path {
             match node {
-                Layout::Split(s) => node = &s.children[i],
+                Layout::Split(s) => match s.children.get(i) {
+                    Some(child) => node = child,
+                    None => return,
+                },
                 Layout::Pane(_) => return,
             }
         }
         let Layout::Split(s) = node else { return };
+        if index + 1 >= s.children.len() || s.sizes.len() != s.children.len() {
+            return;
+        }
         let Some(bounds) = self
             .split_bounds
             .borrow()
@@ -1899,6 +1940,9 @@ impl TerminalPanel {
             Dir::Col => f32::from(bounds.size.height),
         };
         let free = extent - (s.children.len() as f32 - 1.);
+        if !free.is_finite() || free <= 0. {
+            return;
+        }
         self.divider = Some(DividerDrag {
             group: gid,
             path,
@@ -1918,7 +1962,7 @@ impl TerminalPanel {
             Dir::Row => (f32::from(pos.x - d.start.x), MIN_WIDTH),
             Dir::Col => (f32::from(pos.y - d.start.y), MIN_HEIGHT),
         };
-        if d.free <= 0. {
+        if !d.free.is_finite() || d.free <= 0. || d.index + 1 >= d.sizes.len() {
             return;
         }
         let pct = |v: f32| (v / d.free * 100.) as f64;
@@ -1993,18 +2037,19 @@ impl TerminalPanel {
                 g.id,
                 g.panes.len(),
                 g.focused,
+                g.zoomed,
                 layout::pane_order(&g.layout),
             )
         });
         let split = group.as_ref().is_some_and(|g| g.1 > 1);
-        let zoomed = self.zoomed && split;
+        let zoomed = group.as_ref().is_some_and(|g| g.3 && g.1 > 1);
         let has = group.is_some();
         let root_name = folder_name(&self.root);
         let weak = cx.entity().downgrade();
         let worktrees = self.other_worktrees(cx);
         let projects = self.other_projects(cx);
         let pager = zoomed.then(|| {
-            let (_, n, focused, order) = group.clone().unwrap_or((0, 0, 0, vec![]));
+            let (_, n, focused, _, order) = group.clone().unwrap_or((0, 0, 0, false, vec![]));
             let at = order
                 .iter()
                 .position(|&p| p == focused)
@@ -2533,9 +2578,11 @@ impl TerminalPanel {
                 });
                 v_flex()
                     .size_full()
+                    .min_w_0()
+                    .min_h_0()
                     .relative()
                     .children(header)
-                    .child(div().flex_1().min_h_0().child(view))
+                    .child(div().flex_1().min_w_0().min_h_0().child(view))
                     .children(flash)
                     .into_any_element()
             }
@@ -2546,6 +2593,8 @@ impl TerminalPanel {
                 let mut el = div()
                     .flex()
                     .size_full()
+                    .min_w_0()
+                    .min_h_0()
                     .relative()
                     .when(row, |d| d.flex_row())
                     .when(!row, |d| d.flex_col());
@@ -2605,9 +2654,14 @@ impl TerminalPanel {
                     }
                     let mut sub = path.clone();
                     sub.push(i);
+                    let weight = if size.is_finite() && *size > 0. {
+                        *size as f32
+                    } else {
+                        1.
+                    };
                     el = el.child(
                         div()
-                            .flex_grow(*size as f32)
+                            .flex_grow(weight)
                             .flex_shrink(1.)
                             .flex_basis(px(0.))
                             .min_w_0()
@@ -2667,7 +2721,10 @@ impl TerminalPanel {
                     .on_click(move |e, window, cx| {
                         cx.stop_propagation();
                         if e.click_count() < 2 {
-                            let _ = weak.update(cx, |this, cx| run(this, id, window, cx));
+                            let _ = weak.update(cx, |this, cx| {
+                                this.last_header_click = None;
+                                run(this, id, window, cx);
+                            });
                         }
                     })
             };
@@ -2676,6 +2733,8 @@ impl TerminalPanel {
             .group("pane-header")
             .relative()
             .h(px(HEADER_HEIGHT))
+            .min_w_0()
+            .overflow_hidden()
             .flex_none()
             .items_center()
             .gap_1p5()
@@ -2699,8 +2758,12 @@ impl TerminalPanel {
             })
             .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
                 if e.click_count() >= 2 {
-                    this.start_rename(RenameTarget::Pane(id), window, cx);
+                    if this.last_header_click == Some(id) {
+                        this.last_header_click = None;
+                        this.start_rename(RenameTarget::Pane(id), window, cx);
+                    }
                 } else {
+                    this.last_header_click = Some(id);
                     this.focus_pane(id, cx);
                     this.focus_active(window, cx);
                 }
@@ -2873,11 +2936,11 @@ impl Render for TerminalPanel {
         let toolbar = self.render_toolbar(window, cx);
         let group = self
             .active_group()
-            .map(|g| (g.id, g.layout.clone(), g.focused, g.panes.len()));
+            .map(|g| (g.id, g.layout.clone(), g.focused, g.panes.len(), g.zoomed));
         self.split_bounds.borrow_mut().clear();
         let body: AnyElement = match group {
-            Some((gid, layout, focused, n)) => {
-                let zoomed = self.zoomed && n > 1;
+            Some((gid, layout, focused, n, zoomed)) => {
+                let zoomed = zoomed && n > 1;
                 let node = if zoomed {
                     Layout::Pane(focused)
                 } else {
@@ -2908,9 +2971,18 @@ impl Render for TerminalPanel {
                 |_, _, _| {},
                 move |_, _, window, _| {
                     let moving = weak.clone();
-                    window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                    window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
                         if phase == DispatchPhase::Capture {
-                            let _ = moving.update(cx, |this, cx| this.drag_divider(e.position, cx));
+                            let _ = moving.update(cx, |this, cx| {
+                                if e.pressed_button != Some(MouseButton::Left) {
+                                    if this.divider.take().is_some() {
+                                        this.focus_active(window, cx);
+                                        cx.notify();
+                                    }
+                                    return;
+                                }
+                                this.drag_divider(e.position, cx);
+                            });
                         }
                     });
                     let up = weak.clone();
@@ -2973,7 +3045,7 @@ impl Render for TerminalPanel {
                 // Only a pane with a header on screen: a split, not zoomed.
                 if let Some(g) = this
                     .active_group()
-                    .filter(|g| g.panes.len() > 1 && !this.zoomed)
+                    .filter(|g| g.panes.len() > 1 && !g.zoomed)
                 {
                     let id = g.focused;
                     this.start_rename(RenameTarget::Pane(id), w, cx);
@@ -3008,6 +3080,7 @@ impl Render for TerminalPanel {
                 div()
                     .relative()
                     .flex_1()
+                    .min_w_0()
                     .min_h_0()
                     .child(body)
                     .children(find),
@@ -4073,6 +4146,341 @@ mod tests {
             p.agent_file_changed(id, None, cx);
         });
         assert_eq!(state(cx), None);
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+    }
+
+    /// Five panes split in one tab stay equally sized when exiting maximized mode, hiding/showing,
+    /// shrinking/restoring the window, or closing panes in any order — the leftmost pane never
+    /// grows to full width while squishing the rest.
+    #[gpui::test]
+    fn five_panes_in_a_tab_stay_balanced_across_maximize_minimize_and_close(
+        cx: &mut TestAppContext,
+    ) {
+        struct CachedHost {
+            panel: Entity<TerminalPanel>,
+            maximized: bool,
+            hidden: bool,
+        }
+        impl Render for CachedHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let bottom = (!self.hidden).then(|| {
+                    let view = AnyView::from(self.panel.clone())
+                        .cached(StyleRefinement::default().size_full());
+                    div()
+                        .id("bottom-panel")
+                        .flex()
+                        .flex_col()
+                        .w_full()
+                        .map(|d| {
+                            if self.maximized {
+                                d.flex_1().min_h_0()
+                            } else {
+                                d.flex_none().h(px(300.))
+                            }
+                        })
+                        .child(div().flex_1().min_h_0().child(view))
+                });
+                if self.maximized {
+                    v_flex().size_full().children(bottom)
+                } else {
+                    v_flex().size_full().child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_h_0()
+                            .child(div().w(px(320.)).flex_none())
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(div().flex_1().min_h_0())
+                                    .children(bottom),
+                            )
+                            .child(div().w(px(260.)).flex_none()),
+                    )
+                }
+            }
+        }
+        real_shells(cx);
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            gitviber_ui::test_support::install_theme(cx);
+            crate::init(cx);
+        });
+        let core = Arc::new(Core::new(Arc::new(|_| {})));
+        let dir = std::env::temp_dir();
+        let (host, cx) = cx.add_window_view(|window, cx| CachedHost {
+            panel: cx.new(|cx| {
+                TerminalPanel::new(
+                    core,
+                    dir.clone(),
+                    TerminalConfig::default(),
+                    TerminalTheme::dark(),
+                    window,
+                    cx,
+                )
+            }),
+            maximized: true,
+            hidden: false,
+        });
+        let panel = host.read_with(cx, |h, _| h.panel.clone());
+        cx.simulate_resize(gpui::size(px(1480.), px(920.)));
+        panel.update_in(cx, |p, window, cx| {
+            p.open_terminal(dir.clone(), None, window, cx);
+            for _ in 0..4 {
+                p.split(Dir::Row, None, window, cx);
+            }
+        });
+        draw(cx);
+
+        let assert_even =
+            |label: &str, expected_total: f32, count: usize, cx: &mut VisualTestContext| {
+                let widths: Vec<f32> = panel.read_with(cx, |p, cx| {
+                    let g = p.active_group().expect("active tab");
+                    assert_eq!(g.panes.len(), count, "{label}: pane count");
+                    g.panes
+                        .iter()
+                        .map(|id| {
+                            f32::from(
+                                p.panes[id]
+                                    .view
+                                    .read(cx)
+                                    .metrics
+                                    .expect("laid out")
+                                    .bounds
+                                    .size
+                                    .width,
+                            )
+                        })
+                        .collect()
+                });
+                let dividers = (count.saturating_sub(1)) as f32;
+                let want = (expected_total - dividers) / count as f32;
+                for (i, w) in widths.iter().enumerate() {
+                    assert!(
+                        (*w - want).abs() <= 2.0,
+                        "{label}: pane {i} width {w} diverged from {want} (all: {widths:?})"
+                    );
+                }
+            };
+
+        assert_even("maximized 5 panes", 1480., 5, cx);
+
+        // Exit maximized terminal back to the bottom slot between both sidebars (900px wide).
+        host.update(cx, |h, cx| {
+            h.maximized = false;
+            cx.notify();
+        });
+        draw(cx);
+        assert_even("exit maximized 5 panes", 900., 5, cx);
+
+        // Hide and re-show the bottom panel.
+        host.update(cx, |h, cx| {
+            h.hidden = true;
+            cx.notify();
+        });
+        draw(cx);
+        host.update(cx, |h, cx| {
+            h.hidden = false;
+            cx.notify();
+        });
+        draw(cx);
+        assert_even("after hide+show", 900., 5, cx);
+
+        // Window collapses to 0x0 and restores.
+        cx.simulate_resize(gpui::size(px(0.), px(0.)));
+        draw(cx);
+        cx.simulate_resize(gpui::size(px(1480.), px(920.)));
+        draw(cx);
+        assert_even("after 0x0 restore", 900., 5, cx);
+
+        // Close pane 2 (middle), then pane 0 (leftmost), then last, then next -> always even.
+        let pane_at = |idx: usize, cx: &mut VisualTestContext| {
+            panel.read_with(cx, |p, _| p.active_group().unwrap().panes[idx])
+        };
+        let mid = pane_at(1, cx);
+        panel.update_in(cx, |p, window, cx| p.close_pane(mid, window, cx));
+        draw(cx);
+        assert_even("after closing middle (4 left)", 900., 4, cx);
+
+        let first = pane_at(0, cx);
+        panel.update_in(cx, |p, window, cx| p.close_pane(first, window, cx));
+        draw(cx);
+        assert_even("after closing leftmost (3 left)", 900., 3, cx);
+
+        let last = pane_at(2, cx);
+        panel.update_in(cx, |p, window, cx| p.close_pane(last, window, cx));
+        draw(cx);
+        assert_even("after closing rightmost (2 left)", 900., 2, cx);
+
+        let one = pane_at(0, cx);
+        panel.update_in(cx, |p, window, cx| p.close_pane(one, window, cx));
+        draw(cx);
+        assert_even("last pane full width", 900., 1, cx);
+
+        panel.update(cx, |p, cx| p.close_all(cx));
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+    }
+
+    /// Zoom belongs to its tab, never leaks to another tab, and clears when the zoomed pane or
+    /// the last split pane closes.
+    #[gpui::test]
+    fn zoom_is_per_tab_and_resets_when_closing_the_zoomed_or_last_split_pane(
+        cx: &mut TestAppContext,
+    ) {
+        let (panel, _, cx) = beside(cx);
+        cx.simulate_resize(gpui::size(px(1000.), px(500.)));
+        let dir = std::env::temp_dir();
+        panel.update_in(cx, |p, window, cx| {
+            p.open_terminal(dir.clone(), None, window, cx);
+            for _ in 0..4 {
+                p.split(Dir::Row, None, window, cx);
+            }
+            p.open_terminal(dir.clone(), None, window, cx);
+            for _ in 0..3 {
+                p.split(Dir::Row, None, window, cx);
+            }
+        });
+        draw(cx);
+        let (tab_a, tab_b) = panel.read_with(cx, |p, _| (p.tabs.groups[0].id, p.tabs.groups[1].id));
+
+        // Zoom Tab A's pane 0.
+        let a_panes = panel.read_with(cx, |p, _| p.tabs.groups[0].panes.clone());
+        panel.update_in(cx, |p, window, cx| {
+            p.activate_group(tab_a, window, cx);
+            p.focus_pane(a_panes[0], cx);
+            p.toggle_zoom(window, cx);
+        });
+        draw(cx);
+        assert!(panel.read_with(cx, |p, _| p.active_group().unwrap().zoomed));
+        let zoomed_w = panel.read_with(cx, |p, cx| {
+            f32::from(
+                p.panes[&a_panes[0]]
+                    .view
+                    .read(cx)
+                    .metrics
+                    .unwrap()
+                    .bounds
+                    .size
+                    .width,
+            )
+        });
+        assert!((zoomed_w - 1000.).abs() <= 2.0, "zoomed width {zoomed_w}");
+
+        // Switch to Tab B: it must NOT be zoomed; all 4 panes stay ~250px wide.
+        panel.update_in(cx, |p, window, cx| p.activate_group(tab_b, window, cx));
+        draw(cx);
+        assert!(!panel.read_with(cx, |p, _| p.active_group().unwrap().zoomed));
+        let b_widths: Vec<f32> = panel.read_with(cx, |p, cx| {
+            p.active_group()
+                .unwrap()
+                .panes
+                .iter()
+                .map(|id| f32::from(p.panes[id].view.read(cx).metrics.unwrap().bounds.size.width))
+                .collect()
+        });
+        assert!(
+            b_widths.iter().all(|w| (*w - 249.25).abs() <= 2.0),
+            "Tab B panes should stay unzoomed: {b_widths:?}"
+        );
+
+        // Back to Tab A: closing a background pane keeps zoom; closing the zoomed pane unzooms
+        // and restores balanced widths for the remaining 3 panes.
+        panel.update_in(cx, |p, window, cx| {
+            p.activate_group(tab_a, window, cx);
+            p.close_pane(a_panes[4], window, cx);
+        });
+        draw(cx);
+        assert!(panel.read_with(cx, |p, _| p.active_group().unwrap().zoomed));
+
+        panel.update_in(cx, |p, window, cx| p.close_pane(a_panes[0], window, cx));
+        draw(cx);
+        assert!(!panel.read_with(cx, |p, _| p.active_group().unwrap().zoomed));
+        let a_widths: Vec<f32> = panel.read_with(cx, |p, cx| {
+            p.active_group()
+                .unwrap()
+                .panes
+                .iter()
+                .map(|id| f32::from(p.panes[id].view.read(cx).metrics.unwrap().bounds.size.width))
+                .collect()
+        });
+        assert_eq!(a_widths.len(), 3);
+        assert!(
+            a_widths.iter().all(|w| (*w - 332.67).abs() <= 2.0),
+            "remaining 3 panes should be balanced: {a_widths:?}"
+        );
+
+        // Zooming a 2-pane tab and closing the background pane clears `zoomed` when 1 pane stays.
+        panel.update_in(cx, |p, window, cx| p.close_pane(a_panes[3], window, cx));
+        draw(cx);
+        panel.update_in(cx, |p, window, cx| {
+            p.focus_pane(a_panes[1], cx);
+            p.toggle_zoom(window, cx);
+        });
+        draw(cx);
+        assert!(panel.read_with(cx, |p, _| p.active_group().unwrap().zoomed));
+        panel.update_in(cx, |p, window, cx| p.close_pane(a_panes[2], window, cx));
+        draw(cx);
+        assert!(!panel.read_with(cx, |p, _| p.active_group().unwrap().zoomed));
+
+        panel.update(cx, |p, cx| p.close_all(cx));
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+    }
+
+    /// A divider drag ends if mouse-up is missed (e.g. minimized or switched away), or if a pane
+    /// closes mid-drag, so subsequent pointer motion never drags the divider with no button held.
+    #[gpui::test]
+    fn divider_drag_cancels_without_left_button_or_on_pane_close(cx: &mut TestAppContext) {
+        let (panel, _, cx) = beside(cx);
+        cx.simulate_resize(gpui::size(px(1000.), px(500.)));
+        let dir = std::env::temp_dir();
+        panel.update_in(cx, |p, window, cx| {
+            p.open_terminal(dir.clone(), None, window, cx);
+            for _ in 0..3 {
+                p.split(Dir::Row, None, window, cx);
+            }
+        });
+        draw(cx);
+
+        let gid = panel.read_with(cx, |p, _| p.active_group().unwrap().id);
+        let before = panel.read_with(cx, |p, _| p.active_group().unwrap().layout.clone());
+
+        // Start dragging divider 0, then move pointer with NO mouse button pressed (missed up).
+        panel.update(cx, |p, cx| {
+            p.start_divider_drag(gid, vec![], 0, gpui::point(px(250.), px(200.)));
+            cx.notify();
+        });
+        draw(cx);
+        assert!(panel.read_with(cx, |p, _| p.divider.is_some()));
+
+        cx.simulate_event(MouseMoveEvent {
+            position: gpui::point(px(900.), px(200.)),
+            pressed_button: None,
+            modifiers: gpui::Modifiers::none(),
+        });
+        draw(cx);
+        assert!(panel.read_with(cx, |p, _| p.divider.is_none()));
+        assert_eq!(
+            panel.read_with(cx, |p, _| p.active_group().unwrap().layout.clone()),
+            before,
+            "motion with no button held must not resize panes"
+        );
+
+        // Starting a drag and closing a pane mid-drag clears the drag.
+        let last = panel.read_with(cx, |p, _| *p.active_group().unwrap().panes.last().unwrap());
+        panel.update_in(cx, |p, window, cx| {
+            p.start_divider_drag(gid, vec![], 0, gpui::point(px(250.), px(200.)));
+            assert!(p.divider.is_some());
+            p.close_pane(last, window, cx);
+            assert!(p.divider.is_none());
+        });
+
+        panel.update(cx, |p, cx| p.close_all(cx));
         cx.update(|window, _| window.remove_window());
         cx.run_until_parked();
     }

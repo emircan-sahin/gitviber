@@ -139,8 +139,9 @@ pub fn row(ids: &[PaneId]) -> Layout {
     })
 }
 
-/// `pane` right after `at` along `dir`, halving its space. A split already going that way takes
-/// it as one more child.
+/// `pane` right after `at` along `dir`. A split already going that way takes it as one more
+/// child, scaling existing siblings proportionally so the new pane takes an equal `1/(n+1)` share
+/// rather than halving an already-narrow pane.
 pub fn split_pane(l: &Layout, at: PaneId, pane: PaneId, dir: Dir) -> Layout {
     match l {
         Layout::Pane(id) if *id == at => Layout::Split(Split {
@@ -152,12 +153,19 @@ pub fn split_pane(l: &Layout, at: PaneId, pane: PaneId, dir: Dir) -> Layout {
         Layout::Split(s) => {
             let i = s.children.iter().position(|c| *c == Layout::Pane(at));
             if let Some(i) = i.filter(|_| s.dir == dir) {
-                let half = s.sizes[i] / 2.;
+                let n = s.children.len();
+                let share = 100. / (n + 1) as f64;
+                let rest = 100. - share;
+                let valid = s.sizes.len() == n && s.sizes.iter().all(|&x| x.is_finite() && x > 0.);
+                let total: f64 = if valid { s.sizes.iter().sum() } else { 0. };
                 let mut children = s.children.clone();
                 children.insert(i + 1, Layout::Pane(pane));
-                let mut sizes = s.sizes.clone();
-                sizes[i] = half;
-                sizes.insert(i + 1, half);
+                let mut sizes: Vec<f64> = if total > 0. && total.is_finite() {
+                    s.sizes.iter().map(|&sz| sz / total * rest).collect()
+                } else {
+                    vec![share; n]
+                };
+                sizes.insert(i + 1, share);
                 return Layout::Split(Split {
                     dir,
                     children,
@@ -192,15 +200,37 @@ pub fn remove_pane(l: &Layout, pane: PaneId) -> Option<Layout> {
         return kept.into_iter().next().map(|(c, _)| c);
     }
     // The closed pane's space goes to the rest, in proportion.
-    let total: f64 = kept.iter().map(|(_, s)| s).sum();
+    let valid = kept.iter().all(|(_, sz)| sz.is_finite() && *sz > 0.);
+    let total: f64 = if valid {
+        kept.iter().map(|(_, s)| s).sum()
+    } else {
+        0.
+    };
+    let n = kept.len();
     let mut children = Vec::new();
     let mut sizes = Vec::new();
     for (c, size) in kept {
-        let share = size / total * 100.;
+        let share = if total > 0. && total.is_finite() {
+            size / total * 100.
+        } else {
+            100. / n as f64
+        };
         match c {
             // A child split going the same way (one left after its own close) joins this one.
             Layout::Split(inner) if inner.dir == s.dir => {
-                sizes.extend(inner.sizes.iter().map(|x| x / 100. * share));
+                let m = inner.children.len();
+                let inner_valid =
+                    inner.sizes.len() == m && inner.sizes.iter().all(|&x| x.is_finite() && x > 0.);
+                let inner_total: f64 = if inner_valid {
+                    inner.sizes.iter().sum()
+                } else {
+                    0.
+                };
+                if inner_total > 0. && inner_total.is_finite() {
+                    sizes.extend(inner.sizes.iter().map(|x| x / inner_total * share));
+                } else if m > 0 {
+                    sizes.extend(std::iter::repeat_n(share / m as f64, m));
+                }
                 children.extend(inner.children);
             }
             c => {
@@ -222,10 +252,18 @@ pub fn resize(l: &Layout, path: &[usize], sizes: &[f64]) -> Layout {
         return l.clone();
     };
     match path.split_first() {
-        None if sizes.len() == s.children.len() => Layout::Split(Split {
-            sizes: sizes.to_vec(),
-            ..s.clone()
-        }),
+        None if sizes.len() == s.children.len()
+            && sizes.iter().all(|&x| x.is_finite() && x > 0.) =>
+        {
+            let total: f64 = sizes.iter().sum();
+            if !total.is_finite() || total <= 0. {
+                return l.clone();
+            }
+            Layout::Split(Split {
+                sizes: sizes.iter().map(|&x| x / total * 100.).collect(),
+                ..s.clone()
+            })
+        }
         None => l.clone(),
         Some((&at, rest)) => Layout::Split(Split {
             children: s
@@ -437,24 +475,89 @@ mod tests {
         l = split_pane(&l, 1, 2, Dir::Row);
         assert_eq!(l, split(Dir::Row, vec![p(1), p(2)], vec![50., 50.]));
         l = split_pane(&l, 1, 3, Dir::Row);
-        assert_eq!(
-            l,
-            split(Dir::Row, vec![p(1), p(3), p(2)], vec![25., 25., 50.])
-        );
+        let Layout::Split(ref s) = l else { panic!() };
+        assert_eq!(s.dir, Dir::Row);
+        assert_eq!(s.children, vec![p(1), p(3), p(2)]);
+        assert!(s.sizes.iter().all(|&x| close(x, 100. / 3.)));
         l = split_pane(&l, 2, 4, Dir::Col);
+        let Layout::Split(ref s) = l else { panic!() };
         assert_eq!(
-            l,
-            split(
-                Dir::Row,
-                vec![
-                    p(1),
-                    p(3),
-                    split(Dir::Col, vec![p(2), p(4)], vec![50., 50.])
-                ],
-                vec![25., 25., 50.]
-            )
+            s.children,
+            vec![
+                p(1),
+                p(3),
+                split(Dir::Col, vec![p(2), p(4)], vec![50., 50.])
+            ]
         );
+        assert!(s.sizes.iter().all(|&x| close(x, 100. / 3.)));
         assert_eq!(leaves(&l), vec![1, 3, 2, 4]);
+    }
+
+    #[test]
+    fn splitting_five_panes_in_a_row_and_closing_keeps_sizes_balanced() {
+        let mut l = p(1);
+        for next in 2..=5 {
+            l = split_pane(&l, next - 1, next, Dir::Row);
+            sound(&l, None);
+        }
+        let Layout::Split(ref s) = l else { panic!() };
+        assert_eq!(s.children, vec![p(1), p(2), p(3), p(4), p(5)]);
+        assert!(
+            s.sizes.iter().all(|&x| close(x, 20.)),
+            "5 panes should be equal, got {:?}",
+            s.sizes
+        );
+
+        // Closing any sequence of panes keeps remaining panes equal instead of letting the
+        // leftmost pane grow to dominate the tab.
+        l = remove_pane(&l, 2).unwrap();
+        let Layout::Split(ref s) = l else { panic!() };
+        assert_eq!(s.children, vec![p(1), p(3), p(4), p(5)]);
+        assert!(s.sizes.iter().all(|&x| close(x, 25.)), "{:?}", s.sizes);
+
+        l = remove_pane(&l, 4).unwrap();
+        let Layout::Split(ref s) = l else { panic!() };
+        assert_eq!(s.children, vec![p(1), p(3), p(5)]);
+        assert!(
+            s.sizes.iter().all(|&x| close(x, 100. / 3.)),
+            "{:?}",
+            s.sizes
+        );
+
+        // Splitting again after closes stays balanced too.
+        l = split_pane(&l, 5, 6, Dir::Row);
+        let Layout::Split(ref s) = l else { panic!() };
+        assert_eq!(s.children, vec![p(1), p(3), p(5), p(6)]);
+        assert!(s.sizes.iter().all(|&x| close(x, 25.)), "{:?}", s.sizes);
+
+        // Custom divider ratios between existing panes are preserved proportionally while the new
+        // pane gets a usable 1/(n+1) share.
+        let custom = split(Dir::Row, vec![p(1), p(2)], vec![70., 30.]);
+        let Layout::Split(s) = split_pane(&custom, 2, 3, Dir::Row) else {
+            panic!()
+        };
+        assert!(close(s.sizes[0], 70. * 2. / 3.));
+        assert!(close(s.sizes[1], 30. * 2. / 3.));
+        assert!(close(s.sizes[2], 100. / 3.));
+        assert!(close(s.sizes[0] / s.sizes[1], 70. / 30.));
+    }
+
+    #[test]
+    fn resize_rejects_invalid_sizes_and_normalizes_to_100() {
+        let l = split(Dir::Row, vec![p(1), p(2), p(3)], vec![20., 30., 50.]);
+        assert_eq!(resize(&l, &[], &[0., 50., 50.]), l);
+        assert_eq!(resize(&l, &[], &[-10., 60., 50.]), l);
+        assert_eq!(resize(&l, &[], &[f64::NAN, 50., 50.]), l);
+        assert_eq!(resize(&l, &[], &[f64::INFINITY, 50., 50.]), l);
+        let Layout::Split(s) = resize(&l, &[], &[1., 1., 2.]) else {
+            panic!()
+        };
+        assert!(
+            s.sizes
+                .iter()
+                .zip([25., 25., 50.])
+                .all(|(a, b)| close(*a, b))
+        );
     }
 
     #[test]
