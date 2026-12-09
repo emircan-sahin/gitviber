@@ -1170,15 +1170,30 @@ pub fn browser(w: &SettingsWindow, cx: &App) -> Page {
         })));
     }
     let s = Settings::get(cx);
-    let mut agents = vec![switch(
-        "Let agents use the browser",
-        "An agent in a terminal can open pages, read them, click, type and take screenshots \
+    let mut agents = vec![
+        switch(
+            "Let agents use the browser",
+            "An agent in a terminal can open pages, read them, click, type and take screenshots \
              with the gitviber browser command. A terminal pane's agents get tabs of their own, \
              opened in the background without taking your active tab. Off, the command says so \
              and does nothing, except that an agent can still open a page for you with --show.",
-        |s| s.browser_agent_control,
-        |s, v| s.browser_agent_control = v,
-    )];
+            |s| s.browser_agent_control,
+            |s, v| s.browser_agent_control = v,
+        ),
+        switch(
+            "Skip confirmation prompts",
+            "Off, agents ask before irreversible actions (paying, publishing, deleting, sending). \
+             On, agents execute multi-step workflows without pausing for confirmation — logins, \
+             2FA and CAPTCHAs still hand off privately via tab show --wait.",
+            |s| s.browser_agent_autonomous,
+            |s, v| s.browser_agent_autonomous = v,
+        )
+        .disabled_because(
+            !s.browser_agent_control,
+            "Needs \"Let agents use the browser\" on.",
+        )
+        .keywords(["autonomous", "confirm", "confirmation", "prompt"]),
+    ];
     if s.browser_agent_control {
         let mut hint = String::from(
             "A skill on when and how to use the browser, rewritten as GitViber updates and deleted \

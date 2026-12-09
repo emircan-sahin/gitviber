@@ -433,33 +433,48 @@ impl SkillStatus {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct AppliedSettings {
+    live: u32,
+    park: u32,
+    drawn: u32,
+    console: bool,
+    control: bool,
+    muted: bool,
+    skill: bool,
+    autonomous: bool,
+}
+
 /// Settings → Browser, as the views and the socket take it; the skill off the UI thread.
-fn send_settings(was: &mut Option<(u32, u32, u32, bool, bool, bool, bool)>, cx: &mut App) {
+fn send_settings(was: &mut Option<AppliedSettings>, cx: &mut App) {
     let s = Settings::get(cx);
-    let now = (
-        s.browser_live_hidden,
-        s.browser_park_after_min,
-        s.browser_agent_drawn,
-        s.browser_console,
-        s.browser_agent_control,
-        s.browser_mute_agent_tabs,
-        s.browser_agent_control && s.browser_agent_skill,
-    );
+    let now = AppliedSettings {
+        live: s.browser_live_hidden,
+        park: s.browser_park_after_min,
+        drawn: s.browser_agent_drawn,
+        console: s.browser_console,
+        control: s.browser_agent_control,
+        muted: s.browser_mute_agent_tabs,
+        skill: s.browser_agent_control && s.browser_agent_skill,
+        autonomous: s.browser_agent_autonomous,
+    };
     if *was == Some(now) {
         return;
     }
-    let skill_was = was.map(|w| w.6);
+    let skill_was = was.map(|w| (w.skill, w.autonomous));
     *was = Some(now);
-    let (live, park, drawn, console, control, muted, skill) = now;
-    crate::configure(live, park, drawn, console, muted);
+    crate::configure(now.live, now.park, now.drawn, now.console, now.muted);
     if let Some(handle) = crate::installed() {
-        crate::server::set_enabled(handle, control);
+        crate::server::set_enabled(handle, now.control);
     }
-    // Written at launch too: a new version's HELP replaces the one an older one wrote.
-    if skill_was != Some(skill) {
+    // Written at launch too: a new version's HELP or autonomous-mode change replaces what's there.
+    if skill_was != Some((now.skill, now.autonomous))
+        && (now.skill || skill_was.is_none_or(|(on, _)| on))
+    {
+        let (skill, autonomous) = (now.skill, now.autonomous);
         let sync = cx.spawn(async move |cx| {
             let done = cx
-                .background_spawn(async move { crate::skill::sync(Some(skill)) })
+                .background_spawn(async move { crate::skill::sync(Some(skill), autonomous) })
                 .await;
             cx.update(|cx| {
                 let status = cx.global_mut::<SkillStatus>();
@@ -624,6 +639,24 @@ mod tests {
         );
         cx.run_until_parked();
         assert!(heard.get() > 0, "Settings hears the new sync");
+        assert!(cx.update(|cx| SkillStatus::get(cx).is_some()));
+
+        // Toggling autonomous mode while control + skill are on triggers a fresh sync.
+        let before = heard.get();
+        cx.update(|cx| {
+            Settings::update(cx, |s| {
+                s.browser_agent_control = true;
+                s.browser_agent_skill = true;
+                s.browser_agent_autonomous = true;
+            });
+            send_settings(&mut sent, cx);
+        });
+        assert!(
+            cx.update(|cx| SkillStatus::get(cx).is_none()),
+            "re-syncing after toggling autonomous"
+        );
+        cx.run_until_parked();
+        assert!(heard.get() > before, "Settings hears autonomous sync");
         assert!(cx.update(|cx| SkillStatus::get(cx).is_some()));
     }
 }
