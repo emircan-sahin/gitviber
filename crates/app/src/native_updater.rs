@@ -1,7 +1,7 @@
 //! The installed app's updater (gitviber-updater) behind updates.rs's `Updater`: its blocking
 //! check, download and install run on the background executor, their results come back here.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use futures::StreamExt as _;
@@ -29,6 +29,7 @@ pub fn install(cx: &mut App) {
         mode,
         found: Rc::default(),
         downloaded: Rc::default(),
+        installed: Rc::default(),
     };
     set_updater(Rc::new(native), cx);
 }
@@ -58,6 +59,9 @@ struct Native {
     found: Rc<RefCell<Option<updater::Update>>>,
     /// Verified and waiting for the restart; its file goes when it's dropped.
     downloaded: Rc<RefCell<Option<updater::Download>>>,
+    /// Set once `download.install()` succeeds, so cancelling the Quit dialog and clicking
+    /// "Restart to Update" again later re-arms `updater::relaunch()` instead of failing.
+    installed: Rc<Cell<bool>>,
 }
 
 impl Updater for Native {
@@ -119,31 +123,45 @@ impl Updater for Native {
     }
 
     fn restart(&self, cx: &mut App) -> Task<bool> {
-        // Taken by an install that failed to relaunch: it's in place, a reopen starts it.
-        let Some(download) = self.downloaded.borrow_mut().take() else {
+        let download = self.downloaded.borrow_mut().take();
+        let already_installed = self.installed.get();
+        if download.is_none() && !already_installed {
             relaunch_failed("", cx);
             return Task::ready(false);
-        };
+        }
         let downloaded = self.downloaded.clone();
+        let installed = self.installed.clone();
         let installing = cx.background_spawn(async move {
-            match download.install() {
-                Ok(()) => updater::relaunch().map_err(|e| (e.to_string(), None)),
-                // The download stays, so another click tries again.
-                Err(err) => Err((err.to_string(), Some(download))),
+            match download {
+                Some(download) => match download.install() {
+                    Ok(()) => {
+                        let res = updater::relaunch().map_err(|e| (e.to_string(), None));
+                        (true, res)
+                    }
+                    // The download stays, so another click tries again.
+                    Err(err) => (false, Err((err.to_string(), Some(download)))),
+                },
+                // Already installed on an earlier click whose Quit dialog was cancelled: re-arm relaunch.
+                None => (true, updater::relaunch().map_err(|e| (e.to_string(), None))),
             }
         });
         cx.spawn(async move |cx| {
-            let result = installing.await;
-            cx.update(|cx| match result {
-                Ok(()) => true,
-                Err((err, Some(download))) => {
-                    *downloaded.borrow_mut() = Some(download);
-                    toast(Toast::error(err).title("Couldn't install the update"), cx);
-                    false
+            let (did_install, result) = installing.await;
+            cx.update(|cx| {
+                if did_install {
+                    installed.set(true);
                 }
-                Err((err, None)) => {
-                    relaunch_failed(&err, cx);
-                    false
+                match result {
+                    Ok(()) => true,
+                    Err((err, Some(download))) => {
+                        *downloaded.borrow_mut() = Some(download);
+                        toast(Toast::error(err).title("Couldn't install the update"), cx);
+                        false
+                    }
+                    Err((err, None)) => {
+                        relaunch_failed(&err, cx);
+                        false
+                    }
                 }
             })
         })
