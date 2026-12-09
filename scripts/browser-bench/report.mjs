@@ -70,7 +70,7 @@ export function generateMarkdownReport(data) {
     `| **5 Tabs Idle Physical Footprint / CPU** (5× Fixture A) | ${fmtNum(resources.gitviber.fiveTabsIdle.totalFootprintMb)} MB · ${fmtNum(resources.gitviber.fiveTabsIdle.avgCpuPct)}% CPU | ${fmtNum(resources.chromeHeaded.fiveTabsIdle.totalFootprintMb)} MB · ${fmtNum(resources.chromeHeaded.fiveTabsIdle.avgCpuPct)}% CPU (headed) | ${fmtCompareLowerBetter(resources.gitviber.fiveTabsIdle.totalFootprintMb, resources.chromeHeaded.fiveTabsIdle.totalFootprintMb, 'lower RAM')} |`,
   );
   lines.push(
-    `| **5 Tabs Active Physical Footprint / CPU** (5× 60fps Canvas) | ${fmtNum(resources.gitviber.fiveTabsActive.totalFootprintMb)} MB · ${fmtNum(resources.gitviber.fiveTabsActive.avgCpuPct)}% CPU | ${fmtNum(resources.chromeHeaded.fiveTabsActive.totalFootprintMb)} MB · ${fmtNum(resources.chromeHeaded.fiveTabsActive.avgCpuPct)}% CPU (headed) | ${fmtCompareLowerBetter(resources.gitviber.fiveTabsActive.totalFootprintMb, resources.chromeHeaded.fiveTabsActive.totalFootprintMb, 'lower RAM')} (see \`browserAgentDrawn\` note) |`,
+    `| **5 Tabs Active Physical Footprint / CPU** (5× 60fps Canvas) | ${fmtNum(resources.gitviber.fiveTabsActive.totalFootprintMb)} MB · ${fmtNum(resources.gitviber.fiveTabsActive.avgCpuPct)}% CPU | ${fmtNum(resources.chromeHeaded.fiveTabsActive.totalFootprintMb)} MB · ${fmtNum(resources.chromeHeaded.fiveTabsActive.avgCpuPct)}% CPU (headed) | ${fmtCompareLowerBetter(resources.gitviber.fiveTabsActive.totalFootprintMb, resources.chromeHeaded.fiveTabsActive.totalFootprintMb, 'lower RAM')} · ${fmtCompareLowerBetter(resources.gitviber.fiveTabsActive.avgCpuPct, resources.chromeHeaded.fiveTabsActive.avgCpuPct, 'lower CPU')} |`,
   );
   lines.push('');
 
@@ -175,14 +175,17 @@ export function generateMarkdownReport(data) {
   const fiveActiveRamCmp = resources.gitviber.fiveTabsActive.totalFootprintMb <= resources.chromeHeaded.fiveTabsActive.totalFootprintMb
     ? `${(resources.chromeHeaded.fiveTabsActive.totalFootprintMb / resources.gitviber.fiveTabsActive.totalFootprintMb).toFixed(1)}× lower RAM`
     : `${(resources.gitviber.fiveTabsActive.totalFootprintMb / resources.chromeHeaded.fiveTabsActive.totalFootprintMb).toFixed(1)}× higher RAM`;
-  lines.push(`- **Lower memory overhead on macOS:** Native WKWebView shares macOS WebKit frameworks and skips spinning up a separate Chromium browser + Node.js MCP server (${oneIdleRatio}× lower RAM at 1 idle tab, ${fiveIdleRatio}× lower RAM at 5 idle tabs, ${fiveActiveRamCmp} at 5 active canvas tabs). Note: on \`main\` @ \`${meta.gitCommit}\`, 5 concurrent *animated* off-screen agent tabs stay actively painting 60fps canvas frames (${fmtNum(resources.gitviber.fiveTabsActive.avgCpuPct)}% CPU vs ${fmtNum(resources.chromeHeaded.fiveTabsActive.avgCpuPct)}% in headed Chrome, which throttles background tabs' \`requestAnimationFrame\`).`);
+  const fiveActiveCpuCmp = resources.gitviber.fiveTabsActive.avgCpuPct <= resources.chromeHeaded.fiveTabsActive.avgCpuPct
+    ? `${(resources.chromeHeaded.fiveTabsActive.avgCpuPct / Math.max(resources.gitviber.fiveTabsActive.avgCpuPct, 0.01)).toFixed(1)}× lower CPU`
+    : `${(resources.gitviber.fiveTabsActive.avgCpuPct / Math.max(resources.chromeHeaded.fiveTabsActive.avgCpuPct, 0.01)).toFixed(1)}× higher CPU`;
+  lines.push(`- **Lower memory & CPU overhead on macOS:** Native WKWebView shares macOS WebKit frameworks, quiesces idle offscreen sibling agent tabs, and skips spinning up a separate Chromium browser + Node.js MCP server (${oneIdleRatio}× lower RAM at 1 idle tab, ${fiveIdleRatio}× lower RAM at 5 idle tabs, ${fiveActiveRamCmp} and ${fiveActiveCpuCmp} at 5 active 60fps canvas tabs: ${fmtNum(resources.gitviber.fiveTabsActive.avgCpuPct)}% vs ${fmtNum(resources.chromeHeaded.fiveTabsActive.avgCpuPct)}% in headed Chrome).`);
   lines.push('- **Agent safety & ergonomics built in:** Native `--secret <ENV>` input redaction (never exposes secret values in argv/transcript/replies), human-in-the-loop private handoff (`tab show --reason --wait`), and automatic user-ownership detection.');
   lines.push('');
   lines.push('### Where Chrome DevTools MCP Wins (Genuine Strengths)');
   lines.push('- **Deep Chrome DevTools Protocol instrumentation:** Full performance traces (`performance_start_trace` / `performance_stop_trace` + Core Web Vitals insight analysis), V8 heap snapshots (`take_heapsnapshot`), CSS computed style inspection, and live DevTools logpoints.');
   lines.push('- **Built-in Lighthouse audits:** First-class `lighthouse_audit` tool for accessibility, SEO, best-practices, and performance scoring.');
   lines.push('- **Rich device/network/CPU emulation:** Built-in `emulate` supporting network throttling (`Slow 3G`/`Fast 4G`/offline), CPU throttling rates, geolocation spoofing, and custom headers.');
-  lines.push('- **Reuse of the user’s signed-in Chrome profile:** `--autoConnect` attaches directly to a live Chrome instance with existing logins, extensions, and third-party sessions (whereas GitViber intentionally keeps live third-party accounts out of its embedded browser).');
+  lines.push('- **Reuse of the user’s signed-in Chrome profile:** `--autoConnect` attaches directly to a live Chrome instance with existing logins, extensions, and third-party sessions (whereas GitViber isolates agent tabs in private sessions and hands off logins via `tab show --wait`).');
   lines.push('- **Cross-platform Chromium engine parity:** Exact Blink/V8 rendering and JS engine behavior matching the majority desktop/mobile browser share.');
   lines.push('');
 

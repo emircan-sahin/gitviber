@@ -599,7 +599,7 @@ async function runCapabilityMatrix(gv, mcp, srv) {
 
   rows.push({
     name: 'Reuse Signed-in User Chrome Profile',
-    gitviber: 'No (by design: local/dev only)',
+    gitviber: 'No (isolated private sessions + `tab show --wait`)',
     chromeMcp: 'Pass (`--autoConnect`)',
     evidence: 'MCP `--autoConnect` attaches to the user’s live Chrome 144+ session with existing logins and extensions.',
   });
@@ -730,10 +730,10 @@ async function main() {
 
     // Always-on note in CLAUDE.md/AGENTS.md (exact text from crates/browser/src/skill.rs::note)
     const alwaysOnNoteText =
-      '## Browser\n\nIn a GitViber terminal (`GITVIBER_BROWSER_SOCKET` set), test and debug localhost, ' +
-      'dev servers and preview deploys with `gitviber browser`: run `gitviber browser help agent` ' +
-      'once for how, and `gitviber browser help <command>` for a command. Live accounts (ads, ' +
-      'payments, DNS, admin consoles) belong in the user\'s own browser.\n';
+      '## Browser\n\nIn a GitViber terminal (`GITVIBER_BROWSER_SOCKET` set), drive browser tabs ' +
+      'with `gitviber browser` to test localhost/dev/preview UI or automate web apps the user asks ' +
+      'for: run `gitviber browser help agent` once for rules, and `gitviber browser help <command>` ' +
+      'for a command. Hand off logins/2FA privately via `tab show --wait`; never ask for passwords.\n';
 
     await withDriver(new GitViberDriver(gvBin, REPO_ROOT), async (gv) => {
       const helpAgent = await gv.cli(['help', 'agent']);
