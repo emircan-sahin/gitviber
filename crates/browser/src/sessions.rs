@@ -87,17 +87,19 @@ impl Shelf {
         }
     }
 
-    fn file(&self, name: &str) -> PathBuf {
-        self.dir.join(format!("{}.json", name.to_ascii_lowercase()))
+    fn file(&self, name: &str) -> Result<PathBuf, String> {
+        let valid = validate_name(name)?;
+        Ok(self.dir.join(format!("{valid}.json")))
     }
 
     /// Written whole or not at all, readable by this user alone; over one of the same name only
     /// when `force`.
     pub fn save(&self, name: &str, session: &Session, force: bool) -> Result<(), String> {
+        let path = self.file(name)?;
         let failed = |e: std::io::Error| format!("Couldn't save the session: {e}");
         private_dirs(&self.dir).map_err(failed)?;
         let json = serde_json::to_string(session).map_err(|e| e.to_string())?;
-        let placed = crate::files::place_private(&self.file(name), &json, force);
+        let placed = crate::files::place_private(&path, &json, force);
         match placed {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Err(format!(
                 "A session {name} is saved already: `session save {name} --force` replaces it"
@@ -107,9 +109,18 @@ impl Shelf {
     }
 
     pub fn load(&self, name: &str) -> Result<Session, String> {
-        let text = std::fs::read(self.file(name)).map_err(|_| {
-            format!("No session {name}: `gitviber browser session list` names those saved")
+        let path = self.file(name)?;
+        let meta = std::fs::symlink_metadata(&path).map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                format!("No session {name}: `gitviber browser session list` names those saved")
+            } else {
+                format!("Session {name} isn't readable.")
+            }
         })?;
+        if !meta.is_file() {
+            return Err(format!("Session {name} isn't readable."));
+        }
+        let text = std::fs::read(&path).map_err(|_| format!("Session {name} isn't readable."))?;
         serde_json::from_slice(&text).map_err(|_| format!("Session {name} isn't readable."))
     }
 
@@ -121,8 +132,16 @@ impl Shelf {
         let mut all: Vec<(String, Session)> = entries
             .flatten()
             .filter_map(|e| {
-                let name = e.file_name().to_str()?.strip_suffix(".json")?.to_string();
-                Some((name.clone(), self.load(&name).ok()?))
+                let file_type = e.file_type().ok()?;
+                if !file_type.is_file() {
+                    return None;
+                }
+                let raw = e.file_name();
+                let name = raw.to_str()?.strip_suffix(".json")?;
+                let normalized = validate_name(name).ok()?;
+                let text = std::fs::read(e.path()).ok()?;
+                let session: Session = serde_json::from_slice(&text).ok()?;
+                Some((normalized, session))
             })
             .collect();
         all.sort_by(|a, b| a.0.cmp(&b.0));
@@ -130,7 +149,12 @@ impl Shelf {
     }
 
     pub fn delete(&self, name: &str) -> Result<(), String> {
-        std::fs::remove_file(self.file(name)).map_err(|_| format!("No session {name}"))
+        let path = self.file(name)?;
+        let meta = std::fs::symlink_metadata(&path).map_err(|_| format!("No session {name}"))?;
+        if !meta.is_file() {
+            return Err(format!("No session {name}"));
+        }
+        std::fs::remove_file(&path).map_err(|_| format!("No session {name}"))
     }
 
     /// Every repository's, as Clear Browsing Data empties the browser.
@@ -139,6 +163,24 @@ impl Shelf {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             done => done,
         }
+    }
+}
+
+/// Validates a session name (matching `control::session_name`: 1..=32 ASCII letters, digits,
+/// `-` and `_`, never starting with `-`) and returns its lowercase file stem. Rejects path
+/// traversal (`../`), separators, hidden dotfiles, NUL bytes, and empty names.
+fn validate_name(name: &str) -> Result<String, String> {
+    let valid = (1..=32).contains(&name.len())
+        && !name.starts_with('-')
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    if valid {
+        Ok(name.to_ascii_lowercase())
+    } else {
+        Err(format!(
+            "A session's name is letters, digits, - and _, 32 at most: not {name:?}"
+        ))
     }
 }
 
@@ -210,13 +252,13 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
-            assert_eq!(mode(&one.file("mert")), 0o600);
+            assert_eq!(mode(&one.file("mert").unwrap()), 0o600);
             assert_eq!(mode(&one.dir), 0o700);
             assert_eq!(mode(one.dir.parent().unwrap()), 0o700);
         }
         one.delete("mert").unwrap();
         assert!(one.delete("mert").is_err() && one.load("mert").is_err());
-        std::fs::write(one.file("broken"), "{").unwrap();
+        std::fs::write(one.file("broken").unwrap(), "{").unwrap();
         assert_eq!(one.list().len(), 1, "one that doesn't read is left out");
         let left: Vec<_> = std::fs::read_dir(&one.dir).unwrap().flatten().collect();
         assert_eq!(left.len(), 2, "no part of a save left behind");
@@ -380,5 +422,104 @@ mod tests {
         assert_eq!(key(&base.join("alias")), shared);
         assert_eq!(key(&base.join("alias/app")), shared);
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn invalid_and_traversal_session_names_are_rejected() {
+        let dir = crate::files::ScratchDir::new("sessions-names").unwrap();
+        let shelf = Shelf::of(dir.path(), "/w/names");
+        shelf
+            .save("valid_1-a", &session("https://ok.test"), false)
+            .unwrap();
+        // Put a decoy JSON file in the parent directory to verify traversal cannot read/overwrite/delete it.
+        let outside = shelf.dir.parent().unwrap().join("escape.json");
+        std::fs::write(&outside, r#"{"keep":true}"#).unwrap();
+        let long_name = "a".repeat(33);
+        let bad_names = [
+            "",
+            ".",
+            "..",
+            "../escape",
+            "../../etc/passwd",
+            "sub/name",
+            "sub\\name",
+            ".hidden",
+            "-flag",
+            "has space",
+            "null\0byte",
+            "name.json",
+            long_name.as_str(),
+        ];
+        for bad in bad_names {
+            assert!(
+                shelf.save(bad, &session("https://x.test"), true).is_err(),
+                "save should reject {bad:?}"
+            );
+            assert!(shelf.load(bad).is_err(), "load should reject {bad:?}");
+            assert!(shelf.delete(bad).is_err(), "delete should reject {bad:?}");
+        }
+        // Outside decoy file was never modified or removed.
+        assert_eq!(
+            std::fs::read_to_string(&outside).unwrap(),
+            r#"{"keep":true}"#
+        );
+        assert_eq!(shelf.list().len(), 1);
+    }
+
+    #[test]
+    fn corrupt_non_file_and_symlink_entries_are_handled_safely() {
+        let dir = crate::files::ScratchDir::new("sessions-corrupt").unwrap();
+        let shelf = Shelf::of(dir.path(), "/w/corrupt");
+        shelf
+            .save("good", &session("https://good.test"), false)
+            .unwrap();
+        // Corrupt JSON variants and stray temp part file.
+        std::fs::write(shelf.dir.join("empty.json"), "").unwrap();
+        std::fs::write(shelf.dir.join("truncated.json"), r#"{"origin":"https://a""#).unwrap();
+        std::fs::write(shelf.dir.join("wrongshape.json"), r#"{"not_a_session":1}"#).unwrap();
+        std::fs::write(shelf.dir.join(".good.deadbeef.part"), "{").unwrap();
+        std::fs::write(shelf.dir.join(".hidden.json"), "{}").unwrap();
+        // Directory masquerading as a session file.
+        std::fs::create_dir(shelf.dir.join("adir.json")).unwrap();
+        assert!(shelf.load("empty").is_err());
+        assert!(shelf.load("truncated").is_err());
+        assert!(shelf.load("wrongshape").is_err());
+        assert!(shelf.load("adir").is_err());
+        assert!(shelf.delete("adir").is_err());
+
+        #[cfg(unix)]
+        {
+            // Symlink pointing at a valid session JSON outside the shelf must not be loaded/listed/deleted.
+            let external = dir.path().join("external.json");
+            let json = serde_json::to_string(&session("https://ext.test")).unwrap();
+            std::fs::write(&external, json).unwrap();
+            std::os::unix::fs::symlink(&external, shelf.dir.join("linked.json")).unwrap();
+            assert!(shelf.load("linked").is_err());
+            assert!(shelf.delete("linked").is_err());
+            assert!(external.exists());
+        }
+
+        let listed: Vec<String> = shelf.list().into_iter().map(|(n, _)| n).collect();
+        assert_eq!(listed, ["good"]);
+    }
+
+    #[test]
+    fn cookie_non_finite_expires_and_malformed_database_records_are_safe() {
+        let mut s = session("https://app.test");
+        s.cookies[0].expires = Some(f64::NAN);
+        let serialized = serde_json::to_string(&s).unwrap();
+        let decoded: Session = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(decoded.cookies[0].expires, None);
+
+        let db = Database {
+            name: "db".into(),
+            version: 1,
+            stores: vec![
+                serde_json::json!({}),
+                serde_json::json!({"records": "not-an-array"}),
+                serde_json::json!({"records": [1, 2, 3]}),
+            ],
+        };
+        assert_eq!(db.records(), 3);
     }
 }

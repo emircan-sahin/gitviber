@@ -188,4 +188,37 @@ mod tests {
         );
         assert!(!pressed(1) && pressed(2) && pressed(4));
     }
+
+    #[test]
+    fn exact_loop_window_starting_boundaries_and_non_monotonic_clock() {
+        let mut c = Crashes::default();
+        let t0 = Instant::now();
+        assert_eq!(c.ended("crashed", t0), Ended::Reload);
+        // Exact STARTING boundary: recovering requires `loading` once `gone == STARTING`.
+        assert!(!c.recovering(t0 + STARTING, false));
+        assert!(c.recovering(t0 + STARTING, true));
+        // Exact LOOP boundary: `gone == LOOP` is NOT `< LOOP`, so reloads again.
+        assert_eq!(c.ended("crashed", t0 + LOOP), Ended::Reload);
+        // Past WINDOW from t0 (exact boundary `== WINDOW`): t0 ages out, leaving only 2 crashes in WINDOW.
+        assert_eq!(c.ended("crashed", t0 + WINDOW), Ended::Reload);
+        assert_eq!(c.stopped(), None);
+        // Another crash within LOOP of t0+WINDOW stops it.
+        assert_eq!(
+            c.ended("too much CPU", t0 + WINDOW + Duration::from_secs(1)),
+            Ended::Stop
+        );
+        assert_eq!(c.stopped(), Some("too much CPU"));
+
+        // Non-monotonic timestamp (earlier than recorded reload) saturates to 0 (< LOOP) without panicking.
+        let mut c2 = Crashes::default();
+        let later = t0 + Duration::from_secs(60);
+        assert_eq!(c2.ended("crashed", later), Ended::Reload);
+        assert_eq!(c2.ended("crashed", t0), Ended::Stop);
+
+        // Remaining reason & pressure edge cases.
+        assert_eq!(reason(Some(1)), "too much CPU");
+        assert_eq!(reason(Some(2)), "ended by the app");
+        assert_eq!(reason(None), "crashed, or memory ran short");
+        assert!(!pressed(0) && !pressed(-1));
+    }
 }
