@@ -432,6 +432,9 @@ pub(super) unsafe fn session_of(api: &Api, store: &Store) -> Ptr {
 /// Drops an ephemeral agent session when its tab closes permanently so its cookies and network
 /// process state don't leak.
 pub fn drop_session(store: Store) {
+    if !started() {
+        return;
+    }
     run(move |_| {
         if let Some(session) = SESSIONS.with_borrow_mut(|s| s.remove(&store)) {
             // SAFETY: our reference, created in `session_of`.

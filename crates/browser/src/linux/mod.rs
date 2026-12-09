@@ -140,25 +140,28 @@ pub(super) fn ask(id: &str, f: impl FnOnce(&mut AskedState)) {
         .or_default());
 }
 
+fn take_orphan_store(map: &mut HashMap<String, AskedState>, id: &str) -> Option<u64> {
+    let store_id = map.remove(id)?.store?;
+    let still_used = map.values().any(|state| state.store == Some(store_id));
+    (!still_used).then_some(store_id)
+}
+
 pub(super) fn forget_asked(id: &str) {
-    if let Some(removed) = asked_map().lock().unwrap().remove(id) {
-        if let Some(store_id) = removed.store {
-            engine::drop_session(Store::Agent(store_id));
-        }
+    let orphan = take_orphan_store(&mut asked_map().lock().unwrap(), id);
+    if let Some(store_id) = orphan {
+        engine::drop_session(Store::Agent(store_id));
     }
 }
 
 pub(super) fn forget_all_asked() {
-    let all: Vec<AskedState> = asked_map()
+    let stores: std::collections::HashSet<u64> = asked_map()
         .lock()
         .unwrap()
         .drain()
-        .map(|(_, v)| v)
+        .filter_map(|(_, v)| v.store)
         .collect();
-    for state in all {
-        if let Some(store_id) = state.store {
-            engine::drop_session(Store::Agent(store_id));
-        }
+    for store_id in stores {
+        engine::drop_session(Store::Agent(store_id));
     }
 }
 
@@ -1548,16 +1551,17 @@ pub fn follow_theme(dark: bool) {
 }
 
 pub fn close(id: &str) {
-    forget_asked(id);
     agent::forget_tab(id);
     registry().lock().unwrap().remove(id);
     let page = pages().lock().unwrap().remove(id);
     if let Some(page) = page {
         closed(id, page.num);
-    } else {
+    } else if engine::started() {
         let id = id.to_string();
         engine::run(move |_| downloads::forget(&id));
     }
+    // Queue session teardown after `engine::close` so the view unrefs before its network session.
+    forget_asked(id);
 }
 
 pub fn close_root(root: &str) {
@@ -1577,19 +1581,21 @@ pub fn close_root(root: &str) {
             }
         }
     }
-    for id in reg_ids {
-        forget_asked(&id);
-        agent::forget_tab(&id);
+    // Close every live view first so all `engine::close` jobs precede any `engine::drop_session`.
+    for (id, num) in &gone {
+        agent::forget_tab(id);
+        closed(id, *num);
     }
-    for (id, num) in gone {
+    for id in &reg_ids {
+        agent::forget_tab(id);
+        forget_asked(id);
+    }
+    for (id, _) in gone {
         forget_asked(&id);
-        agent::forget_tab(&id);
-        closed(&id, num);
     }
 }
 
 pub fn close_all() {
-    agent::forget_all();
     registry().lock().unwrap().take_all();
     let gone: Vec<_> = pages()
         .lock()
@@ -1597,10 +1603,14 @@ pub fn close_all() {
         .drain()
         .map(|(id, p)| (id, p.num))
         .collect();
-    engine::run(|_| downloads::forget_all());
+    if engine::started() {
+        engine::run(|_| downloads::forget_all());
+    }
     for (id, num) in gone {
         closed(&id, num);
     }
+    // Queue `forget_all_asked` / `engine::drop_session` after every view's `engine::close`.
+    agent::forget_all();
 }
 
 /// Closes a view without forgetting agent routing or store (used when parking).
@@ -1735,4 +1745,51 @@ pub fn answer(id: &str, n: u64, answer: Answer) {
         }
     }
     engine::answer(n, answer);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_popup_store_survives_popup_close_and_drops_on_last_tab() {
+        let mut map = HashMap::new();
+        map.insert(
+            "opener".to_string(),
+            AskedState {
+                store: Some(42),
+                ..Default::default()
+            },
+        );
+        map.insert(
+            "popup".to_string(),
+            AskedState {
+                store: Some(42),
+                ..Default::default()
+            },
+        );
+        map.insert(
+            "other".to_string(),
+            AskedState {
+                store: Some(99),
+                ..Default::default()
+            },
+        );
+        map.insert("shared-user".to_string(), AskedState::default());
+
+        // Closing the popup must keep the opener's store alive.
+        assert_eq!(take_orphan_store(&mut map, "popup"), None);
+        assert!(map.contains_key("opener"));
+
+        // Closing an unrelated tab drops only its own store.
+        assert_eq!(take_orphan_store(&mut map, "other"), Some(99));
+
+        // Closing a tab with no isolated store or an unknown tab drops nothing.
+        assert_eq!(take_orphan_store(&mut map, "shared-user"), None);
+        assert_eq!(take_orphan_store(&mut map, "missing"), None);
+
+        // Closing the last tab sharing store 42 drops it.
+        assert_eq!(take_orphan_store(&mut map, "opener"), Some(42));
+        assert!(map.is_empty());
+    }
 }
