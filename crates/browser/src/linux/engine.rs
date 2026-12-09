@@ -95,13 +95,63 @@ pub enum Answer {
     Picked(Option<u32>),
 }
 
-/// What the pointer is over, as WebKit's hit test tells it: enough for its shape.
+/// Pointer shape reported by WebCore through `WPEViewClass::set_cursor_from_name`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Cursor {
     #[default]
     Arrow,
-    Link,
+    Pointer,
     Text,
+    VerticalText,
+    Crosshair,
+    OpenHand,
+    ClosedHand,
+    NotAllowed,
+    ResizeLeft,
+    ResizeRight,
+    ResizeLeftRight,
+    ResizeUp,
+    ResizeDown,
+    ResizeUpDown,
+    ResizeUpLeftDownRight,
+    ResizeUpRightDownLeft,
+    ResizeColumn,
+    ResizeRow,
+    DragLink,
+    DragCopy,
+    ContextMenu,
+}
+
+impl Cursor {
+    /// Maps a WPE / CSS cursor name (from `ViewPlatform::setCursor` ->
+    /// `wpe_view_set_cursor_from_name`) to our `Cursor` enum.
+    pub fn from_wpe_name(name: &str) -> Self {
+        match name {
+            "pointer" | "hand" | "hand2" => Self::Pointer,
+            "text" | "xterm" => Self::Text,
+            "vertical-text" => Self::VerticalText,
+            "crosshair" | "cross" | "cell" => Self::Crosshair,
+            "grab" | "openhand" | "move" | "all-scroll" => Self::OpenHand,
+            "grabbing" | "closedhand" => Self::ClosedHand,
+            "not-allowed" | "no-drop" => Self::NotAllowed,
+            "w-resize" => Self::ResizeLeft,
+            "e-resize" => Self::ResizeRight,
+            "ew-resize" => Self::ResizeLeftRight,
+            "n-resize" => Self::ResizeUp,
+            "s-resize" => Self::ResizeDown,
+            "ns-resize" => Self::ResizeUpDown,
+            "nw-resize" | "se-resize" | "nwse-resize" => Self::ResizeUpLeftDownRight,
+            "ne-resize" | "sw-resize" | "nesw-resize" => Self::ResizeUpRightDownLeft,
+            "col-resize" => Self::ResizeColumn,
+            "row-resize" => Self::ResizeRow,
+            "alias" => Self::DragLink,
+            "copy" => Self::DragCopy,
+            "context-menu" => Self::ContextMenu,
+            // `default`, `none`, `wait`, `progress`, `help`, `zoom-in`, `zoom-out`, and any
+            // unknown names have no distinct GPUI `CursorStyle` variant, so fall back to Arrow.
+            _ => Self::Arrow,
+        }
+    }
 }
 
 /// Called on the WebKit thread; it hands what it gets to the app's side.
@@ -285,6 +335,22 @@ thread_local! {
     /// Pages whose inspector is opening, oldest first.
     static WANTED: RefCell<Vec<u64>> = RefCell::default();
     static HOOKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static CURSOR_HOOKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static PREV_CURSOR_NAME: std::cell::Cell<Option<unsafe extern "C" fn(Ptr, *const c_char)>> =
+        const { std::cell::Cell::new(None) };
+    static PREV_CURSOR_BYTES: std::cell::Cell<
+        Option<
+            unsafe extern "C" fn(
+                Ptr,
+                *mut glib::ffi::GBytes,
+                c_uint,
+                c_uint,
+                c_uint,
+                c_uint,
+                c_uint,
+            ),
+        >,
+    > = const { std::cell::Cell::new(None) };
     /// The pages, on the WebKit thread only.
     static PAGES: RefCell<HashMap<u64, Page>> = RefCell::new(HashMap::new());
     static DISPLAY: RefCell<Ptr> = const { RefCell::new(std::ptr::null_mut()) };
@@ -597,6 +663,7 @@ unsafe fn adopt_inspector(owner: u64, view: Ptr) {
         )
     });
     let data = num as usize as *mut c_void;
+    hook_cursor(view);
     connect_signal(view, c"buffer-rendered", on_buffer as *const (), data);
     glib::gobject_ffi::g_object_weak_ref(view as *mut GObject, Some(inspector_gone), data);
 }
@@ -758,6 +825,7 @@ unsafe fn adopt(
     }
     set_scripts(api, content, &setup.scripts);
     let data = id as usize as *mut c_void;
+    hook_cursor(view);
     connect_signal(view, c"buffer-rendered", on_buffer as *const (), data);
     connect_signal(web, c"decide-policy", on_policy as *const (), data);
     connect_signal(web, c"load-changed", on_load as *const (), data);
@@ -774,7 +842,6 @@ unsafe fn adopt(
         on_terminated as *const (),
         data,
     );
-    connect_signal(web, c"mouse-target-changed", on_target as *const (), data);
     connect_signal(web, c"script-dialog", on_dialog as *const (), data);
     connect_signal(web, c"run-file-chooser", on_chooser as *const (), data);
     connect_signal(web, c"show-option-menu", on_menu as *const (), data);
@@ -1852,17 +1919,70 @@ unsafe extern "C" fn on_close(_web: Ptr, data: *mut c_void) {
     emit(data, Out::Closed);
 }
 
-unsafe extern "C" fn on_target(_web: Ptr, hit: Ptr, _mods: c_uint, data: *mut c_void) {
-    let Ok(api) = wpe::api() else { return };
-    let context = (api.webkit_hit_test_result_get_context)(hit);
-    let cursor = if context & wpe::HIT_LINK != 0 {
-        Cursor::Link
-    } else if context & wpe::HIT_EDITABLE != 0 {
-        Cursor::Text
-    } else {
-        Cursor::Arrow
+/// Hooks `WPEViewClass::set_cursor_from_name` and `set_cursor_from_bytes` once on the headless
+/// view class so WebCore's real CSS cursors (`pointer`, `text`, `grab`, resize cursors, etc.)
+/// reach every page and Web Inspector instead of being dropped by `WPEViewHeadless`.
+unsafe fn hook_cursor(view: Ptr) {
+    if view.is_null() || CURSOR_HOOKED.replace(true) {
+        return;
+    }
+    // SAFETY: every GObject instance begins with `GTypeInstance { g_class }`.
+    let klass = *(view as *const *mut wpe::WPEViewClass);
+    if klass.is_null() {
+        return;
+    }
+    PREV_CURSOR_NAME.set((*klass).set_cursor_from_name);
+    PREV_CURSOR_BYTES.set((*klass).set_cursor_from_bytes);
+    (*klass).set_cursor_from_name = Some(on_cursor_name);
+    (*klass).set_cursor_from_bytes = Some(on_cursor_bytes);
+}
+
+fn page_of_view(view: Ptr) -> Option<u64> {
+    if view.is_null() {
+        return None;
+    }
+    PAGES.with(|p| {
+        p.try_borrow()
+            .ok()?
+            .iter()
+            .find(|(_, page)| page.view == view)
+            .map(|(n, _)| *n)
+    })
+}
+
+unsafe extern "C" fn on_cursor_name(view: Ptr, name: *const c_char) {
+    if let Some(prev) = PREV_CURSOR_NAME.get() {
+        prev(view, name);
+    }
+    if name.is_null() {
+        return;
+    }
+    let Ok(name) = CStr::from_ptr(name).to_str() else {
+        return;
     };
-    emit(data, Out::Cursor(cursor));
+    let cursor = Cursor::from_wpe_name(name);
+    if let Some(id) = page_of_view(view) {
+        emit(id as usize as *mut c_void, Out::Cursor(cursor));
+    }
+}
+
+unsafe extern "C" fn on_cursor_bytes(
+    view: Ptr,
+    bytes: *mut glib::ffi::GBytes,
+    width: c_uint,
+    height: c_uint,
+    stride: c_uint,
+    hotspot_x: c_uint,
+    hotspot_y: c_uint,
+) {
+    if let Some(prev) = PREV_CURSOR_BYTES.get() {
+        prev(view, bytes, width, height, stride, hotspot_x, hotspot_y);
+    }
+    // Custom `cursor: url(...)` bitmaps have no GPUI CursorStyle equivalent; reset to Arrow so
+    // the previous cursor shape doesn't stay stuck.
+    if let Some(id) = page_of_view(view) {
+        emit(id as usize as *mut c_void, Out::Cursor(Cursor::Arrow));
+    }
 }
 
 // MARK: What pages ask: held (ref'd) under a number until `answer`, and asked of the user
@@ -2169,4 +2289,66 @@ pub(super) unsafe fn take_error(err: *mut GError) -> String {
     let message = text((*err).message);
     glib::ffi::g_error_free(err);
     message
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cursor_from_wpe_name_maps_all_standard_css_and_wpe_names() {
+        assert_eq!(Cursor::from_wpe_name("default"), Cursor::Arrow);
+        assert_eq!(Cursor::from_wpe_name("pointer"), Cursor::Pointer);
+        assert_eq!(Cursor::from_wpe_name("text"), Cursor::Text);
+        assert_eq!(Cursor::from_wpe_name("vertical-text"), Cursor::VerticalText);
+        assert_eq!(Cursor::from_wpe_name("crosshair"), Cursor::Crosshair);
+        assert_eq!(Cursor::from_wpe_name("cell"), Cursor::Crosshair);
+        assert_eq!(Cursor::from_wpe_name("grab"), Cursor::OpenHand);
+        assert_eq!(Cursor::from_wpe_name("move"), Cursor::OpenHand);
+        assert_eq!(Cursor::from_wpe_name("all-scroll"), Cursor::OpenHand);
+        assert_eq!(Cursor::from_wpe_name("grabbing"), Cursor::ClosedHand);
+        assert_eq!(Cursor::from_wpe_name("not-allowed"), Cursor::NotAllowed);
+        assert_eq!(Cursor::from_wpe_name("no-drop"), Cursor::NotAllowed);
+        assert_eq!(Cursor::from_wpe_name("w-resize"), Cursor::ResizeLeft);
+        assert_eq!(Cursor::from_wpe_name("e-resize"), Cursor::ResizeRight);
+        assert_eq!(Cursor::from_wpe_name("ew-resize"), Cursor::ResizeLeftRight);
+        assert_eq!(Cursor::from_wpe_name("n-resize"), Cursor::ResizeUp);
+        assert_eq!(Cursor::from_wpe_name("s-resize"), Cursor::ResizeDown);
+        assert_eq!(Cursor::from_wpe_name("ns-resize"), Cursor::ResizeUpDown);
+        assert_eq!(
+            Cursor::from_wpe_name("nw-resize"),
+            Cursor::ResizeUpLeftDownRight
+        );
+        assert_eq!(
+            Cursor::from_wpe_name("se-resize"),
+            Cursor::ResizeUpLeftDownRight
+        );
+        assert_eq!(
+            Cursor::from_wpe_name("nwse-resize"),
+            Cursor::ResizeUpLeftDownRight
+        );
+        assert_eq!(
+            Cursor::from_wpe_name("ne-resize"),
+            Cursor::ResizeUpRightDownLeft
+        );
+        assert_eq!(
+            Cursor::from_wpe_name("sw-resize"),
+            Cursor::ResizeUpRightDownLeft
+        );
+        assert_eq!(
+            Cursor::from_wpe_name("nesw-resize"),
+            Cursor::ResizeUpRightDownLeft
+        );
+        assert_eq!(Cursor::from_wpe_name("col-resize"), Cursor::ResizeColumn);
+        assert_eq!(Cursor::from_wpe_name("row-resize"), Cursor::ResizeRow);
+        assert_eq!(Cursor::from_wpe_name("alias"), Cursor::DragLink);
+        assert_eq!(Cursor::from_wpe_name("copy"), Cursor::DragCopy);
+        assert_eq!(Cursor::from_wpe_name("context-menu"), Cursor::ContextMenu);
+        // Unsupported/fallback names cleanly map to Arrow.
+        for fallback in [
+            "none", "wait", "progress", "help", "zoom-in", "zoom-out", "",
+        ] {
+            assert_eq!(Cursor::from_wpe_name(fallback), Cursor::Arrow, "{fallback}");
+        }
+    }
 }

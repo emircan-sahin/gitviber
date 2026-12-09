@@ -46,25 +46,22 @@ use objc2::encode::{Encoding, RefEncode};
 use objc2::rc::{Retained, Weak};
 use objc2::runtime::{AnyObject, Bool, NSObject, ProtocolObject, Sel};
 use objc2::{
-    available, define_class, msg_send, sel, AnyThread, ClassType, DefinedClass, MainThreadMarker,
+    available, define_class, msg_send, sel, ClassType, DefinedClass, MainThreadMarker,
     MainThreadOnly, Message,
 };
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSApplication, NSApplicationDidResignActiveNotification,
-    NSAutoresizingMaskOptions, NSBitmapImageFileType, NSBitmapImageRep, NSColor, NSEvent,
-    NSEventModifierFlags, NSEventType, NSImage, NSImageCompressionFactor, NSModalResponse,
-    NSModalResponseOK, NSOpenPanel, NSTrackingArea, NSTrackingAreaOptions, NSView, NSWindow,
-    NSWindowDidChangeOcclusionStateNotification, NSWindowDidMiniaturizeNotification,
-    NSWindowDidResignKeyNotification, NSWindowOrderingMode, NSWindowWillCloseNotification,
-    NSWorkspace,
+    NSAlert, NSAlertFirstButtonReturn, NSApplication, NSAutoresizingMaskOptions,
+    NSBitmapImageFileType, NSBitmapImageRep, NSColor, NSEvent, NSEventModifierFlags, NSEventType,
+    NSImage, NSImageCompressionFactor, NSModalResponse, NSModalResponseOK, NSOpenPanel, NSView,
+    NSWindowOrderingMode, NSWorkspace,
 };
 use objc2_foundation::{
     ns_string, NSArray, NSCopying, NSDataBase64EncodingOptions, NSDate, NSDictionary, NSError,
-    NSKeyValueChangeKey, NSKeyValueObservingOptions, NSNotificationCenter, NSNumber,
-    NSObjectNSDelayedPerforming, NSObjectNSKeyValueObserverRegistration, NSObjectProtocol, NSPoint,
-    NSRect, NSSize, NSString, NSURLAuthenticationChallenge, NSURLAuthenticationMethodServerTrust,
-    NSURLCredential, NSURLRequest, NSURLRequestCachePolicy,
-    NSURLSessionAuthChallengeDisposition as Disposition, NSUndoManager, NSURL, NSUUID,
+    NSKeyValueChangeKey, NSKeyValueObservingOptions, NSNumber, NSObjectNSDelayedPerforming,
+    NSObjectNSKeyValueObserverRegistration, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString,
+    NSURLAuthenticationChallenge, NSURLAuthenticationMethodServerTrust, NSURLCredential,
+    NSURLRequest, NSURLRequestCachePolicy, NSURLSessionAuthChallengeDisposition as Disposition,
+    NSUndoManager, NSURL, NSUUID,
 };
 use objc2_web_kit::{
     WKAudiovisualMediaTypes, WKContentWorld, WKDownload, WKFrameInfo, WKNavigation,
@@ -131,8 +128,6 @@ thread_local! {
     static EPHEMERAL: OnceCell<Retained<WKWebsiteDataStore>> = const { OnceCell::new() };
     /// A hidden view parks after this many minutes (browserParkAfterMin); 0 never.
     static PARK_AFTER: Cell<u32> = const { Cell::new(10) };
-    /// Every host made, for the resets that clear them all (Host::watch).
-    static HOSTS: RefCell<Vec<Weak<Host>>> = const { RefCell::new(Vec::new()) };
 }
 
 /// What was asked of a tab, by id, apart from its view: a parked tab made again keeps it. Light or
@@ -257,19 +252,18 @@ fn record_network(id: &str, text: &str) {
     }
 }
 
-/// What a host knows of the pointer: whether it holds it, and the app page that was told so.
+/// The app page (`GPUIView`) whose cursor rects exclude this host while visible.
 #[derive(Default)]
 struct HostState {
-    over: Cell<bool>,
     page: RefCell<Weak<NSView>>,
 }
 
 impl Drop for HostState {
     fn drop(&mut self) {
-        // A host gone while it held the pointer: its page hears moves again.
-        if self.over.get() && MainThreadMarker::new().is_some() {
+        // A host dropped while visible: let its app page reclaim its cursor rect area.
+        if MainThreadMarker::new().is_some() {
             if let Some(page) = self.page.borrow().load() {
-                refresh(&page);
+                invalidate_cursor_rects(&page);
             }
         }
     }
@@ -290,35 +284,37 @@ define_class!(
         #[unsafe(method(keyDown:))]
         fn key_down(&self, _event: &NSEvent) {}
 
-        #[unsafe(method(mouseEntered:))]
-        fn mouse_entered(&self, _event: &NSEvent) {
-            self.over(true);
-        }
-
-        #[unsafe(method(mouseExited:))]
-        fn mouse_exited(&self, _event: &NSEvent) {
-            self.over(false);
-        }
-
-        /// A move here says the pointer is, whatever enter was missed, and turns the app's
-        /// cursor rects off again if something turned them back on meanwhile.
-        #[unsafe(method(mouseMoved:))]
-        fn mouse_moved(&self, _event: &NSEvent) {
-            self.over(true);
-            if let Some(page) = self.ivars().page.borrow().load() {
-                refresh(&page);
+        #[unsafe(method(setFrame:))]
+        fn set_frame(&self, frame: NSRect) {
+            let old = self.frame();
+            let _: () = unsafe { msg_send![super(self), setFrame: frame] };
+            if old != frame && !self.isHidden() {
+                self.sync_cursor_rects();
             }
         }
 
-        /// A view hidden, or taken to another window, with the pointer in it gets no exit.
         #[unsafe(method(viewDidHide))]
         fn view_did_hide(&self) {
-            self.over(false);
+            let _: () = unsafe { msg_send![super(self), viewDidHide] };
+            self.sync_cursor_rects();
         }
 
-        #[unsafe(method(viewWillMoveToWindow:))]
-        fn view_will_move_to_window(&self, _window: Option<&NSWindow>) {
-            self.over(false);
+        #[unsafe(method(viewDidUnhide))]
+        fn view_did_unhide(&self) {
+            let _: () = unsafe { msg_send![super(self), viewDidUnhide] };
+            self.sync_cursor_rects();
+        }
+
+        #[unsafe(method(viewDidMoveToWindow))]
+        fn view_did_move_to_window(&self) {
+            let _: () = unsafe { msg_send![super(self), viewDidMoveToWindow] };
+            self.sync_cursor_rects();
+        }
+
+        #[unsafe(method(viewDidMoveToSuperview))]
+        fn view_did_move_to_superview(&self) {
+            let _: () = unsafe { msg_send![super(self), viewDidMoveToSuperview] };
+            self.sync_cursor_rects();
         }
     }
 );
@@ -328,127 +324,38 @@ impl Host {
         let this = Self::alloc(mtm).set_ivars(HostState::default());
         let this: Retained<Self> = unsafe { msg_send![super(this), initWithFrame: NSRect::ZERO] };
         paint(&this, &NSColor::windowBackgroundColor());
-        // Always, or an exit is missed while the app is in the background.
-        let area = unsafe {
-            NSTrackingArea::initWithRect_options_owner_userInfo(
-                NSTrackingArea::alloc(),
-                NSRect::ZERO,
-                NSTrackingAreaOptions::MouseEnteredAndExited
-                    | NSTrackingAreaOptions::MouseMoved
-                    | NSTrackingAreaOptions::ActiveAlways
-                    | NSTrackingAreaOptions::InVisibleRect,
-                Some(&this),
-                None,
-            )
-        };
-        this.addTrackingArea(&area);
-        HOSTS.with_borrow_mut(|h| {
-            h.retain(|w| w.load().is_some());
-            h.push(Weak::from_retained(&this));
-        });
-        watch();
         this
     }
 
-    /// Whether the pointer is over the page. The app's view under this one hears the same mouse
-    /// moves (tracking areas aren't clipped by the views above), and its cursor, the arrow of
-    /// what it shows below, raced the page's: a link's hand, a text's I-beam (`refresh`).
-    fn over(&self, on: bool) {
+    /// Tells the app page (`GPUIView`) to rebuild its cursor rects whenever this host's frame,
+    /// visibility, or window changes. `GPUIView::resetCursorRects` subtracts visible sibling
+    /// hosts from its bounds so AppKit clears `[NSApp _cursorRectCursor]` over `WKWebView`
+    /// (allowing WebKit's native CSS cursors) and restores GPUI's cursor as soon as the pointer
+    /// leaves the host.
+    fn sync_cursor_rects(&self) {
         let state = self.ivars();
-        if state.over.replace(on) == on {
-            return;
-        }
-        if on {
-            *state.page.borrow_mut() = app_page(self).map(Weak::from).unwrap_or_default();
-        }
-        // The page told before, not the one this view is in now.
-        let page = state.page.borrow().load();
-        if let Some(page) = page {
-            refresh(&page);
-        }
-    }
-
-    /// Whether it holds the pointer now: said so, shown, and the pointer really in it, so a
-    /// missed exit never counts.
-    fn holds(&self) -> bool {
-        if !self.ivars().over.get() {
-            return false;
-        }
-        let Some(window) = self.window() else {
-            return false;
+        let prev = state.page.borrow().load();
+        let current = app_page(self);
+        *state.page.borrow_mut() = current
+            .as_ref()
+            .map(|p| Weak::from(&**p))
+            .unwrap_or_default();
+        let same = match (&prev, &current) {
+            (Some(a), Some(b)) => std::ptr::eq(&**a, &**b),
+            _ => false,
         };
-        let at = self.convertPoint_fromView(window.mouseLocationOutsideOfEventStream(), None);
-        let size = self.bounds().size;
-        holding(
-            self.isHiddenOrHasHiddenAncestor(),
-            (at.x, at.y),
-            (size.width, size.height),
-        )
+        if let Some(prev) = prev.filter(|_| !same) {
+            invalidate_cursor_rects(&prev);
+        }
+        if let Some(current) = current {
+            invalidate_cursor_rects(&current);
+        }
     }
 }
 
-/// Shown, and the point in a view of `size` at the origin, give or take a point of rounding.
-fn holding(hidden: bool, at: (f64, f64), size: (f64, f64)) -> bool {
-    const SLACK: f64 = 1.0;
-    !hidden
-        && (-SLACK..=size.0 + SLACK).contains(&at.0)
-        && (-SLACK..=size.1 + SLACK).contains(&at.1)
-}
-
-/// The app's view sets its cursor with cursor rects: its window applies none exactly while a
-/// host beside it holds the pointer, so the page's cursor stands, and the app's comes back where
-/// the pointer is as it leaves (a link's hand stayed over the tab strip). Worked out from the
-/// hosts as they are now, so no count or missed event can leave the app without its cursor.
-fn refresh(page: &NSView) {
-    let held = unsafe { page.superview() }.is_some_and(|parent| {
-        let views = parent.subviews();
-        let held = views
-            .iter()
-            .any(|v| v.downcast::<Host>().is_ok_and(|h| h.holds()));
-        held
-    });
-    let Some(window) = page.window() else {
-        return;
-    };
-    let enabled = window.areCursorRectsEnabled();
-    if held && enabled {
-        window.disableCursorRects();
-    } else if !held && !enabled {
-        window.enableCursorRects();
+fn invalidate_cursor_rects(page: &NSView) {
+    if let Some(window) = page.window() {
         window.invalidateCursorRectsForView(page);
-    }
-}
-
-/// Once: a window that goes out of sight or loses the keys, or the app going to the background,
-/// clears every host's hold; a move over the page holds again.
-fn watch() {
-    thread_local! {
-        static WATCHING: Cell<bool> = const { Cell::new(false) };
-    }
-    if WATCHING.replace(true) {
-        return;
-    }
-    let block = RcBlock::new(|_: std::ptr::NonNull<AnyObject>| {
-        let hosts = HOSTS.with_borrow(|h| h.iter().filter_map(|w| w.load()).collect::<Vec<_>>());
-        for host in hosts {
-            host.over(false);
-        }
-    });
-    let center = NSNotificationCenter::defaultCenter();
-    let names = unsafe {
-        [
-            NSApplicationDidResignActiveNotification,
-            NSWindowDidResignKeyNotification,
-            NSWindowDidMiniaturizeNotification,
-            NSWindowDidChangeOcclusionStateNotification,
-            NSWindowWillCloseNotification,
-        ]
-    };
-    for name in names {
-        // Kept for the life of the app.
-        let _: Retained<AnyObject> = unsafe {
-            msg_send![&*center, addObserverForName: name, object: std::ptr::null_mut::<AnyObject>(), queue: std::ptr::null_mut::<AnyObject>(), usingBlock: &*block]
-        };
     }
 }
 
@@ -2132,16 +2039,14 @@ mod tests {
     }
 
     #[test]
-    fn a_host_holds_the_pointer_only_while_shown_and_the_pointer_is_in_it() {
-        let size = (400.0, 300.0);
-        assert!(holding(false, (10.0, 10.0), size));
-        // Rounding at the edge still holds; a point past it does not.
-        assert!(holding(false, (-0.5, 300.5), size));
-        assert!(!holding(false, (-2.0, 10.0), size));
-        assert!(!holding(false, (10.0, 302.0), size));
-        assert!(!holding(false, (500.0, 10.0), size));
-        // Hidden, whatever was said.
-        assert!(!holding(true, (10.0, 10.0), size));
+    fn host_overrides_cursor_rect_lifecycle_selectors() {
+        let cls = Host::class();
+        cls.verify_sel::<(NSRect,), ()>(sel!(setFrame:)).unwrap();
+        cls.verify_sel::<(), ()>(sel!(viewDidHide)).unwrap();
+        cls.verify_sel::<(), ()>(sel!(viewDidUnhide)).unwrap();
+        cls.verify_sel::<(), ()>(sel!(viewDidMoveToWindow)).unwrap();
+        cls.verify_sel::<(), ()>(sel!(viewDidMoveToSuperview))
+            .unwrap();
     }
 
     #[test]
