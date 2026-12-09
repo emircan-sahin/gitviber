@@ -4,6 +4,7 @@
 
 use serde::Serialize;
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{LazyLock, Mutex};
@@ -18,18 +19,32 @@ pub enum Group {
 }
 use Group::*;
 
-/// One known app. Argument templates take `{app}` (its bundle), `{path}` (a folder), `{file}`
-/// and `{line}`; see `expand`. Windows and Linux would add their own detection and templates
-/// beside the macOS ones.
+/// One known app. Argument templates take `{app}` (its bundle on macOS, its executable on
+/// Linux), `{path}` (a folder), `{file}` and `{line}`; see `expand`. Windows would add its own
+/// detection and templates beside these.
 struct App {
     id: &'static str,
     name: &'static str,
     group: Group,
     /// macOS: the first one installed is used, so stable builds go before previews.
     bundle_ids: &'static [&'static str],
+    /// Linux: command names looked up on the search path, the first one found is used.
+    commands: &'static [&'static str],
     folder: &'static [&'static str],
+    /// `folder` on Linux, where an app is run by its own command, not through `open`.
+    linux_folder: &'static [&'static str],
     /// An editor's own command line, which can go to a file's line; the rest get the file alone.
     cli: Option<Cli>,
+}
+
+impl App {
+    fn folder(&self) -> &'static [&'static str] {
+        if LINUX {
+            self.linux_folder
+        } else {
+            self.folder
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -51,6 +66,14 @@ enum Goto {
 }
 
 impl Cli {
+    /// Every Linux editor is its own command line; macOS reaches it inside the bundle.
+    fn here(self) -> Cli {
+        Cli {
+            run: if LINUX { LINUX_RUN } else { self.run },
+            ..self
+        }
+    }
+
     /// JetBrains' CommandLineProcessor opens a folder argument as a project, then a file after
     /// it in the open project holding it; VS Code opens files in the window of the folders
     /// given with them; Zed and Sublime Text open all their arguments in one window.
@@ -82,6 +105,10 @@ fn ends_in_number(path: &str) -> bool {
         .is_some_and(|(_, n)| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
 }
 
+const LINUX: bool = cfg!(target_os = "linux");
+const LINUX_RUN: &[&str] = &["{app}"];
+const LINUX_OPEN: &[&str] = &["{app}", "{path}"];
+
 const OPEN: &[&str] = &["open", "-a", "{app}", "{path}"];
 const OPEN_FILE: &[&str] = &["open", "-a", "{app}", "{file}"];
 // -n: a running IDE ignores the arguments of a plain `open`; a new launcher hands them over.
@@ -98,8 +125,43 @@ const fn app(
         name,
         group,
         bundle_ids,
+        commands: &[],
         folder: OPEN,
+        linux_folder: LINUX_OPEN,
         cli: None,
+    }
+}
+
+/// An app that has a Linux build, found by one of `commands`.
+const fn on_linux(app: App, commands: &'static [&'static str]) -> App {
+    App { commands, ..app }
+}
+
+/// The same, for a terminal that takes the folder as a flag.
+const fn on_linux_args(
+    app: App,
+    commands: &'static [&'static str],
+    folder: &'static [&'static str],
+) -> App {
+    App {
+        commands,
+        linux_folder: folder,
+        ..app
+    }
+}
+
+/// A terminal that exists only on Linux.
+const fn linux_terminal(
+    id: &'static str,
+    name: &'static str,
+    commands: &'static [&'static str],
+    folder: &'static [&'static str],
+) -> App {
+    App {
+        commands,
+        folder,
+        linux_folder: folder,
+        ..app(id, name, Terminal, &[])
     }
 }
 
@@ -140,29 +202,32 @@ const fn terminal_args(
 /// In menu order within each group. One row per app, kept on one line each.
 #[rustfmt::skip]
 const APPS: &[App] = &[
-    editor_cli("vscode", "VS Code", &["com.microsoft.VSCode"], &["{app}/Contents/Resources/app/bin/code"], Goto::Flag),
-    editor_cli("vscode-insiders", "VS Code Insiders", &["com.microsoft.VSCodeInsiders"], &["{app}/Contents/Resources/app/bin/code-insiders"], Goto::Flag),
-    editor_cli("cursor", "Cursor", &["com.todesktop.230313mzl4w4u92"], &["{app}/Contents/Resources/app/bin/cursor"], Goto::Flag),
-    editor_cli("windsurf", "Windsurf", &["com.exafunction.windsurf"], &["{app}/Contents/Resources/app/bin/windsurf"], Goto::Flag),
-    editor_cli("zed", "Zed", &["dev.zed.Zed", "dev.zed.Zed-Preview"], &["{app}/Contents/MacOS/cli"], Goto::Suffix),
-    editor_cli("sublime", "Sublime Text", &["com.sublimetext.4", "com.sublimetext.3"], &["{app}/Contents/SharedSupport/bin/subl"], Goto::Suffix),
+    on_linux(editor_cli("vscode", "VS Code", &["com.microsoft.VSCode"], &["{app}/Contents/Resources/app/bin/code"], Goto::Flag), &["code"]),
+    on_linux(editor_cli("vscode-insiders", "VS Code Insiders", &["com.microsoft.VSCodeInsiders"], &["{app}/Contents/Resources/app/bin/code-insiders"], Goto::Flag), &["code-insiders"]),
+    on_linux(editor_cli("cursor", "Cursor", &["com.todesktop.230313mzl4w4u92"], &["{app}/Contents/Resources/app/bin/cursor"], Goto::Flag), &["cursor"]),
+    on_linux(editor_cli("windsurf", "Windsurf", &["com.exafunction.windsurf"], &["{app}/Contents/Resources/app/bin/windsurf"], Goto::Flag), &["windsurf"]),
+    on_linux(editor_cli("zed", "Zed", &["dev.zed.Zed", "dev.zed.Zed-Preview"], &["{app}/Contents/MacOS/cli"], Goto::Suffix), &["zed", "zeditor"]),
+    on_linux(editor_cli("sublime", "Sublime Text", &["com.sublimetext.4", "com.sublimetext.3"], &["{app}/Contents/SharedSupport/bin/subl"], Goto::Suffix), &["subl", "sublime_text"]),
     app("nova", "Nova", Editor, &["com.panic.Nova"]),
     app("xcode", "Xcode", Editor, &["com.apple.dt.Xcode"]),
-    jetbrains("intellij", "IntelliJ IDEA", &["com.jetbrains.intellij", "com.jetbrains.intellij.ce"]),
-    jetbrains("webstorm", "WebStorm", &["com.jetbrains.WebStorm"]),
-    jetbrains("pycharm", "PyCharm", &["com.jetbrains.pycharm", "com.jetbrains.pycharm.ce"]),
-    jetbrains("rustrover", "RustRover", &["com.jetbrains.rustrover"]),
-    jetbrains("goland", "GoLand", &["com.jetbrains.goland"]),
-    jetbrains("clion", "CLion", &["com.jetbrains.CLion"]),
-    jetbrains("phpstorm", "PhpStorm", &["com.jetbrains.PhpStorm"]),
-    jetbrains("rider", "Rider", &["com.jetbrains.rider"]),
+    on_linux(jetbrains("intellij", "IntelliJ IDEA", &["com.jetbrains.intellij", "com.jetbrains.intellij.ce"]), &["idea"]),
+    on_linux(jetbrains("webstorm", "WebStorm", &["com.jetbrains.WebStorm"]), &["webstorm"]),
+    on_linux(jetbrains("pycharm", "PyCharm", &["com.jetbrains.pycharm", "com.jetbrains.pycharm.ce"]), &["pycharm"]),
+    on_linux(jetbrains("rustrover", "RustRover", &["com.jetbrains.rustrover"]), &["rustrover"]),
+    on_linux(jetbrains("goland", "GoLand", &["com.jetbrains.goland"]), &["goland"]),
+    on_linux(jetbrains("clion", "CLion", &["com.jetbrains.CLion"]), &["clion"]),
+    on_linux(jetbrains("phpstorm", "PhpStorm", &["com.jetbrains.PhpStorm"]), &["phpstorm"]),
+    on_linux(jetbrains("rider", "Rider", &["com.jetbrains.rider"]), &["rider"]),
     app("terminal", "Terminal", Terminal, &["com.apple.Terminal"]),
     app("iterm", "iTerm2", Terminal, &["com.googlecode.iterm2"]),
-    terminal_args("ghostty", "Ghostty", &["com.mitchellh.ghostty"], &["open", "-na", "{app}", "--args", "--working-directory={path}"]),
+    on_linux_args(terminal_args("ghostty", "Ghostty", &["com.mitchellh.ghostty"], &["open", "-na", "{app}", "--args", "--working-directory={path}"]), &["ghostty"], &["{app}", "--working-directory={path}"]),
     app("warp", "Warp", Terminal, &["dev.warp.Warp-Stable"]),
-    terminal_args("wezterm", "WezTerm", &["com.github.wez.wezterm"], &["open", "-na", "{app}", "--args", "start", "--cwd", "{path}"]),
-    terminal_args("kitty", "kitty", &["net.kovidgoyal.kitty"], &["open", "-na", "{app}", "--args", "--directory", "{path}"]),
-    terminal_args("alacritty", "Alacritty", &["org.alacritty"], &["open", "-na", "{app}", "--args", "--working-directory", "{path}"]),
+    on_linux_args(terminal_args("wezterm", "WezTerm", &["com.github.wez.wezterm"], &["open", "-na", "{app}", "--args", "start", "--cwd", "{path}"]), &["wezterm"], &["{app}", "start", "--cwd", "{path}"]),
+    on_linux_args(terminal_args("kitty", "kitty", &["net.kovidgoyal.kitty"], &["open", "-na", "{app}", "--args", "--directory", "{path}"]), &["kitty"], &["{app}", "--directory", "{path}"]),
+    on_linux_args(terminal_args("alacritty", "Alacritty", &["org.alacritty"], &["open", "-na", "{app}", "--args", "--working-directory", "{path}"]), &["alacritty"], &["{app}", "--working-directory", "{path}"]),
+    linux_terminal("gnome-terminal", "GNOME Terminal", &["gnome-terminal"], &["{app}", "--working-directory={path}"]),
+    linux_terminal("konsole", "Konsole", &["konsole"], &["{app}", "--workdir", "{path}"]),
+    linux_terminal("foot", "foot", &["foot"], &["{app}", "--working-directory={path}"]),
     app("github-desktop", "GitHub Desktop", Other, &["com.github.GitHubClient"]),
     app("fork", "Fork", Other, &["com.DanPristupov.Fork"]),
     app("tower", "Tower", Other, &["com.fournova.Tower3"]),
@@ -187,8 +252,37 @@ pub fn installed() -> Vec<Installed> {
         .collect()
 }
 
+/// Where the app is: its bundle on macOS, its executable on Linux.
 fn bundle_path(app: &App) -> Option<PathBuf> {
-    app.bundle_ids.iter().find_map(|id| app_path(id))
+    if LINUX {
+        find_command(app.commands, &crate::process::search_path())
+    } else {
+        app.bundle_ids.iter().find_map(|id| app_path(id))
+    }
+}
+
+/// The first of `commands` that is an executable file in a directory of `search`.
+fn find_command(commands: &[&str], search: &OsStr) -> Option<PathBuf> {
+    commands.iter().find_map(|command| {
+        std::env::split_paths(search)
+            // An empty entry means the current directory: never run something found there.
+            .filter(|dir| dir.is_absolute())
+            .map(|dir| dir.join(command))
+            .find(|path| is_executable(path))
+    })
+}
+
+fn is_executable(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        path.metadata()
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -216,10 +310,10 @@ pub fn icon(id: &str) -> Option<Vec<u8>> {
     if let Some(png) = icons().get(&key) {
         return Some(png.clone());
     }
-    // Drawn outside the lock: the menu asks for every app's at once.
+    // Drawn outside the lock: the menu asks for every app's at once. The first one drawn is the
+    // one kept, so asks that raced all get the same picture.
     let png = app_icon(&key.0, 32)?;
-    icons().insert(key, png.clone());
-    Some(png)
+    Some(icons().entry(key).or_insert(png).clone())
 }
 
 /// What the placeholders stand for.
@@ -324,17 +418,26 @@ pub fn open(
         line: line.unwrap_or(1),
     };
     let argv = match (&ctx.file, app.cli) {
-        (None, _) => expand(app.folder, &ctx),
+        (None, _) => expand(app.folder(), &ctx),
         (Some(_), Some(cli)) => {
-            let cli = expand(&cli.args(&ctx, project), &ctx);
+            let cli = expand(&cli.here().args(&ctx, project), &ctx);
             // The CLI moved in some version of the app: the project, or the file without its
             // line, beats failing.
             if Path::new(&cli[0]).is_absolute() && !Path::new(&cli[0]).exists() {
-                expand(if project { app.folder } else { OPEN_FILE }, &ctx)
+                expand(
+                    if project || LINUX {
+                        app.folder()
+                    } else {
+                        OPEN_FILE
+                    },
+                    &ctx,
+                )
             } else {
                 cli
             }
         }
+        // Linux has no `open -a`, and a terminal there runs a file it's given: the folder.
+        (Some(_), None) if LINUX => expand(app.folder(), &ctx),
         (Some(_), None) => expand(OPEN_FILE, &ctx),
     };
     launch(&argv, root)
@@ -667,12 +770,109 @@ mod tests {
         ids.dedup();
         assert_eq!(ids.len(), APPS.len(), "app ids must be unique");
         for a in APPS {
-            assert!(!a.bundle_ids.is_empty(), "{}", a.id);
-            assert!(a.folder.iter().any(|x| x.contains("{path}")), "{}", a.id);
+            assert!(
+                !a.bundle_ids.is_empty() || !a.commands.is_empty(),
+                "{}",
+                a.id
+            );
+            for folder in [a.folder, a.linux_folder] {
+                assert!(folder.iter().any(|x| x.contains("{path}")), "{}", a.id);
+            }
             if let Some(cli) = a.cli {
                 assert!(!cli.run.is_empty() && a.group == Editor, "{}", a.id);
             }
         }
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("gitviber-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// An app is installed when one of its commands is an executable file on the search path.
+    #[cfg(unix)]
+    #[test]
+    fn finds_a_command_on_the_search_path() {
+        use std::os::unix::fs::PermissionsExt;
+        let (first, second) = (temp_dir("find-a"), temp_dir("find-b"));
+        let fake = |dir: &Path, name: &str, mode: u32| {
+            let file = dir.join(name);
+            std::fs::write(&file, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+            file
+        };
+        fake(&first, "code", 0o644);
+        std::fs::create_dir_all(first.join("zed")).unwrap();
+        let zeditor = fake(&second, "zeditor", 0o755);
+        let search = std::env::join_paths([&first, &second]).unwrap();
+        let zed = APPS.iter().find(|a| a.id == "zed").unwrap();
+        assert_eq!(find_command(zed.commands, &search), Some(zeditor));
+        // Not executable, or a folder: no.
+        let code = APPS.iter().find(|a| a.id == "vscode").unwrap();
+        assert_eq!(find_command(code.commands, &search), None);
+        assert_eq!(find_command(&["zed"], &search), None);
+        let relative = std::env::join_paths(["", "."]).unwrap();
+        assert_eq!(find_command(&["sh"], &relative), None);
+        let fake = fake(&second, "code", 0o755);
+        assert_eq!(find_command(code.commands, &search), Some(fake));
+        std::fs::remove_dir_all(&first).unwrap();
+        std::fs::remove_dir_all(&second).unwrap();
+    }
+
+    /// Each Linux terminal's own working-directory flag, for a folder with a space and a `$`.
+    #[test]
+    fn linux_terminals_open_in_the_folder() {
+        let c = Context {
+            app: Some("/usr/bin/term".into()),
+            path: "/work/my $repo".into(),
+            file: None,
+            line: 1,
+        };
+        let argv = |id: &str| {
+            let app = APPS.iter().find(|a| a.id == id).unwrap();
+            assert_eq!(app.group, Terminal, "{id}");
+            expand(app.linux_folder, &c)
+        };
+        let dir = "/work/my $repo";
+        let flag = format!("--working-directory={dir}");
+        assert_eq!(argv("gnome-terminal"), ["/usr/bin/term", &flag]);
+        assert_eq!(argv("ghostty"), ["/usr/bin/term", &flag]);
+        assert_eq!(argv("foot"), ["/usr/bin/term", &flag]);
+        assert_eq!(argv("konsole"), ["/usr/bin/term", "--workdir", dir]);
+        assert_eq!(argv("kitty"), ["/usr/bin/term", "--directory", dir]);
+        assert_eq!(
+            argv("alacritty"),
+            ["/usr/bin/term", "--working-directory", dir]
+        );
+        assert_eq!(argv("wezterm"), ["/usr/bin/term", "start", "--cwd", dir]);
+    }
+
+    /// A Linux editor runs its own command, with the folder and then `-g file:line`.
+    #[test]
+    fn linux_editors_run_their_command() {
+        let c = Context {
+            app: Some("/usr/bin/code".into()),
+            ..ctx(Some("/work/my repo/src/a.ts"))
+        };
+        let code = Cli {
+            run: LINUX_RUN,
+            goto: Goto::Flag,
+        };
+        assert_eq!(
+            expand(&code.args(&c, true), &c),
+            [
+                "/usr/bin/code",
+                "/work/my repo",
+                "-g",
+                "/work/my repo/src/a.ts:42"
+            ]
+        );
+        let folder = APPS.iter().find(|a| a.id == "vscode").unwrap().linux_folder;
+        assert_eq!(
+            expand(folder, &ctx(None)),
+            ["/Applications/Visual Studio Code.app", "/work/my repo"]
+        );
     }
 
     /// Terminal ships with every Mac, so LaunchServices must find it.
