@@ -149,6 +149,10 @@ pub struct Workspace {
     bottom: SideState,
     /// The terminal over the whole workspace (⌘↵ in it).
     bottom_maximized: bool,
+    /// Side panels explicitly opened beside a maximized terminal (e.g. ⌘B): kept separate from
+    /// `left.open` / `right.open` so exiting maximize restores the pre-maximize layout.
+    maximized_left: bool,
+    maximized_right: bool,
     center_focus: FocusHandle,
     /// Where focus was and the part it was in, the latest first: noted as it leaves a part
     /// (`watch_focus`), by a click too, and as a focus key takes it. Pressed again, the key gives
@@ -193,6 +197,8 @@ impl Workspace {
             // height yet (the app gives it one when it's first drawn).
             bottom: side(sizes.bottom.size.is_some() && !sizes.bottom.collapsed, cx),
             bottom_maximized: false,
+            maximized_left: false,
+            maximized_right: false,
             center_focus: cx.focus_handle(),
             focus_trail: Vec::new(),
             center_had_focus: false,
@@ -684,6 +690,9 @@ impl Workspace {
         if self.tabs.get(&key).is_some() {
             self.tabs.open(key.clone(), preview, || unreachable!());
             self.tabs.set(&key, |tab| tab.selection = Some(selection));
+            if self.leave_maximized() {
+                self.changed(WorkspaceEvent::LayoutChanged, cx);
+            }
             self.shown_now(&key, window, cx);
             self.changed(WorkspaceEvent::TabsChanged, cx);
             return true;
@@ -702,6 +711,9 @@ impl Workspace {
             Some(beside) => self.tabs.open_beside(key.clone(), beside, tab),
             None => self.tabs.open(key.clone(), preview, tab),
         };
+        if self.leave_maximized() {
+            self.changed(WorkspaceEvent::LayoutChanged, cx);
+        }
         self.shown_now(&key, window, cx);
         self.changed(WorkspaceEvent::TabsChanged, cx);
         true
@@ -1136,17 +1148,25 @@ impl Workspace {
     }
 
     pub fn set_open(&mut self, slot: Slot, open: bool, cx: &mut Context<Self>) {
+        if slot != Slot::Bottom && self.terminal_maximized() {
+            if self.set_maximized_side(slot, open) {
+                self.changed(WorkspaceEvent::LayoutChanged, cx);
+            }
+            return;
+        }
         if self.side(slot).open != open {
             self.side_mut(slot).open = open;
             if slot == Slot::Bottom && !open {
                 self.bottom_maximized = false;
+                self.maximized_left = false;
+                self.maximized_right = false;
             }
             self.changed(WorkspaceEvent::LayoutChanged, cx);
         }
     }
 
     pub fn toggle(&mut self, slot: Slot, cx: &mut Context<Self>) {
-        let open = !self.is_open(slot);
+        let open = !self.is_shown(slot);
         self.set_open(slot, open, cx);
     }
 
@@ -1155,10 +1175,14 @@ impl Workspace {
         let Some(spec) = Registry::get(cx).panel(id).cloned() else {
             return;
         };
-        self.leave_maximized(spec.slot);
-        let side = self.side_mut(spec.slot);
-        side.open = true;
-        side.active = Some(spec.id);
+        if spec.slot != Slot::Bottom && self.terminal_maximized() {
+            self.set_maximized_side(spec.slot, true);
+            self.side_mut(spec.slot).active = Some(spec.id);
+        } else {
+            let side = self.side_mut(spec.slot);
+            side.open = true;
+            side.active = Some(spec.id);
+        }
         self.changed(WorkspaceEvent::LayoutChanged, cx);
     }
 
@@ -1258,9 +1282,6 @@ impl Workspace {
 
     /// Opens a slot and moves focus into its panel.
     pub fn focus_slot(&mut self, slot: Slot, window: &mut Window, cx: &mut Context<Self>) {
-        if self.leave_maximized(slot) {
-            self.changed(WorkspaceEvent::LayoutChanged, cx);
-        }
         self.set_open(slot, true, cx);
         let id = self.active_panel(slot, cx);
         if let Some(id) = id.filter(|id| !self.panels.contains_key(id)) {
@@ -1290,7 +1311,7 @@ impl Workspace {
 
     /// Moves focus into the active tab (⌘E).
     pub fn focus_center(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.leave_maximized(Slot::Left) {
+        if self.leave_maximized() {
             self.changed(WorkspaceEvent::LayoutChanged, cx);
         }
         let handle = self.tabs.active().and_then(|t| t.item.focus_handle(cx));
@@ -1395,7 +1416,7 @@ impl Workspace {
         let tab = self.tabs.active().and_then(|t| t.item.focus_handle(cx));
         match back {
             Some(handle) => handle.focus(window, cx),
-            None if tab.is_none()
+            None if (self.terminal_maximized() || tab.is_none())
                 && leaving != Some(Part::Slot(Slot::Bottom))
                 && self.is_shown(Slot::Bottom) =>
             {
@@ -1468,9 +1489,6 @@ impl Workspace {
         if self.focused_part(window, cx).is_none() {
             return self.focus_slot(slot, window, cx);
         }
-        if self.leave_maximized(slot) {
-            self.changed(WorkspaceEvent::LayoutChanged, cx);
-        }
         self.set_open(slot, true, cx);
     }
 
@@ -1493,8 +1511,10 @@ impl Workspace {
         for step in 1..=order.len() as isize {
             let next = order[(at as isize + dir * step).rem_euclid(order.len() as isize) as usize];
             match next {
-                Part::Center => return self.focus_center(window, cx),
-                Part::Slot(slot) if self.is_open(slot) => return self.focus_slot(slot, window, cx),
+                Part::Center if !self.terminal_maximized() => return self.focus_center(window, cx),
+                Part::Slot(slot) if self.is_shown(slot) => {
+                    return self.focus_slot(slot, window, cx);
+                }
                 _ => {}
             }
         }
@@ -1504,22 +1524,57 @@ impl Workspace {
         self.bottom_maximized && self.bottom.open
     }
 
-    /// Open and on screen: a maximized terminal covers the side panels, open or not.
-    pub fn is_shown(&self, slot: Slot) -> bool {
-        self.is_open(slot) && (slot == Slot::Bottom || !self.terminal_maximized())
+    fn maximized_side(&self, slot: Slot) -> bool {
+        match slot {
+            Slot::Left => self.maximized_left,
+            Slot::Right => self.maximized_right,
+            Slot::Bottom => false,
+        }
     }
 
-    /// Asking for anything the maximized terminal covers brings the layout back (⌘B, ⌘E, ⌃1).
-    fn leave_maximized(&mut self, slot: Slot) -> bool {
-        let covered = slot != Slot::Bottom && self.terminal_maximized();
-        if covered {
-            self.bottom_maximized = false;
+    fn set_maximized_side(&mut self, slot: Slot, open: bool) -> bool {
+        let flag = match slot {
+            Slot::Left => &mut self.maximized_left,
+            Slot::Right => &mut self.maximized_right,
+            Slot::Bottom => return false,
+        };
+        let changed = *flag != open;
+        *flag = open;
+        changed
+    }
+
+    /// Open and on screen: while maximized, only side panels explicitly toggled open alongside the
+    /// full-height terminal are shown.
+    pub fn is_shown(&self, slot: Slot) -> bool {
+        match slot {
+            Slot::Bottom => self.bottom.open,
+            _ if self.terminal_maximized() => self.maximized_side(slot),
+            _ => self.is_open(slot),
         }
-        covered
+    }
+
+    /// Leaves maximized terminal mode so the center (code view) is visible again. Any side panel
+    /// opened beside the maximized terminal stays open in the restored layout.
+    fn leave_maximized(&mut self) -> bool {
+        if !self.terminal_maximized() {
+            return false;
+        }
+        self.bottom_maximized = false;
+        if self.maximized_left {
+            self.left.open = true;
+            self.maximized_left = false;
+        }
+        if self.maximized_right {
+            self.right.open = true;
+            self.maximized_right = false;
+        }
+        true
     }
 
     pub fn set_terminal_maximized(&mut self, maximized: bool, cx: &mut Context<Self>) {
         self.bottom_maximized = maximized;
+        self.maximized_left = false;
+        self.maximized_right = false;
         if maximized {
             self.bottom.open = true;
         }
