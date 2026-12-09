@@ -16,6 +16,7 @@ mod panel;
 mod popups;
 mod user_downloads;
 
+pub(crate) use agent::agent_handoff;
 pub use agent::{
     agent_appearance, agent_close_tab, agent_device, agent_dialogs, agent_find_tab,
     agent_give_back, agent_js, agent_new_tab, agent_page, agent_pane_closed, agent_playing,
@@ -66,9 +67,10 @@ use objc2_foundation::{
     NSURLSessionAuthChallengeDisposition as Disposition, NSUndoManager, NSURL, NSUUID,
 };
 use objc2_web_kit::{
-    WKDownload, WKFrameInfo, WKNavigation, WKNavigationAction, WKNavigationActionPolicy,
-    WKNavigationDelegate, WKNavigationResponse, WKNavigationResponsePolicy, WKNavigationType,
-    WKOpenPanelParameters, WKUIDelegate, WKUserContentController, WKWebView,
+    WKContentWorld, WKDownload, WKFrameInfo, WKNavigation, WKNavigationAction,
+    WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationResponse,
+    WKNavigationResponsePolicy, WKNavigationType, WKOpenPanelParameters, WKScriptMessage,
+    WKScriptMessageHandler, WKUIDelegate, WKUserContentController, WKWebView,
     WKWebViewConfiguration, WKWebsiteDataStore, WKWindowFeatures,
 };
 use serde::Serialize;
@@ -203,6 +205,56 @@ struct CGColor {
 // SAFETY: CGColorRef is a pointer to the opaque struct CGColor, as CoreGraphics declares it.
 unsafe impl RefEncode for CGColor {
     const ENCODING_REF: Encoding = Encoding::Pointer(&Encoding::Struct("CGColor", &[]));
+}
+
+struct NetworkGateIvars {
+    id: String,
+}
+
+define_class!(
+    /// Receives `gvNetwork` from agent tabs and drops messages while the tab is in strict private
+    /// mode (`tab show` handoff or `tab new --show`) so credentials never enter the network log.
+    // SAFETY: NSObject has no subclassing requirements, and NetworkGate has no Drop.
+    #[unsafe(super(NSObject))]
+    #[name = "GitViberBrowserNetworkGate"]
+    #[thread_kind = MainThreadOnly]
+    #[ivars = NetworkGateIvars]
+    struct NetworkGate;
+
+    unsafe impl NSObjectProtocol for NetworkGate {}
+
+    unsafe impl WKScriptMessageHandler for NetworkGate {
+        #[unsafe(method(userContentController:didReceiveScriptMessage:))]
+        fn receive(&self, _controller: &WKUserContentController, message: &WKScriptMessage) {
+            let body = unsafe { message.body() };
+            let Some(text) = body.downcast_ref::<NSString>().map(|s| s.to_string()) else {
+                return;
+            };
+            record_network(&self.ivars().id, &text);
+        }
+    }
+);
+
+impl NetworkGate {
+    fn new(mtm: MainThreadMarker, id: &str) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(NetworkGateIvars { id: id.into() });
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+/// Whether `gvNetwork` messages for tab `id` should be recorded: paused during strict privacy
+/// (`tab show` handoff and `tab new --show`).
+fn should_record_network(id: &str) -> bool {
+    !agent::strict(id)
+}
+
+fn record_network(id: &str, text: &str) {
+    if !should_record_network(id) {
+        return;
+    }
+    if let Some(v) = view(id) {
+        v.delegate.ivars().network.borrow_mut().add(text);
+    }
 }
 
 /// What a host knows of the pointer: whether it holds it, and the app page that was told so.
@@ -1334,6 +1386,17 @@ pub fn create(
         // Its own, so no other tab's scripts reach this page.
         let content = WKUserContentController::new(mtm);
         page_tools::install(&content, id, agent.then_some(&*clipboard), look.device, mtm);
+        if agent {
+            // Gate `gvNetwork` so messages are dropped while the tab is strict/handed off.
+            let page = WKContentWorld::pageWorld(mtm);
+            content.removeScriptMessageHandlerForName_contentWorld(ns_string!("gvNetwork"), &page);
+            let gate = NetworkGate::new(mtm, id);
+            content.addScriptMessageHandler_contentWorld_name(
+                ProtocolObject::from_ref(&*gate),
+                &page,
+                ns_string!("gvNetwork"),
+            );
+        }
         config.setUserContentController(&content);
         let preferences = config.preferences();
         preferences.setJavaScriptCanOpenWindowsAutomatically(false);
@@ -1965,7 +2028,12 @@ mod tests {
     /// methods against their protocols (debug builds), and raw messages are checked here.
     #[test]
     fn classes_and_raw_messages_match_their_declarations() {
-        let _ = (Host::class(), WebView::class(), Delegate::class());
+        let _ = (
+            Host::class(),
+            WebView::class(),
+            Delegate::class(),
+            NetworkGate::class(),
+        );
         let layer = AnyClass::get(c"CALayer").unwrap();
         layer
             .verify_sel::<(*mut CGColor,), ()>(sel!(setBackgroundColor:))

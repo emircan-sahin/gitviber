@@ -22,7 +22,7 @@ use std::collections::{HashMap, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{mpsc, Arc, LazyLock, Mutex, MutexGuard, PoisonError, TryLockError};
+use std::sync::{mpsc, Arc, Condvar, LazyLock, Mutex, MutexGuard, PoisonError, TryLockError, Weak};
 use std::time::{Duration, Instant, SystemTime};
 use url::Url;
 
@@ -345,6 +345,49 @@ fn tabs(
                  theirs: no command reaches it but `tab list` until they give it back."
             )))
         }
+        Tabs::Handoff {
+            name,
+            reason,
+            wait,
+            timeout,
+        } => {
+            let name = name.map_or_else(|| target(to), |n| Ok(Some(n)))?;
+            let (id, tab_name, waiter) = main(app, move |app| {
+                super::agent_handoff(app, pty, name.as_deref(), reason, wait)
+            })?;
+            let Some(waiter) = waiter else {
+                return Ok(Reply::out(format!(
+                    "Handed tab {tab_name} to the user. Private while theirs — no agent reads, \
+                     actions, or network recording until they click \"Done — give back to \
+                     agent\" (pass `--wait` to wait for return)."
+                )));
+            };
+            match waiter.wait_timeout(timeout) {
+                Some(HandoffDone::Returned) => {
+                    let url = main(app, move |_| super::agent_page(&id))
+                        .ok()
+                        .map(|(page, _)| page.url)
+                        .filter(|u| !u.is_empty());
+                    Ok(Reply::out(match url {
+                        Some(url) => format!(
+                            "Returned by user at {url} (use `session save <name>` to reuse this \
+                             login)."
+                        ),
+                        None => "Returned by user (use `session save <name>` to reuse this login)."
+                            .into(),
+                    }))
+                }
+                Some(HandoffDone::Closed) => Err(format!(
+                    "Tab {tab_name} was closed by the user before being returned."
+                )),
+                None => Err(format!(
+                    "Timed out after {}s waiting for the user to return tab {tab_name}. The tab \
+                     stays with the user until they click \"Done — give back to agent\" (run \
+                     `tab show {tab_name} --wait` to keep waiting).",
+                    timeout.as_secs()
+                )),
+            }
+        }
         Tabs::List => {
             let tabs = main(app, move |_| super::agent_tabs(pty))?;
             let data = serde_json::to_value(&tabs).map_err(|e| e.to_string())?;
@@ -367,6 +410,10 @@ fn tabs(
         Tabs::Close(named) => {
             let name = named.map_or_else(|| target(to), |n| Ok(Some(n)))?;
             let id = main(app, move |_| super::agent_find_tab(pty, name.as_deref()))?;
+            let shown = id.clone();
+            if let Some(name) = main(app, move |_| super::agent_shown(&shown))? {
+                return Err(control::shown_tab(&name));
+            }
             let users = id.clone();
             if let Some(name) = main(app, move |_| super::agent_users(&users))? {
                 return Err(control::users_tab(&name));
@@ -526,8 +573,8 @@ fn snapshot_after(
     (reply, meta)
 }
 
-/// How long a batch may run: the CLI's wait, less what the reply takes to reach it.
-const BATCH_TIME: Duration = Duration::from_secs(control::CLI_WAIT.as_secs() - 10);
+/// How long a batch may run: five minutes, less what the reply takes to reach the CLI.
+const BATCH_TIME: Duration = Duration::from_secs(290);
 
 /// The most a step may take on a slow page: a batch doesn't start one that could outlast it.
 fn longest(cmd: &Command, then: bool) -> Duration {
@@ -646,9 +693,139 @@ fn secrets() -> Vec<(String, String)> {
         .collect()
 }
 
-/// A tab gone: what its commands kept goes too, its secrets with it.
+/// A tab gone: what its commands kept goes too, its secrets with it, and any `tab show --wait`
+/// waiting on it wakes with `Closed`.
 pub(super) fn forget(id: &str) {
     memories().remove(id);
+    notify_handoff(id, HandoffDone::Closed);
+}
+
+/// How a `tab show --wait` handoff ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HandoffDone {
+    Returned,
+    Closed,
+}
+
+struct HandoffSlot {
+    outcome: Mutex<Option<HandoffDone>>,
+    cv: Condvar,
+}
+
+/// Blocks a `tab show --wait` caller until the user clicks "Done — give back to agent", closes
+/// the tab, or the timeout expires. Dropping removes the waiter from the global table.
+pub(crate) struct HandoffWaiter {
+    id: String,
+    slot: Arc<HandoffSlot>,
+}
+
+impl HandoffWaiter {
+    pub(crate) fn wait_timeout(&self, timeout: Duration) -> Option<HandoffDone> {
+        let deadline = Instant::now() + timeout;
+        let mut guard = self
+            .slot
+            .outcome
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if let Some(done) = *guard {
+                return Some(done);
+            }
+            let remaining = deadline.checked_duration_since(Instant::now())?;
+            if remaining.is_zero() {
+                return None;
+            }
+            let (next, res) = self
+                .slot
+                .cv
+                .wait_timeout(guard, remaining)
+                .unwrap_or_else(PoisonError::into_inner);
+            guard = next;
+            if let Some(done) = *guard {
+                return Some(done);
+            }
+            if res.timed_out() {
+                return None;
+            }
+        }
+    }
+}
+
+impl Drop for HandoffWaiter {
+    fn drop(&mut self) {
+        let mut table = handoff_waiters();
+        if let Some(list) = table.get_mut(&self.id) {
+            list.retain(|w| {
+                w.upgrade()
+                    .is_some_and(|arc| !Arc::ptr_eq(&arc, &self.slot))
+            });
+            if list.is_empty() {
+                table.remove(&self.id);
+            }
+        }
+    }
+}
+
+fn handoff_waiters() -> MutexGuard<'static, HashMap<String, Vec<Weak<HandoffSlot>>>> {
+    static WAITERS: LazyLock<Mutex<HashMap<String, Vec<Weak<HandoffSlot>>>>> =
+        LazyLock::new(Mutex::default);
+    WAITERS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Registers a waiter for tab `id` (called on the main thread inside `agent_handoff` so no
+/// give-back or close between handoff and wait can be missed).
+pub(crate) fn register_handoff_waiter(id: &str) -> HandoffWaiter {
+    let slot = Arc::new(HandoffSlot {
+        outcome: Mutex::new(None),
+        cv: Condvar::new(),
+    });
+    let mut table = handoff_waiters();
+    let list = table.entry(id.to_string()).or_default();
+    list.retain(|w| w.strong_count() > 0);
+    list.push(Arc::downgrade(&slot));
+    HandoffWaiter {
+        id: id.to_string(),
+        slot,
+    }
+}
+
+/// Wakes every `tab show --wait` waiting on tab `id`.
+pub(crate) fn notify_handoff(id: &str, outcome: HandoffDone) {
+    let slots: Vec<Arc<HandoffSlot>> = {
+        let mut table = handoff_waiters();
+        table
+            .remove(id)
+            .into_iter()
+            .flatten()
+            .filter_map(|w| w.upgrade())
+            .collect()
+    };
+    for slot in slots {
+        let mut guard = slot.outcome.lock().unwrap_or_else(PoisonError::into_inner);
+        if guard.is_none() {
+            *guard = Some(outcome);
+            slot.cv.notify_all();
+        }
+    }
+}
+
+/// Wakes every `tab show --wait` across all tabs (used on `close_all`).
+pub(crate) fn notify_handoff_all(outcome: HandoffDone) {
+    let slots: Vec<Arc<HandoffSlot>> = {
+        let mut table = handoff_waiters();
+        table
+            .drain()
+            .flat_map(|(_, v)| v)
+            .filter_map(|w| w.upgrade())
+            .collect()
+    };
+    for slot in slots {
+        let mut guard = slot.outcome.lock().unwrap_or_else(PoisonError::into_inner);
+        if guard.is_none() {
+            *guard = Some(outcome);
+            slot.cv.notify_all();
+        }
+    }
 }
 
 fn memories() -> MutexGuard<'static, HashMap<String, Memory>> {
@@ -2480,5 +2657,38 @@ mod tests {
         for m in ["GET", "HEAD", "OPTIONS", "WS"] {
             assert!(!writes(&req(m)), "{m}");
         }
+    }
+
+    #[test]
+    fn handoff_waiter_wakes_on_give_back_close_all_and_timeout() {
+        // Give-back wakes multiple concurrent waiters immediately.
+        let w1 = register_handoff_waiter("h-ret");
+        let w2 = register_handoff_waiter("h-ret");
+        let t1 = std::thread::spawn(move || w1.wait_timeout(Duration::from_secs(5)));
+        let t2 = std::thread::spawn(move || w2.wait_timeout(Duration::from_secs(5)));
+        std::thread::sleep(Duration::from_millis(15));
+        notify_handoff("h-ret", HandoffDone::Returned);
+        assert_eq!(t1.join().unwrap(), Some(HandoffDone::Returned));
+        assert_eq!(t2.join().unwrap(), Some(HandoffDone::Returned));
+
+        // Tab close via `forget(id)` wakes waiter with `Closed`.
+        let w_close = register_handoff_waiter("h-close");
+        let tc = std::thread::spawn(move || w_close.wait_timeout(Duration::from_secs(5)));
+        std::thread::sleep(Duration::from_millis(15));
+        forget("h-close");
+        assert_eq!(tc.join().unwrap(), Some(HandoffDone::Closed));
+
+        // `notify_handoff_all` (`close_all`) wakes remaining waiters with `Closed`.
+        let w_all = register_handoff_waiter("h-all");
+        let ta = std::thread::spawn(move || w_all.wait_timeout(Duration::from_secs(5)));
+        std::thread::sleep(Duration::from_millis(15));
+        notify_handoff_all(HandoffDone::Closed);
+        assert_eq!(ta.join().unwrap(), Some(HandoffDone::Closed));
+
+        // Timeout returns `None` and dropping cleans up the waiter table entry.
+        let w_to = register_handoff_waiter("h-timeout");
+        assert_eq!(w_to.wait_timeout(Duration::from_millis(20)), None);
+        drop(w_to);
+        assert!(!handoff_waiters().contains_key("h-timeout"));
     }
 }

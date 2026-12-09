@@ -167,11 +167,78 @@ pub fn agent_close_tab(app: &Handle, id: &str) -> Res<String> {
 struct Owned<'a> {
     id: &'a str,
     user: bool,
+    handoff: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'a str>,
+}
+
+#[derive(Serialize, Clone)]
+struct Handoff<'a> {
+    id: &'a str,
+    url: &'a str,
+    root: &'a str,
+    pty: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'a str>,
 }
 
 #[derive(Serialize, Clone)]
 struct Released<'a> {
     ids: Vec<&'a str>,
+}
+
+/// Hands an existing tab of pane `pty` (`name`, or default if None) to the user in strict private
+/// mode: lifts clipboard guard, unmutes audio, releases held keys, wakes it if parked, and asks
+/// the workspace to bring it forward. When `wait` is true, registers a waiter before returning so
+/// no give-back or close can race with the caller.
+pub(crate) fn agent_handoff(
+    app: &Handle,
+    pty: u32,
+    name: Option<&str>,
+    reason: Option<String>,
+    wait: bool,
+) -> Res<(String, String, Option<crate::agent::HandoffWaiter>)> {
+    main_thread()?;
+    APP.with(|a| {
+        a.get_or_init(|| app.clone());
+    });
+    let (route, tab_name, active_reason) =
+        ROUTES.with_borrow_mut(|r| r.handoff(pty, name, reason, is_open))?;
+    if view(&route.id).is_none() {
+        live(app, &route, "about:blank")?;
+    }
+    let url = if let Some(v) = view(&route.id) {
+        stop_idle(&v);
+        native::release_keys(&v);
+        page_tools::guard_clipboard(&v.web, false);
+        mute(&v.web, false);
+        v.delegate.state(&v.web).url
+    } else {
+        String::new()
+    };
+    let waiter = wait.then(|| crate::agent::register_handoff_waiter(&route.id));
+    emit(
+        app,
+        "browser-owner",
+        Owned {
+            id: &route.id,
+            user: true,
+            handoff: true,
+            reason: active_reason.as_deref(),
+        },
+    );
+    emit(
+        app,
+        "browser-handoff",
+        Handoff {
+            id: &route.id,
+            url: &url,
+            root: &route.root,
+            pty,
+            reason: active_reason.as_deref(),
+        },
+    );
+    Ok((route.id, tab_name, waiter))
 }
 
 /// The user's own press or key in an agent's tab: theirs until they give it back, its agents'
@@ -185,7 +252,16 @@ pub(super) fn user_took(id: &str) {
             mute(&v.web, false);
         }
         if let Some(app) = APP.with(|a| a.get().cloned()) {
-            emit(&app, "browser-owner", Owned { id, user: true });
+            emit(
+                &app,
+                "browser-owner",
+                Owned {
+                    id,
+                    user: true,
+                    handoff: false,
+                    reason: None,
+                },
+            );
         }
     }
 }
@@ -201,8 +277,22 @@ pub fn agent_give_back(app: &Handle, id: &str) -> Res<Option<String>> {
             if muted(id) {
                 mute(&v.web, true);
             }
+            if !running(&v) {
+                restart_idle(&v);
+            }
         }
-        emit(app, "browser-owner", Owned { id, user: false });
+        arm_sweep();
+        emit(
+            app,
+            "browser-owner",
+            Owned {
+                id,
+                user: false,
+                handoff: false,
+                reason: None,
+            },
+        );
+        crate::agent::notify_handoff(id, crate::agent::HandoffDone::Returned);
     }
     Ok(name)
 }
@@ -239,6 +329,7 @@ pub(super) fn yours(id: &str) -> Res<()> {
 /// The tab closed, by the user or with its worktree: no agent drives it again, even reopened.
 pub(super) fn forget_tab(id: &str) {
     ROUTES.with_borrow_mut(|r| r.close(id));
+    crate::agent::notify_handoff(id, crate::agent::HandoffDone::Closed);
     super::downloads::forget(id);
     super::user_downloads::forget(id);
     super::popups::forget(Some(id));
@@ -303,6 +394,8 @@ fn new_tab(
             Owned {
                 id: &route.id,
                 user: true,
+                handoff: true,
+                reason: None,
             },
         );
     }
@@ -374,6 +467,7 @@ pub(super) fn clipboard_guarded(id: &str) -> bool {
 /// (close_all), so none stays a user's tab with network.js on it.
 pub(super) fn forget_all() {
     ROUTES.with_borrow_mut(Routes::clear);
+    crate::agent::notify_handoff_all(crate::agent::HandoffDone::Closed);
     super::downloads::forget_all();
     super::user_downloads::forget_all();
     super::popups::forget(None);
@@ -836,13 +930,13 @@ pub(super) fn adopt(app: &Handle, opener: &str, url: &str) -> Res<(String, Strin
         id: NSUUID::new().UUIDString().to_string().to_lowercase(),
         root: parent.route.root.clone(),
     };
-    let show = parent.shown && parent.owner == Owner::User;
+    let show = (parent.shown || parent.handoff) && parent.owner == Owner::User;
     let new = NewTab {
         name: Some(&name),
         default: false,
         shared: parent.shared,
         idle: parent.idle,
-        // A page opened for the user opens its popups the same: theirs alone.
+        // A page opened for or handed to the user opens its popups the same: theirs alone.
         show,
     };
     ROUTES.with_borrow_mut(|r| {
@@ -875,6 +969,8 @@ pub(super) fn adopt(app: &Handle, opener: &str, url: &str) -> Res<(String, Strin
             Owned {
                 id: &route.id,
                 user: true,
+                handoff: show,
+                reason: None,
             },
         );
     }
@@ -922,8 +1018,21 @@ mod tests {
         // Tab opened for the user (--show): unguarded from the start, guarded only if given back.
         add("shown-1", "s1", true);
         assert!(!clipboard_guarded("shown-1"));
+        assert!(strict("shown-1"));
         ROUTES.with_borrow_mut(|r| r.give_back("shown-1"));
         assert!(clipboard_guarded("shown-1"));
+        assert!(!strict("shown-1"));
+        // Handoff (`tab show`) lifts clipboard guard and enables strict mode until give-back.
+        ROUTES
+            .with_borrow_mut(|r| r.handoff(42, Some("a1"), Some("Sign in".into()), |_| true))
+            .unwrap();
+        assert!(!clipboard_guarded("agent-1"));
+        assert!(strict("agent-1"));
+        assert!(!super::super::should_record_network("agent-1"));
+        ROUTES.with_borrow_mut(|r| r.give_back("agent-1"));
+        assert!(clipboard_guarded("agent-1"));
+        assert!(!strict("agent-1"));
+        assert!(super::super::should_record_network("agent-1"));
         ROUTES.with_borrow_mut(Routes::clear);
     }
 }

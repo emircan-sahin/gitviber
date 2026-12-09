@@ -43,6 +43,8 @@ mod user_downloads;
 
 pub use handle::{install, installed, Event, Handle, Sink};
 #[cfg(target_os = "macos")]
+pub(crate) use macos::agent_handoff;
+#[cfg(target_os = "macos")]
 pub use macos::{
     agent_appearance, agent_chosen, agent_clear_store, agent_close_tab, agent_cookies,
     agent_device, agent_dialog, agent_dialogs, agent_done, agent_find_tab, agent_give_back,
@@ -54,6 +56,8 @@ pub use macos::{
     keep_data_in_memory, key_to_page, navigate, network_log, page_device, pick, place, reader_mode,
     reader_style, set_agent, snapshot, snapshot_then, zoom,
 };
+#[cfg(not(target_os = "macos"))]
+pub(crate) use platform::agent_handoff;
 #[cfg(not(target_os = "macos"))]
 pub use platform::{
     agent_appearance, agent_chosen, agent_clear_store, agent_close_tab, agent_cookies,
@@ -359,6 +363,15 @@ mod other {
     }
     pub fn agent_running(_: &str, _: u64, _: bool) {}
     pub fn agent_give_back(_: &Handle, _: &str) -> Res<Option<String>> {
+        Err(UNSUPPORTED.into())
+    }
+    pub(crate) fn agent_handoff(
+        _: &Handle,
+        _: u32,
+        _: Option<&str>,
+        _: Option<String>,
+        _: bool,
+    ) -> Res<(String, String, Option<crate::agent::HandoffWaiter>)> {
         Err(UNSUPPORTED.into())
     }
     pub fn agent_shown(_: &str) -> Res<Option<String>> {

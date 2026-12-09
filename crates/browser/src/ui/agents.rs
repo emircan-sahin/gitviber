@@ -113,6 +113,20 @@ pub(super) fn workspace_event(event: Event, cx: &mut App) {
                 open_agent_tab(o.id, o.url, o.root, o.pty, o.show, cx);
             }
         }
+        "browser-handoff" => {
+            #[derive(Deserialize)]
+            struct Handoff {
+                id: String,
+                url: String,
+                root: String,
+                pty: u32,
+                #[serde(default)]
+                reason: Option<String>,
+            }
+            if let Ok(h) = serde_json::from_value::<Handoff>(event.payload) {
+                handoff_agent_tab(h.id, h.url, h.root, h.pty, h.reason, cx);
+            }
+        }
         "browser-closed" => {
             #[derive(Deserialize)]
             struct Id {
@@ -248,24 +262,107 @@ fn open_agent_tab(id: String, url: String, root: String, pty: u32, show: bool, c
             ws.update(cx, |ws, cx| ws.open(selection, false, window, cx));
             return;
         }
-        let saved = Saved::of(&selection).unwrap_or_else(|| unreachable!());
-        let weak = ws.downgrade();
-        let project = ws
-            .read(cx)
-            .project()
-            .map(|p| p.read(cx).root().to_path_buf());
-        let tab = cx.new(|cx| {
-            let mut tab = BrowserTab::new(saved, root, weak, window, cx);
-            if let Some(project) = project {
-                tab.set_home(&project.to_string_lossy());
-            }
-            tab
-        });
-        // No selection: an agent's tab isn't saved with the workspace nor let go for memory, as
-        // its page can't come back as it was.
-        let key = selection_key(&selection);
-        ws.update(cx, |ws, cx| ws.add_tab(key, tab, None, cx));
+        add_agent_tab_to_workspace(&ws, selection, root, window, cx);
     });
+}
+
+fn add_agent_tab_to_workspace(
+    ws: &Entity<Workspace>,
+    selection: Selection,
+    root: String,
+    window: &mut Window,
+    cx: &mut App,
+) -> String {
+    let saved = Saved::of(&selection).unwrap_or_else(|| unreachable!());
+    let weak = ws.downgrade();
+    let project = ws
+        .read(cx)
+        .project()
+        .map(|p| p.read(cx).root().to_path_buf());
+    let tab = cx.new(|cx| {
+        let mut tab = BrowserTab::new(saved, root, weak, window, cx);
+        if let Some(project) = project {
+            tab.set_home(&project.to_string_lossy());
+        }
+        tab
+    });
+    // No selection: an agent's tab isn't saved with the workspace nor let go for memory, as
+    // its page can't come back as it was.
+    let key = selection_key(&selection);
+    ws.update(cx, |ws, cx| ws.add_tab(key.clone(), tab, None, cx));
+    key
+}
+
+/// Brings an existing agent tab forward when handed off via `tab show`, showing a workspace toast
+/// and firing a desktop notification off the UI thread if the window is not active.
+fn handoff_agent_tab(
+    id: String,
+    url: String,
+    root: String,
+    pty: u32,
+    reason: Option<String>,
+    cx: &mut App,
+) {
+    let target = tab_of(&id, cx).map(|(w, ws, _)| (w, ws, true)).or_else(|| {
+        workspace_of(&root, cx)
+            .or_else(|| workspace_with_pane(pty, cx))
+            .map(|(w, ws)| (w, ws, false))
+    });
+    let Some((w, ws, already_in_ws)) = target else {
+        notify_desktop(&id, reason.as_deref(), cx);
+        return;
+    };
+    let toast_body = reason
+        .clone()
+        .unwrap_or_else(|| "An agent handed this browser tab to you.".into());
+    let key = key_of(&id);
+    let active = w
+        .update(cx, |_, window, cx| {
+            if !already_in_ws {
+                let selection = Selection::Browser {
+                    id: id.clone(),
+                    url: if url.is_empty() {
+                        super::url::BLANK.into()
+                    } else {
+                        url
+                    },
+                    title: None,
+                    device: None,
+                    zoom: None,
+                    scheme: None,
+                };
+                add_agent_tab_to_workspace(&ws, selection, root, window, cx);
+            }
+            ws.update(cx, |ws, cx| {
+                if ws.terminal_maximized() {
+                    ws.set_terminal_maximized(false, cx);
+                }
+                ws.activate_tab(&key, window, cx);
+                ws.toast(
+                    Toast::info(toast_body).title("Browser tab needs your input"),
+                    cx,
+                );
+            });
+            window.is_window_active()
+        })
+        .unwrap_or(false);
+    if !active {
+        notify_desktop(&id, reason.as_deref(), cx);
+    }
+}
+
+fn notify_desktop(id: &str, reason: Option<&str>, cx: &mut App) {
+    if cfg!(test) {
+        return;
+    }
+    let body = reason
+        .unwrap_or("An agent needs your input in a browser tab.")
+        .to_string();
+    let target = format!("browser:{id}");
+    cx.background_spawn(async move {
+        let _ = gitviber_core::notifications::send("GitViber Browser", &body, Some(&target));
+    })
+    .detach();
 }
 
 /// A popup of a user's tab joins its opener's workspace beside it and comes forward, as a browser
@@ -409,6 +506,22 @@ pub(super) fn watch(cx: &mut App) {
                         cx.update(|_| crate::agent_done(&dir));
                     });
                     finishing.insert(key, task);
+                }
+                CoreEvent::NotificationClick(Some(target)) => {
+                    if let Some(id) = target.strip_prefix("browser:") {
+                        if let Some((w, ws, _)) = tab_of(id, cx) {
+                            let key = key_of(id);
+                            let _ = w.update(cx, |_, window, cx| {
+                                window.activate_window();
+                                ws.update(cx, |ws, cx| {
+                                    if ws.terminal_maximized() {
+                                        ws.set_terminal_maximized(false, cx);
+                                    }
+                                    ws.activate_tab(&key, window, cx);
+                                });
+                            });
+                        }
+                    }
                 }
                 _ => {}
             },

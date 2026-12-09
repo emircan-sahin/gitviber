@@ -27,8 +27,12 @@ pub struct Page {
     pub agent: Option<u32>,
     /// Opened for the user (`tab new --show`) by this pane: theirs until given back.
     pub shown_by: Option<u32>,
-    /// The user took it from its agents with a press or a key of their own.
+    /// The user took it from its agents with a press or a key of their own, or via handoff.
     pub taken: bool,
+    /// Strict private mode (`tab show` handoff or `tab new --show`): agent cannot read or record.
+    pub handoff: bool,
+    /// Short reason passed to `tab show --reason <text>`.
+    pub handoff_reason: Option<String>,
     /// Its pane closed: the user's now.
     pub released: bool,
 }
@@ -208,17 +212,50 @@ impl Hub {
                 struct Owned {
                     id: String,
                     user: bool,
+                    #[serde(default)]
+                    handoff: bool,
+                    #[serde(default)]
+                    reason: Option<String>,
                 }
                 let o: Owned = serde_json::from_value(event.payload).ok()?;
                 let page = self.page_mut(&o.id);
                 page.taken = o.user;
-                // Given back, a tab shown to the user is an agent's like any other.
-                if !o.user {
+                if o.user {
+                    if o.handoff {
+                        page.handoff = true;
+                        page.handoff_reason = o.reason;
+                    }
+                } else {
+                    page.handoff = false;
+                    page.handoff_reason = None;
+                    // Given back, a tab shown to the user is an agent's like any other.
                     if let Some(pty) = page.shown_by.take() {
                         page.agent = Some(pty);
                     }
                 }
                 cx.emit(HubEvent::Changed(o.id));
+            }
+            "browser-handoff" => {
+                #[derive(Deserialize)]
+                struct Handoff {
+                    id: String,
+                    pty: u32,
+                    #[serde(default)]
+                    reason: Option<String>,
+                }
+                if let Ok(h) = serde_json::from_value::<Handoff>(event.payload.clone()) {
+                    let page = self.page_mut(&h.id);
+                    if page.agent.is_none() && page.shown_by.is_none() {
+                        page.agent = Some(h.pty);
+                    }
+                    page.taken = true;
+                    page.handoff = true;
+                    if h.reason.is_some() {
+                        page.handoff_reason = h.reason;
+                    }
+                    cx.emit(HubEvent::Changed(h.id));
+                }
+                return Some(event);
             }
             "browser-released" => {
                 #[derive(Deserialize)]
@@ -227,7 +264,11 @@ impl Hub {
                 }
                 let r: Released = serde_json::from_value(event.payload).ok()?;
                 for id in r.ids {
-                    self.page_mut(&id).released = true;
+                    let page = self.page_mut(&id);
+                    page.released = true;
+                    page.taken = false;
+                    page.handoff = false;
+                    page.handoff_reason = None;
                     cx.emit(HubEvent::Changed(id));
                 }
             }
@@ -242,6 +283,9 @@ impl Hub {
                     let page = self.page_mut(&o.id);
                     if o.show {
                         page.shown_by = Some(o.pty);
+                        page.taken = true;
+                        page.handoff = true;
+                        page.handoff_reason = None;
                     } else {
                         page.agent = Some(o.pty);
                     }
