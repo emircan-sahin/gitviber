@@ -1,8 +1,8 @@
 //! Push, pull and fetch, and the pull request draft and push target they feed.
 
 use super::{
-    command, config_value, ensure_idle, publish_remote, remote_url, remotes, run, run_network,
-    run_text, stoppable,
+    both, command, config_value, ensure_idle, publish_remote, remote_url, remotes, run,
+    run_network, run_text, stoppable,
 };
 use crate::network::{self, Net};
 use serde::{Deserialize, Serialize};
@@ -97,13 +97,37 @@ pub fn check_pull_base(repo: &Path, base: &str) -> Result<(), String> {
 }
 
 /// What counts as pushed for HEAD: the branch `git push` lands on (a fork pushes to origin
-/// while pulling from upstream), else the upstream.
-pub(super) fn pushed_base(repo: &Path) -> String {
-    run_text(repo, &["symbolic-ref", "--short", "-q", "HEAD"])
-        .ok()
-        .and_then(|b| push_target(repo, b.trim()))
-        .and_then(|p| p.branch)
-        .unwrap_or_else(|| "@{upstream}".into())
+/// while pulling from upstream), else the upstream; `None` when HEAD is detached or has neither.
+pub(super) fn pushed_base(repo: &Path) -> Option<String> {
+    let (branch, mode) = both(
+        || {
+            run_text(repo, &["symbolic-ref", "--short", "-q", "HEAD"])
+                .ok()
+                .map(|b| b.trim().to_string())
+        },
+        || config_value(repo, None, "push.default"),
+    );
+    let branch = branch?;
+    let mut args = vec![];
+    if matches!(mode.as_deref(), None | Some("simple")) {
+        args.extend(["-c", "push.default=current"]);
+    }
+    let reference = format!("refs/heads/{branch}");
+    args.extend([
+        "for-each-ref",
+        "--format=%(push:remotename)%1f%(push:short)%1f%(push:track,nobracket)%1f%(upstream:short)%1f%(upstream:track,nobracket)",
+        &reference,
+    ]);
+    let out = run_text(repo, &args).ok()?;
+    let f: Vec<&str> = out.trim_end_matches('\n').split('\x1f').collect();
+    let push_ok = f.first().is_some_and(|r| !r.is_empty())
+        && f.get(1).is_some_and(|b| !b.is_empty())
+        && f.get(2).copied() != Some("gone");
+    if push_ok {
+        return Some(f[1].to_string());
+    }
+    let upstream_ok = f.get(3).is_some_and(|u| !u.is_empty()) && f.get(4).copied() != Some("gone");
+    upstream_ok.then(|| "@{upstream}".into())
 }
 
 /// Makes `git push` go to `remote` for every branch, whatever each pulls from: a fork's

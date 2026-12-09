@@ -2,8 +2,8 @@
 //! each other, and what merging one into HEAD would do.
 
 use super::{
-    has_head, range_files, run, run_text, run_with, short_ref, validate_full_ref, validate_rev,
-    FileChange,
+    both, has_head, range_files, run, run_text, run_with, short_ref, validate_full_ref,
+    validate_rev, FileChange,
 };
 use serde::Serialize;
 use std::path::Path;
@@ -70,22 +70,29 @@ pub fn compare(
     head: &str,
     merge_base: bool,
 ) -> Result<Comparison, String> {
-    let base = commit_of(repo, base)?;
-    let head = commit_of(repo, head)?;
-    let counts = run_text(
-        repo,
-        &[
-            "rev-list",
-            "--left-right",
-            "--count",
-            &format!("{base}...{head}"),
-        ],
-    )?;
+    let (base, head) = both(|| commit_of(repo, base), || commit_of(repo, head));
+    let (base, head) = (base?, head?);
+    let (counts, common) = both(
+        || {
+            run_text(
+                repo,
+                &[
+                    "rev-list",
+                    "--left-right",
+                    "--count",
+                    &format!("{base}...{head}"),
+                ],
+            )
+        },
+        || {
+            run_text(repo, &["merge-base", &base, &head])
+                .ok()
+                .map(|s| s.trim().to_string())
+        },
+    );
+    let counts = counts?;
     let mut n = counts.split_whitespace().map(|x| x.parse().unwrap_or(0));
     let (behind, ahead) = (n.next().unwrap_or(0), n.next().unwrap_or(0));
-    let common = run_text(repo, &["merge-base", &base, &head])
-        .ok()
-        .map(|s| s.trim().to_string());
     let unrelated = common.is_none();
     let from = common
         .filter(|_| merge_base)
@@ -103,13 +110,17 @@ pub fn compare(
 }
 
 pub fn merge_check(repo: &Path, with: &str) -> Result<MergeCheck, String> {
-    let with = commit_of(repo, with)?;
-    if !has_head(repo) {
+    let (with, head_ok) = both(|| commit_of(repo, with), || has_head(repo));
+    let with = with?;
+    if !head_ok {
         return Err("There are no commits yet.".into());
     }
-    let counted = run_text(repo, &["rev-list", "--count", &format!("HEAD..{with}")])?;
+    let (counted, unrelated) = both(
+        || run_text(repo, &["rev-list", "--count", &format!("HEAD..{with}")]),
+        || run(repo, &["merge-base", "HEAD", &with]).is_err(),
+    );
+    let counted = counted?;
     let incoming = counted.trim().parse().unwrap_or(0);
-    let unrelated = run(repo, &["merge-base", "HEAD", &with]).is_err();
     if incoming == 0 || unrelated {
         return Ok(MergeCheck {
             incoming,

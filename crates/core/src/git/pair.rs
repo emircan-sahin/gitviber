@@ -1,6 +1,6 @@
 //! The two sides of a file's diff, as text or as media bytes.
 
-use super::{blob, gitlink, lfs_media, lfs_text, run_text, smudged, validate_rev, FileText};
+use super::{blob, both, gitlink, lfs_media, lfs_text, run_text, smudged, validate_rev, FileText};
 use serde::Serialize;
 use std::path::Path;
 
@@ -111,7 +111,7 @@ pub fn diff_pair(
     sha: Option<&str>,
     base: Option<&str>,
     whitespace: Option<&str>,
-    worktree: impl Fn(&str) -> FileText,
+    worktree: impl Fn(&str) -> FileText + Sync,
 ) -> Result<DiffPair, String> {
     let (a, b) = sides(kind, sha, base)?;
     let read = |rev: Option<String>, p: &str| {
@@ -125,8 +125,7 @@ pub fn diff_pair(
             gitlink(repo, rev.as_deref(), p).unwrap_or(f)
         }
     };
-    let original = read(a, old_path.unwrap_or(path));
-    let modified = read(b, path);
+    let (original, modified) = both(|| read(a, old_path.unwrap_or(path)), || read(b, path));
     let textual = |f: &FileText| !f.binary && !f.too_large && f.lfs_missing.is_none();
     let (rows, whitespace_hidden) = if textual(&original) && textual(&modified) {
         let ws = crate::diff::whitespace_mode(whitespace);

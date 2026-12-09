@@ -556,7 +556,16 @@ fn commits(
             both(
                 || {
                     if mark_unpushed {
-                        run_text(repo, &["rev-list", &format!("{}..HEAD", pushed_base(repo))])
+                        // Try `@{push}` directly first (1 git call for the common case); fall back
+                        // to `pushed_base` when `push.default=simple` rejects a triangular setup
+                        // or there is no push target.
+                        run_text(repo, &["rev-list", "@{push}..HEAD"])
+                            .or_else(|_| match pushed_base(repo) {
+                                Some(base) => {
+                                    run_text(repo, &["rev-list", &format!("{base}..HEAD")])
+                                }
+                                None => Ok(String::new()),
+                            })
                             .map(lines)
                             .unwrap_or_default()
                     } else {

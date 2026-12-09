@@ -167,16 +167,85 @@ pub(crate) fn exec(
     if status.success() || ok_codes.contains(&code) {
         Ok(stdout)
     } else {
-        // Some failures (e.g. "nothing to commit") are explained only on stdout.
-        let text = |b: &[u8]| String::from_utf8_lossy(b).trim().to_string();
-        let e = Some(text(&stderr))
-            .filter(|e| !e.is_empty())
-            .unwrap_or_else(|| text(&stdout));
-        Err(if e.is_empty() {
-            format!("{label} failed ({code})")
-        } else {
-            e
+        Err(failure_message(label, code, &stdout, &stderr))
+    }
+}
+
+/// Runs a prepared command whose stdout is capped at `max_bytes`: if it writes more than
+/// `max_bytes`, the process group is stopped immediately and `Ok(None)` is returned instead of
+/// buffering a huge object in memory.
+pub(crate) fn exec_capped(
+    mut cmd: Command,
+    label: &str,
+    max_bytes: usize,
+    timeout: Option<Duration>,
+) -> Result<Option<Vec<u8>>, String> {
+    // Always in its own process group so an early stop kills any filter subprocess too.
+    in_own_group(&mut cmd);
+    let mut child = spawn(&mut cmd).map_err(|e| format!("could not run {label}: {e}"))?;
+    let deadline = timeout.map(|t| Instant::now() + t);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let limit = max_bytes as u64 + 1;
+    let stdout_pipe = child.stdout.take();
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(s) = stdout_pipe {
+            let _ = s.take(limit).read_to_end(&mut buf);
+        }
+        let _ = tx.send(buf);
+    });
+    let err = {
+        let stderr = child.stderr.take();
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut s) = stderr {
+                let _ = s.read_to_end(&mut buf);
+            }
+            buf
         })
+    };
+    let stdout = match deadline {
+        Some(dl) => match rx.recv_timeout(dl.saturating_duration_since(Instant::now())) {
+            Ok(buf) => buf,
+            Err(_) => {
+                kill_group(&mut child, Duration::ZERO);
+                return Err(format!("{label} timed out"));
+            }
+        },
+        None => rx.recv().unwrap_or_default(),
+    };
+    if stdout.len() > max_bytes {
+        kill_group(&mut child, Duration::ZERO);
+        let _ = err.join();
+        return Ok(None);
+    }
+    if let Some(dl) = deadline {
+        let rem = dl.saturating_duration_since(Instant::now());
+        if rem.is_zero() || !exits_within(&mut child, rem) {
+            kill_group(&mut child, Duration::ZERO);
+            return Err(format!("{label} timed out"));
+        }
+    }
+    let status = child.wait().map_err(|e| e.to_string())?;
+    let stderr = err.join().unwrap_or_default();
+    let code = status.code().unwrap_or(-1);
+    if status.success() {
+        Ok(Some(stdout))
+    } else {
+        Err(failure_message(label, code, &stdout, &stderr))
+    }
+}
+
+fn failure_message(label: &str, code: i32, stdout: &[u8], stderr: &[u8]) -> String {
+    // Some failures (e.g. "nothing to commit") are explained only on stdout.
+    let text = |b: &[u8]| String::from_utf8_lossy(b).trim().to_string();
+    let e = Some(text(stderr))
+        .filter(|e| !e.is_empty())
+        .unwrap_or_else(|| text(stdout));
+    if e.is_empty() {
+        format!("{label} failed ({code})")
+    } else {
+        e
     }
 }
 
@@ -471,6 +540,45 @@ mod tests {
             assert!(gone, "{pid} still runs");
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn simultaneous_large_stdout_and_stderr_do_not_deadlock() {
+        let mut cmd = Command::new("sh");
+        cmd.args([
+            "-c",
+            "dd if=/dev/zero bs=1024 count=256 2>/dev/null & dd if=/dev/zero bs=1024 count=256 2>/dev/null >&2 & wait",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+        let out = exec(cmd, "sh", &[], None, Some(Duration::from_secs(10))).unwrap();
+        assert_eq!(out.len(), 256 * 1024);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn closed_stdin_returns_child_stderr_not_broken_pipe() {
+        let big = vec![b'a'; 2 << 20];
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "echo 'hook refused' >&2; exit 1"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let err = exec(cmd, "sh", &[], Some(&big), Some(Duration::from_secs(10))).unwrap_err();
+        assert_eq!(err, "hook refused");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exec_capped_stops_a_large_stream_immediately() {
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "dd if=/dev/zero bs=65536 count=100 2>/dev/null"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let started = Instant::now();
+        let res = exec_capped(cmd, "sh", 64 * 1024, Some(Duration::from_secs(10))).unwrap();
+        assert_eq!(res, None);
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     #[cfg(target_os = "macos")]

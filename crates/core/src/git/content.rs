@@ -1,8 +1,8 @@
 //! File contents from the disk or the object store, as text, with Git LFS resolved.
 
-use super::{command, run, run_text, MAX_MEDIA_BYTES};
+use super::{command, read_timeout, run, run_text, MAX_MEDIA_BYTES};
 use crate::lfs;
-use crate::process::exec;
+use crate::process::{exec, exec_capped};
 use serde::Serialize;
 use std::io::Read;
 use std::path::Path;
@@ -102,28 +102,47 @@ fn utf16_with_bom(bytes: &[u8]) -> Option<String> {
     (!text.contains('\0')).then_some(text)
 }
 
-/// Reads `<rev>:<path>` (rev "" means the index). A missing blob is not an error. The size is
-/// checked first so a huge file in some old commit is never read into memory.
+/// Reads `<rev>:<path>` (rev "" means the index). A missing blob is not an error. Output is
+/// capped at `MAX_TEXT_BYTES` while streaming so a huge file is stopped immediately without a
+/// separate `cat-file -s` subprocess.
 pub(super) fn blob(repo: &Path, rev: &str, path: &str) -> FileText {
     let spec = format!("{rev}:{path}");
-    let Ok(size) = run_text(repo, &["cat-file", "-s", &spec]) else {
-        return FileText::default();
-    };
-    if size
-        .trim()
-        .parse::<u64>()
-        .is_ok_and(|n| n > MAX_TEXT_BYTES as u64)
-    {
-        return FileText {
+    match smudged_capped(repo, &spec, MAX_TEXT_BYTES) {
+        Ok(Some(bytes)) => to_file_text(bytes),
+        Ok(None) => FileText {
             too_large: true,
             exists: true,
             ..Default::default()
-        };
-    }
-    match smudged(repo, &spec) {
-        Ok(bytes) => to_file_text(bytes),
+        },
         Err(_) => FileText::default(),
     }
+}
+
+/// `<rev>:<path>` the way a checkout writes it (line endings, smudge filters), capped at
+/// `max_bytes` (`Ok(None)` when larger). Falls back to `cat-file blob` only when `--filters`
+/// failed on a filter (not when the object itself is missing or not a blob).
+fn smudged_capped(repo: &Path, spec: &str, max_bytes: usize) -> Result<Option<Vec<u8>>, String> {
+    let mut cmd = command(repo, &["cat-file", "--filters", spec]);
+    cmd.env("GIT_LFS_SKIP_SMUDGE", "1");
+    match exec_capped(cmd, "git cat-file", max_bytes, read_timeout()) {
+        Ok(res) => Ok(res),
+        Err(err) if is_missing_object(&err) => Err(err),
+        Err(_) => exec_capped(
+            command(repo, &["cat-file", "blob", spec]),
+            "git cat-file",
+            max_bytes,
+            read_timeout(),
+        ),
+    }
+}
+
+fn is_missing_object(err: &str) -> bool {
+    err.contains("does not exist in")
+        || err.contains("exists on disk, but not in")
+        || err.contains("Not a valid object name")
+        || err.contains("invalid object name")
+        || err.contains("cannot use --filters")
+        || err.contains("is a directory")
 }
 
 /// `<rev>:<path>` the way a checkout writes it (line endings, smudge filters), so it compares

@@ -67,16 +67,28 @@ pub struct RepoState {
 impl EventEmitter<RepoEvent> for RepoState {}
 
 fn read(core: &Core, all: bool) -> Read {
-    let status = Some(api::changes::status(core));
     if !all {
-        return (status, None, None, None, None);
+        return (Some(api::changes::status(core)), None, None, None, None);
     }
-    let branches =
-        Some(api::branches::branches(core).map(|b| b.into_iter().map(Branch::from).collect()));
-    let worktrees = Some(api::worktrees::worktrees(core));
-    let tags = Some(tags_hash(core));
-    let journal = Some(api::journal::journal(core));
-    (status, branches, worktrees, tags, journal)
+    fn join<T>(h: std::thread::ScopedJoinHandle<'_, T>) -> T {
+        h.join().unwrap_or_else(|p| std::panic::resume_unwind(p))
+    }
+    std::thread::scope(|s| {
+        let branches = s.spawn(|| {
+            api::branches::branches(core).map(|b| b.into_iter().map(Branch::from).collect())
+        });
+        let worktrees = s.spawn(|| api::worktrees::worktrees(core));
+        let tags = s.spawn(|| tags_hash(core));
+        let journal = s.spawn(|| api::journal::journal(core));
+        let status = api::changes::status(core);
+        (
+            Some(status),
+            Some(join(branches)),
+            Some(join(worktrees)),
+            Some(join(tags)),
+            Some(join(journal)),
+        )
+    })
 }
 
 /// Every tag with the object it names, hashed: one cheap `for-each-ref`, so a refresh that
