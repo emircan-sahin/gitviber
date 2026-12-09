@@ -6,9 +6,9 @@ name: Site
 on:
   push:
     branches: [main]
-    paths: ["site/**", "assets/**", "README.md", "docs/**", "pnpm-lock.yaml", ".github/workflows/site.yml"]
+    paths: ["site/**", "README.md", "docs/FEATURES.md", "docs/PRIVACY.md", "pnpm-lock.yaml", ".github/workflows/site.yml"]
   pull_request:
-    paths: ["site/**", "assets/**", "README.md", "docs/**", "pnpm-lock.yaml", ".github/workflows/site.yml"]
+    paths: ["site/**", "README.md", "docs/FEATURES.md", "docs/PRIVACY.md", "pnpm-lock.yaml", ".github/workflows/site.yml"]
   release:
     types: [published]
   workflow_dispatch:

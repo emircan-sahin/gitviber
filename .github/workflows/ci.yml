@@ -3,7 +3,39 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - "README.md"
+      - "CHANGELOG.md"
+      - "CONTRIBUTING.md"
+      - "RELEASING.md"
+      - "AGENTS.md"
+      - "CLAUDE.md"
+      - "LICENSE"
+      - "docs/**"
+      - "site/**"
+      - "assets/**"
+      - "scripts/browser-bench/**"
+      - ".github/workflows/site.yml"
+      - ".github/workflows/homebrew.yml"
+      - ".claude/**"
+      - ".agents/**"
   pull_request:
+    paths-ignore:
+      - "README.md"
+      - "CHANGELOG.md"
+      - "CONTRIBUTING.md"
+      - "RELEASING.md"
+      - "AGENTS.md"
+      - "CLAUDE.md"
+      - "LICENSE"
+      - "docs/**"
+      - "site/**"
+      - "assets/**"
+      - "scripts/browser-bench/**"
+      - ".github/workflows/site.yml"
+      - ".github/workflows/homebrew.yml"
+      - ".claude/**"
+      - ".agents/**"
 
 permissions:
   contents: read
@@ -44,9 +76,13 @@ jobs:
       # build of the gpui stack takes many GB: the runner's preinstalled SDKs make room for it.
       - if: runner.os == 'Linux'
         run: |
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
-          sudo apt-get update
-          sudo apt-get install -y libgtk-3-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev \
+          sudo rm -rf /usr/local/lib/android &
+          sudo rm -rf /usr/share/dotnet &
+          sudo rm -rf /opt/ghc &
+          sudo rm -rf /opt/hostedtoolcache/CodeQL &
+          wait
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libgtk-3-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev \
             libxcb1-dev libwayland-dev libfontconfig-dev libfreetype-dev
 
       # rust-toolchain.toml's version, so CI lints with the same clippy as a local run.
