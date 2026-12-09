@@ -65,8 +65,197 @@ function nameOf(el, byText) {
   if (tag === "img") return flat(el.getAttribute("alt") || el.getAttribute("title"));
   const title = flat(el.getAttribute("title"));
   if (!byText) return title;
+  if (isSensitiveInput(el)) return title;
   return flat(el.textContent) || title || flat(el.querySelector?.("img[alt]")?.getAttribute("alt"));
 }
+
+const SENSITIVE_ATTRS = ["data-sensitive", "data-private", "data-mask", "data-secret"];
+
+const SENSITIVE_AUTOCOMPLETE = new Set([
+  "current-password",
+  "new-password",
+  "one-time-code",
+  "cc-number",
+  "cc-csc",
+  "cc-exp",
+  "cc-exp-month",
+  "cc-exp-year",
+]);
+
+const NON_VALUE_INPUT_TYPES = new Set(["button", "submit", "reset", "image", "checkbox", "radio", "file", "color"]);
+
+const NON_SECRET_SUFFIX = new Set([
+  "hint",
+  "label",
+  "name",
+  "title",
+  "description",
+  "desc",
+  "note",
+  "notes",
+  "help",
+  "error",
+  "message",
+  "msg",
+  "count",
+  "length",
+  "policy",
+  "rule",
+  "rules",
+  "strength",
+  "status",
+  "type",
+  "mode",
+  "method",
+  "channel",
+  "question",
+  "prompt",
+  "email",
+  "user",
+  "username",
+  "url",
+  "uri",
+  "host",
+  "location",
+  "color",
+  "icon",
+  "search",
+  "filter",
+  "query",
+]);
+
+const SENSITIVE_SINGLE = new Set([
+  "password",
+  "passwd",
+  "passcode",
+  "passphrase",
+  "pin",
+  "otp",
+  "totp",
+  "2fa",
+  "cvv",
+  "cvc",
+  "apikey",
+  "passkey",
+  "secretkey",
+  "privatekey",
+  "accesstoken",
+  "refreshtoken",
+  "clientsecret",
+  "authtoken",
+  "bearertoken",
+  "cardnumber",
+  "ccnumber",
+  "mfacode",
+]);
+
+const SENSITIVE_PAIRS = new Set([
+  "pass_code",
+  "pass_phrase",
+  "mfa_code",
+  "mfa_token",
+  "mfa_secret",
+  "2fa_code",
+  "two_factor",
+  "verification_code",
+  "security_code",
+  "recovery_code",
+  "backup_code",
+  "card_number",
+  "card_num",
+  "card_csc",
+  "cc_number",
+  "cc_num",
+  "cc_csc",
+  "cc_exp",
+  "cc_expiry",
+  "card_exp",
+  "card_expiry",
+  "credit_card",
+  "api_key",
+  "api_secret",
+  "api_token",
+  "secret_key",
+  "secret_token",
+  "private_key",
+  "signing_key",
+  "encryption_key",
+  "master_key",
+  "access_key",
+  "access_token",
+  "refresh_token",
+  "id_token",
+  "client_secret",
+  "app_secret",
+  "webhook_secret",
+  "shared_secret",
+  "auth_token",
+  "bearer_token",
+  "session_token",
+  "session_id",
+  "csrf_token",
+  "xsrf_token",
+  "oauth_token",
+]);
+
+/** Explicit opt-out attributes (`data-sensitive`, `data-private`, `data-mask`, `data-secret`) unless "false". */
+function hasSensitiveAttr(el) {
+  if (!el?.getAttribute) return false;
+  for (const attr of SENSITIVE_ATTRS) {
+    const v = el.getAttribute(attr);
+    if (v !== null && v.trim().toLowerCase() !== "false") return true;
+  }
+  return false;
+}
+
+/** Split an identifier into lowercase word tokens across camelCase, PascalCase, snake_case, kebab-case and punctuation. */
+function fieldTokens(raw) {
+  if (!raw) return [];
+  return String(raw)
+    .replace(/([a-z])([A-Z])/g, "$1 $2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean);
+}
+
+const normToken = (t) => (/^2fa\d*$/.test(t) ? "2fa" : /^[a-z]{2,}\d+$/.test(t) ? t.replace(/\d+$/, "") : t);
+
+/** Whether a field's `name` or `id` strongly identifies a credential, OTP/2FA, payment or secret value. */
+function isSensitiveFieldName(raw) {
+  const rawTokens = fieldTokens(raw);
+  if (!rawTokens.length) return false;
+  const tokens = rawTokens.map(normToken);
+  const lastWord = [...tokens].reverse().find((t) => !/^\d+$/.test(t));
+  if (lastWord && NON_SECRET_SUFFIX.has(lastWord)) return false;
+  if (tokens.some((t) => SENSITIVE_SINGLE.has(t))) return true;
+  for (let i = 0; i + 1 < tokens.length; i++) {
+    if (SENSITIVE_PAIRS.has(`${tokens[i]}_${tokens[i + 1]}`)) return true;
+  }
+  return false;
+}
+
+/** Whether `el` holds a sensitive value (password, OTP/2FA, payment card, API key/token, or explicitly marked). */
+function isSensitiveInput(el) {
+  if (!el?.getAttribute) return false;
+  if (hasSensitiveAttr(el)) return true;
+  const tag = el.localName;
+  if (tag === "input") {
+    const attrType = (el.getAttribute("type") ?? "").toLowerCase();
+    const type = typeOf(el);
+    if (type === "password" || attrType === "password") return true;
+    if (NON_VALUE_INPUT_TYPES.has(type)) return false;
+  } else {
+    const ce = el.getAttribute("contenteditable");
+    const isEditable = el.isContentEditable === true || ce === "" || ce === "true" || ce === "plaintext-only";
+    if (tag !== "textarea" && !isEditable && roleOf(el) !== "textbox") return false;
+  }
+  const ac = (el.getAttribute("autocomplete") ?? "").trim().toLowerCase();
+  if (ac && ac.split(/\s+/).some((t) => SENSITIVE_AUTOCOMPLETE.has(t))) return true;
+  return isSensitiveFieldName(el.getAttribute("name")) || isSensitiveFieldName(el.getAttribute("id") || el.id);
+}
+
+const masked = (el, value) => (isSensitiveInput(el) && value ? "•".repeat(Math.min(value.length, 8)) : value);
 
 /** Whether a label's text is the name of a control that shows: its line says it already. */
 function names(label) {
@@ -76,8 +265,8 @@ function names(label) {
 
 function valueOf(el) {
   if (el.localName === "select") return flat(el.options?.[el.selectedIndex]?.textContent);
-  if ((el.getAttribute("type") ?? "").toLowerCase() === "password") return el.value ? "•".repeat(Math.min(el.value.length, 8)) : "";
-  return "value" in el && typeof el.value === "string" ? el.value : flat(el.textContent);
+  const raw = "value" in el && typeof el.value === "string" ? el.value : flat(el.textContent);
+  return masked(el, raw);
 }
 
 /** One line of the tree: role, name, ref, and what an agent needs to know of its state; with `urls` a link's href. */
@@ -356,6 +545,12 @@ function walk({ interactive = false, scope = null, roots = null, depth = null, b
         shown = !full;
       }
       if (leaf) return;
+    } else if (hasSensitiveAttr(el) && !el.querySelector?.(ACTIONABLE)) {
+      if (!interactive && !muted) {
+        const text = flat(el.textContent);
+        if (text) say(level, masked(el, text), block);
+      }
+      return;
     }
     const said = muted || TITLES.has(role) || (!interactive && el.localName === "label" && names(el));
     const region = REGIONS.has(role) && el !== root;
@@ -667,26 +862,24 @@ const STYLES = ["display", "visibility", "opacity", "position", "z-index", "poin
 
 const capped = (s, n) => (s.length > n ? `${cut(s, n + 1)}\n… ${s.length - n} more characters: get a smaller element` : s);
 
-const masked = (el, value) => (typeOf(el) === "password" && value ? "•".repeat(Math.min(value.length, 8)) : value);
-
 /** One thing about an element: its text, HTML, value, an attribute, computed styles or box. */
 function get({ what, target, names = [] }) {
   const el = resolve(target);
   switch (what) {
     case "text":
-      return { out: capped(el.innerText ?? el.textContent ?? "", GET_TEXT) };
+      return { out: capped(masked(el, el.innerText ?? el.textContent ?? ""), GET_TEXT) };
     case "html":
       return { out: capped(el.outerHTML ?? "", GET_HTML) };
     case "value": {
       if (el.localName === "select") return { out: [...el.options].filter((o) => o.selected).map((o) => flat(o.textContent)).join("\n") };
       if (typeOf(el) === "checkbox" || typeOf(el) === "radio") return { out: el.checked ? "checked" : "unchecked" };
-      if (!fieldOf(el)) return { out: capped(el.innerText ?? el.textContent ?? "", GET_TEXT) };
+      if (!fieldOf(el)) return { out: capped(masked(el, el.innerText ?? el.textContent ?? ""), GET_TEXT) };
       return { out: capped(masked(el, el.value), GET_TEXT) };
     }
     case "attr": {
       const value = el.getAttribute(names[0]);
       if (value === null) throw new Error(`${label(el)} has no ${names[0]} attribute`);
-      return { out: capped(names[0] === "value" ? masked(el, value) : value, GET_TEXT) };
+      return { out: capped(names[0]?.toLowerCase() === "value" ? masked(el, value) : value, GET_TEXT) };
     }
     case "styles": {
       const style = styleOf(el);

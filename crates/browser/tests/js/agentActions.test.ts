@@ -378,10 +378,11 @@ test("fill takes text fields only, and says so for the rest", async () => {
 test("fill checks a date's or a color's shape, and reads every value back", async () => {
   const when = el("input", { type: "date" }, [], { id: "when", type: "date", value: "" });
   const color = el("input", { type: "color" }, [], { id: "tint", type: "color", value: "#000000", accept: (v: string) => v.toLowerCase() });
+  const zip = el("input", {}, [], { id: "zip", type: "text", value: "", maxLength: 4, accept: (v: string) => v.slice(0, 4) });
   const pin = el("input", {}, [], { id: "pin", type: "text", value: "", maxLength: 4, accept: (v: string) => v.slice(0, 4) });
   const pass = el("input", { type: "password" }, [], { id: "pass", type: "password", value: "", accept: (v: string) => v.slice(0, 3) });
   const name = el("textarea", {}, [], { id: "bio", value: "" });
-  const p = page([when, color, pin, pass, name]);
+  const p = page([when, color, zip, pin, pass, name]);
   assert.equal(
     (await run(p, { cmd: "fill", target: "#when", text: "12/31/2026" })).error,
     'Malformed value for textbox (a date input): "12/31/2026" isn\'t YYYY-MM-DD',
@@ -391,7 +392,11 @@ test("fill checks a date's or a color's shape, and reads every value back", asyn
   assert.equal(when.value, "2026-12-31");
   assert.ok(when.events.includes("input") && when.events.includes("change"));
   assert.equal((await run(p, { cmd: "fill", target: "#tint", text: "#FFAA00" })).out, "Filled button");
-  assert.equal((await run(p, { cmd: "fill", target: "#pin", text: "123456" })).error, 'textbox didn\'t take "123456": it holds "1234" (maxlength 4)');
+  assert.equal((await run(p, { cmd: "fill", target: "#zip", text: "123456" })).error, 'textbox didn\'t take "123456": it holds "1234" (maxlength 4)');
+  // A sensitive input (like PIN or password) never echoes its raw value back, even without --secret.
+  assert.equal((await run(p, { cmd: "fill", target: "#pin", text: "123456" })).error, "textbox didn't take the secret: it holds something else (maxlength 4)");
+  const passWithoutSecret = (await run(p, { cmd: "fill", target: "#pass", text: "otherpw99" })).out;
+  assert.equal(passWithoutSecret, "Filled textbox; the page shows it in its own format");
   // A secret is never said back, nor what the page made of it.
   const secret = (await run(p, { cmd: "fill", target: "#pass", text: "hunter22", secret: true })).out;
   assert.equal(secret, "Filled textbox; the page shows it in its own format");
