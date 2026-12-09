@@ -1,0 +1,2522 @@
+{
+  "meta": {
+    "timestamp": "2026-12-09T16:19:47.242Z",
+    "gitCommit": "2ba53016",
+    "gitBranch": "bench/chrome-vs-gitviber",
+    "chromeVersion": "Google Chrome 159.0.8154.58",
+    "osRelease": "26.7.3",
+    "machine": "darwin/arm64",
+    "cpuModel": "Apple M2 Pro",
+    "totalRamGb": 16,
+    "gitviberBinary": "target/release/examples/browser-demo",
+    "gitviberProfile": "release",
+    "chromeMcpVersion": "1.16.0",
+    "runs": 5,
+    "coldRuns": 5
+  },
+  "contextTax": {
+    "gitviberAlwaysOnNote": {
+      "bytes": 337,
+      "chars": 337,
+      "tokensDiv4": 85,
+      "tokensCl100kEst": 92
+    },
+    "gitviberSkill": {
+      "bytes": 8739,
+      "chars": 8716,
+      "tokensDiv4": 2179,
+      "tokensCl100kEst": 2777
+    },
+    "chromeMcpDefault": {
+      "toolCount": 37,
+      "bytes": 36604,
+      "chars": 36604,
+      "tokensDiv4": 9151,
+      "tokensCl100kEst": 11259
+    },
+    "chromeMcpSlim": {
+      "toolCount": 3,
+      "bytes": 1201,
+      "chars": 1201,
+      "tokensDiv4": 301,
+      "tokensCl100kEst": 412
+    }
+  },
+  "snapshots": {
+    "fixtureA": {
+      "gitviberInteractive": {
+        "bytes": 3140,
+        "chars": 3136,
+        "tokensDiv4": 784,
+        "tokensCl100kEst": 1251
+      },
+      "gitviberDefault": {
+        "bytes": 11715,
+        "chars": 11711,
+        "tokensDiv4": 2928,
+        "tokensCl100kEst": 3888
+      },
+      "gitviberAllInteractive": {
+        "bytes": 16156,
+        "chars": 16156,
+        "tokensDiv4": 4039,
+        "tokensCl100kEst": 6379
+      },
+      "chromeMcpDefault": {
+        "bytes": 60000,
+        "chars": 60000,
+        "tokensDiv4": 15000,
+        "tokensCl100kEst": 25325
+      }
+    },
+    "fixtureB": {
+      "gitviberInteractive": {
+        "bytes": 374,
+        "chars": 374,
+        "tokensDiv4": 94,
+        "tokensCl100kEst": 153
+      },
+      "gitviberDefault": {
+        "bytes": 797,
+        "chars": 797,
+        "tokensDiv4": 200,
+        "tokensCl100kEst": 282
+      },
+      "chromeMcpDefault": {
+        "bytes": 1168,
+        "chars": 1166,
+        "tokensDiv4": 292,
+        "tokensCl100kEst": 402
+      }
+    }
+  },
+  "workflow": {
+    "gitviberStepByStep": {
+      "callsPerRun": 12,
+      "totalMs": {
+        "n": 5,
+        "min": 1092.28,
+        "median": 1154.65,
+        "p95": 1273.46,
+        "max": 1273.46,
+        "mean": 1177.47
+      },
+      "totalChars": {
+        "n": 5,
+        "min": 5929,
+        "median": 5929,
+        "p95": 5929,
+        "max": 5929,
+        "mean": 5929
+      },
+      "totalTokensDiv4": {
+        "n": 5,
+        "min": 1487,
+        "median": 1487,
+        "p95": 1487,
+        "max": 1487,
+        "mean": 1487
+      },
+      "totalTokensCl100k": {
+        "n": 5,
+        "min": 2290,
+        "median": 2318,
+        "p95": 2326,
+        "max": 2326,
+        "mean": 2312.4
+      },
+      "runs": [
+        {
+          "totalMs": 1266.4,
+          "actionRoundTripMs": 422.13,
+          "calls": 12,
+          "neededModalSnapshot": false,
+          "verified": {
+            "networkCaught400": true,
+            "consoleCaughtGuard": true,
+            "ok": true
+          },
+          "totalChars": 5929,
+          "totalTokensDiv4": 1487,
+          "totalTokensCl100k": 2326,
+          "steps": [
+            {
+              "name": "1_open",
+              "ms": 151.5,
+              "chars": 186,
+              "tokensDiv4": 47,
+              "tokensCl100kEst": 75
+            },
+            {
+              "name": "2_snapshot",
+              "ms": 49.18,
+              "chars": 3136,
+              "tokensDiv4": 784,
+              "tokensCl100kEst": 1251
+            },
+            {
+              "name": "3_filter",
+              "ms": 182.89,
+              "chars": 318,
+              "tokensDiv4": 80,
+              "tokensCl100kEst": 119
+            },
+            {
+              "name": "4_open_modal",
+              "ms": 238.97,
+              "chars": 436,
+              "tokensDiv4": 109,
+              "tokensCl100kEst": 167
+            },
+            {
+              "name": "5a_fill_budget",
+              "ms": 118.99,
+              "chars": 189,
+              "tokensDiv4": 48,
+              "tokensCl100kEst": 78
+            },
+            {
+              "name": "5b_fill_reason",
+              "ms": 127.51,
+              "chars": 181,
+              "tokensDiv4": 46,
+              "tokensCl100kEst": 68
+            },
+            {
+              "name": "5c_check_confirm",
+              "ms": 140.02,
+              "chars": 191,
+              "tokensDiv4": 48,
+              "tokensCl100kEst": 72
+            },
+            {
+              "name": "6a_submit",
+              "ms": 205.43,
+              "chars": 504,
+              "tokensDiv4": 126,
+              "tokensCl100kEst": 174
+            },
+            {
+              "name": "6b_wait_toast",
+              "ms": 12.24,
+              "chars": 182,
+              "tokensDiv4": 46,
+              "tokensCl100kEst": 70
+            },
+            {
+              "name": "7a_network",
+              "ms": 16.24,
+              "chars": 241,
+              "tokensDiv4": 61,
+              "tokensCl100kEst": 99
+            },
+            {
+              "name": "7b_console",
+              "ms": 9.38,
+              "chars": 247,
+              "tokensDiv4": 62,
+              "tokensCl100kEst": 100
+            },
+            {
+              "name": "8_close",
+              "ms": 12.12,
+              "chars": 118,
+              "tokensDiv4": 30,
+              "tokensCl100kEst": 53
+            }
+          ]
+        },
+        {
+          "totalMs": 1100.58,
+          "actionRoundTripMs": 280.6,
+          "calls": 12,
+          "neededModalSnapshot": false,
+          "verified": {
+            "networkCaught400": true,
+            "consoleCaughtGuard": true,
+            "ok": true
+          },
+          "totalChars": 5929,
+          "totalTokensDiv4": 1487,
+          "totalTokensCl100k": 2318,
+          "steps": [
+            {
+              "name": "1_open",
+              "ms": 163.06,
+              "chars": 186,
+              "tokensDiv4": 47,
+              "tokensCl100kEst": 75
+            },
+            {
+              "name": "2_snapshot",
+              "ms": 28.32,
+              "chars": 3136,
+              "tokensDiv4": 784,
+              "tokensCl100kEst": 1255
+            },
+            {
+              "name": "3_filter",
+              "ms": 136.08,
+              "chars": 318,
+              "tokensDiv4": 80,
+              "tokensCl100kEst": 117
+            },
+            {
+              "name": "4_open_modal",
+              "ms": 144.37,
+              "chars": 436,
+              "tokensDiv4": 109,
+              "tokensCl100kEst": 155
+            },
+            {
+              "name": "5a_fill_budget",
+              "ms": 149.67,
+              "chars": 189,
+              "tokensDiv4": 48,
+              "tokensCl100kEst": 76
+            },
+            {
+              "name": "5b_fill_reason",
+              "ms": 123.66,
+              "chars": 181,
+              "tokensDiv4": 46,
+              "tokensCl100kEst": 66
+            },
+            {
+              "name": "5c_check_confirm",
+              "ms": 123.4,
+              "chars": 191,
+              "tokensDiv4": 48,
+              "tokensCl100kEst": 70
+            },
+            {
+              "name": "6a_submit",
+              "ms": 165.68,
+              "chars": 504,
+              "tokensDiv4": 126,
+              "tokensCl100kEst": 178
+            },
+            {
+              "name": "6b_wait_toast",
+              "ms": 12.72,
+              "chars": 182,
+              "tokensDiv4": 46,
+              "tokensCl100kEst": 72
+            },
+            {
+              "name": "7a_network",
+              "ms": 19.64,
+              "chars": 241,
+              "tokensDiv4": 61,
+              "tokensCl100kEst": 101
+            },
+            {
+              "name": "7b_console",
+              "ms": 17.26,
+              "chars": 247,
+              "tokensDiv4": 62,
+              "tokensCl100kEst": 104
+            },
+            {
+              "name": "8_close",
+              "ms": 15.75,
+              "chars": 118,
+              "tokensDiv4": 30,
+              "tokensCl100kEst": 49
+            }
+          ]
+        },
+        {
+          "totalMs": 1092.28,
+          "actionRoundTripMs": 311.24,
+          "calls": 12,
+          "neededModalSnapshot": false,
+          "verified": {
+            "networkCaught400": true,
+            "consoleCaughtGuard": true,
+            "ok": true
+          },
+          "totalChars": 5929,
+          "totalTokensDiv4": 1487,
+          "totalTokensCl100k": 2290,
+          "steps": [
+            {
+              "name": "1_open",
+              "ms": 185.02,
+              "chars": 186,
+              "tokensDiv4": 47,
+              "tokensCl100kEst": 71
+            },
+            {
+              "name": "2_snapshot",
+              "ms": 24.67,
+              "chars": 3136,
+              "tokensDiv4": 784,
+              "tokensCl100kEst": 1243
+            },
+            {
+              "name": "3_filter",
+              "ms": 130.9,
+              "chars": 318,
+              "tokensDiv4": 80,
+              "tokensCl100kEst": 117
+            },
+            {
+              "name": "4_open_modal",
+              "ms": 180.2,
+              "chars": 436,
+              "tokensDiv4": 109,
+              "tokensCl100kEst": 159
+            },
+            {
+              "name": "5a_fill_budget",
+              "ms": 121.44,
+              "chars": 189,
+              "tokensDiv4": 48,
+              "tokensCl100kEst": 70
+            },
+            {
+              "name": "5b_fill_reason",
+              "ms": 120.7,
+              "chars": 181,
+              "tokensDiv4": 46,
+              "tokensCl100kEst": 64
+            },
+            {
+              "name": "5c_check_confirm",
+              "ms": 126.12,
+              "chars": 191,
+              "tokensDiv4": 48,
+              "tokensCl100kEst": 74
+            },
+            {
+              "name": "6a_submit",
+              "ms": 131.23,
+              "chars": 504,
+              "tokensDiv4": 126,
+              "tokensCl100kEst": 178
+            },
+            {
+              "name": "6b_wait_toast",
+              "ms": 18,
+              "chars": 182,
+              "tokensDiv4": 46,
+              "tokensCl100kEst": 68
+            },
+            {
+              "name": "7a_network",
+              "ms": 17.77,
+              "chars": 241,
+              "tokensDiv4": 61,
+              "tokensCl100kEst": 101
+            },
+            {
+              "name": "7b_console",
+              "ms": 18.02,
+              "chars": 247,
+              "tokensDiv4": 62,
+              "tokensCl100kEst": 100
+            },
+            {
+              "name": "8_close",
+              "ms": 17.15,
+              "chars": 118,
+              "tokensDiv4": 30,
+              "tokensCl100kEst": 45
+            }
+          ]
+        },
+        {
+          "totalMs": 1154.65,
+          "actionRoundTripMs": 283.34,
+          "calls": 12,
+          "neededModalSnapshot": false,
+          "verified": {
+            "networkCaught400": true,
+            "consoleCaughtGuard": true,
+            "ok": true
+          },
+          "totalChars": 5929,
+          "totalTokensDiv4": 1487,
+          "totalTokensCl100k": 2324,
+          "steps": [
+            {
+              "name": "1_open",
+              "ms": 265.69,
+              "chars": 186,
+              "tokensDiv4": 47,
+              "tokensCl100kEst": 73
+            },
+            {
+              "name": "2_snapshot",
+              "ms": 52.01,
+              "chars": 3136,
+              "tokensDiv4": 784,
+              "tokensCl100kEst": 1249
+            },
+            {
+              "name": "3_filter",
+              "ms": 147.2,
+              "chars": 318,
+              "tokensDiv4": 80,
+              "tokensCl100kEst": 119
+            },
+            {
+              "name": "4_open_modal",
+              "ms": 135.98,
+              "chars": 436,
+              "tokensDiv4": 109,
+              "tokensCl100kEst": 161
+            },
+            {
+              "name": "5a_fill_budget",
+              "ms": 118.46,
+              "chars": 189,
+              "tokensDiv4": 48,
+              "tokensCl100kEst": 76
+            },
+            {
+              "name": "5b_fill_reason",
+              "ms": 121.67,
+              "chars": 181,
+              "tokensDiv4": 46,
+              "tokensCl100kEst": 68
+            },
+            {
+              "name": "5c_check_confirm",
+              "ms": 121.57,
+              "chars": 191,
+              "tokensDiv4": 48,
+              "tokensCl100kEst": 70
+            },
+            {
+              "name": "6a_submit",
+              "ms": 129.19,
+              "chars": 504,
+              "tokensDiv4": 126,
+              "tokensCl100kEst": 184
+            },
+            {
+              "name": "6b_wait_toast",
+              "ms": 14.68,
+              "chars": 182,
+              "tokensDiv4": 46,
+              "tokensCl100kEst": 76
+            },
+            {
+              "name": "7a_network",
+              "ms": 17.89,
+              "chars": 241,
+              "tokensDiv4": 61,
+              "tokensCl100kEst": 99
+            },
+            {
+              "name": "7b_console",
+              "ms": 16.1,
+              "chars": 247,
+              "tokensDiv4": 62,
+              "tokensCl100kEst": 100
+            },
+            {
+              "name": "8_close",
+              "ms": 13.31,
+              "chars": 118,
+              "tokensDiv4": 30,
+              "tokensCl100kEst": 49
+            }
+          ]
+        },
+        {
+          "totalMs": 1273.46,
+          "actionRoundTripMs": 333.61,
+          "calls": 12,
+          "neededModalSnapshot": false,
+          "verified": {
+            "networkCaught400": true,
+            "consoleCaughtGuard": true,
+            "ok": true
+          },
+          "totalChars": 5929,
+          "totalTokensDiv4": 1487,
+          "totalTokensCl100k": 2304,
+          "steps": [
+            {
+              "name": "1_open",
+              "ms": 255.22,
+              "chars": 186,
+              "tokensDiv4": 47,
+              "tokensCl100kEst": 67
+            },
+            {
+              "name": "2_snapshot",
+              "ms": 25.87,
+              "chars": 3136,
+              "tokensDiv4": 784,
+              "tokensCl100kEst": 1247
+            },
+            {
+              "name": "3_filter",
+              "ms": 173.4,
+              "chars": 318,
+              "tokensDiv4": 80,
+              "tokensCl100kEst": 117
+            },
+            {
+              "name": "4_open_modal",
+              "ms": 160.08,
+              "chars": 436,
+              "tokensDiv4": 109,
+              "tokensCl100kEst": 161
+            },
+            {
+              "name": "5a_fill_budget",
+              "ms": 185.99,
+              "chars": 189,
+              "tokensDiv4": 48,
+              "tokensCl100kEst": 74
+            },
+            {
+              "name": "5b_fill_reason",
+              "ms": 137.88,
+              "chars": 181,
+              "tokensDiv4": 46,
+              "tokensCl100kEst": 68
+            },
+            {
+              "name": "5c_check_confirm",
+              "ms": 128.58,
+              "chars": 191,
+              "tokensDiv4": 48,
+              "tokensCl100kEst": 72
+            },
+            {
+              "name": "6a_submit",
+              "ms": 147.52,
+              "chars": 504,
+              "tokensDiv4": 126,
+              "tokensCl100kEst": 178
+            },
+            {
+              "name": "6b_wait_toast",
+              "ms": 16.35,
+              "chars": 182,
+              "tokensDiv4": 46,
+              "tokensCl100kEst": 70
+            },
+            {
+              "name": "7a_network",
+              "ms": 11.48,
+              "chars": 241,
+              "tokensDiv4": 61,
+              "tokensCl100kEst": 101
+            },
+            {
+              "name": "7b_console",
+              "ms": 13.1,
+              "chars": 247,
+              "tokensDiv4": 62,
+              "tokensCl100kEst": 102
+            },
+            {
+              "name": "8_close",
+              "ms": 16.96,
+              "chars": 118,
+              "tokensDiv4": 30,
+              "tokensCl100kEst": 47
+            }
+          ]
+        }
+      ]
+    },
+    "gitviberBatch": {
+      "callsPerRun": 3,
+      "totalMs": {
+        "n": 5,
+        "min": 979.15,
+        "median": 1046.32,
+        "p95": 1118.87,
+        "max": 1118.87,
+        "mean": 1036.28
+      },
+      "totalChars": {
+        "n": 5,
+        "min": 4791,
+        "median": 4791,
+        "p95": 4791,
+        "max": 4791,
+        "mean": 4791
+      },
+      "totalTokensDiv4": {
+        "n": 5,
+        "min": 1199,
+        "median": 1199,
+        "p95": 1199,
+        "max": 1199,
+        "mean": 1199
+      },
+      "totalTokensCl100k": {
+        "n": 5,
+        "min": 1839,
+        "median": 1845,
+        "p95": 1847,
+        "max": 1847,
+        "mean": 1843
+      },
+      "runs": [
+        {
+          "totalMs": 983.98,
+          "calls": 3,
+          "verified": {
+            "networkCaught400": true,
+            "consoleCaughtGuard": true
+          },
+          "totalChars": 4791,
+          "totalTokensDiv4": 1199,
+          "totalTokensCl100k": 1847,
+          "steps": [
+            {
+              "name": "1_open_snapshot",
+              "ms": 185.26,
+              "chars": 3189,
+              "tokensDiv4": 798,
+              "tokensCl100kEst": 1266
+            },
+            {
+              "name": "2_batch_filter_open_modal",
+              "ms": 291.37,
+              "chars": 628,
+              "tokensDiv4": 157,
+              "tokensCl100kEst": 232
+            },
+            {
+              "name": "3_batch_fill_verify_close",
+              "ms": 506.13,
+              "chars": 974,
+              "tokensDiv4": 244,
+              "tokensCl100kEst": 349
+            }
+          ]
+        },
+        {
+          "totalMs": 979.15,
+          "calls": 3,
+          "verified": {
+            "networkCaught400": true,
+            "consoleCaughtGuard": true
+          },
+          "totalChars": 4791,
+          "totalTokensDiv4": 1199,
+          "totalTokensCl100k": 1845,
+          "steps": [
+            {
+              "name": "1_open_snapshot",
+              "ms": 163.22,
+              "chars": 3189,
+              "tokensDiv4": 798,
+              "tokensCl100kEst": 1266
+            },
+            {
+              "name": "2_batch_filter_open_modal",
+              "ms": 311.29,
+              "chars": 628,
+              "tokensDiv4": 157,
+              "tokensCl100kEst": 230
+            },
+            {
+              "name": "3_batch_fill_verify_close",
+              "ms": 503.58,
+              "chars": 974,
+              "tokensDiv4": 244,
+              "tokensCl100kEst": 349
+            }
+          ]
+        },
+        {
+          "totalMs": 1053.07,
+          "calls": 3,
+          "verified": {
+            "networkCaught400": true,
+            "consoleCaughtGuard": true
+          },
+          "totalChars": 4791,
+          "totalTokensDiv4": 1199,
+          "totalTokensCl100k": 1839,
+          "steps": [
+            {
+              "name": "1_open_snapshot",
+              "ms": 268.46,
+              "chars": 3189,
+              "tokensDiv4": 798,
+              "tokensCl100kEst": 1266
+            },
+            {
+              "name": "2_batch_filter_open_modal",
+              "ms": 271.39,
+              "chars": 628,
+              "tokensDiv4": 157,
+              "tokensCl100kEst": 224
+            },
+            {
+              "name": "3_batch_fill_verify_close",
+              "ms": 512.56,
+              "chars": 974,
+              "tokensDiv4": 244,
+              "tokensCl100kEst": 349
+            }
+          ]
+        },
+        {
+          "totalMs": 1118.87,
+          "calls": 3,
+          "verified": {
+            "networkCaught400": true,
+            "consoleCaughtGuard": true
+          },
+          "totalChars": 4791,
+          "totalTokensDiv4": 1199,
+          "totalTokensCl100k": 1845,
+          "steps": [
+            {
+              "name": "1_open_snapshot",
+              "ms": 404.86,
+              "chars": 3189,
+              "tokensDiv4": 798,
+              "tokensCl100kEst": 1264
+            },
+            {
+              "name": "2_batch_filter_open_modal",
+              "ms": 245.83,
+              "chars": 628,
+              "tokensDiv4": 157,
+              "tokensCl100kEst": 230
+            },
+            {
+              "name": "3_batch_fill_verify_close",
+              "ms": 467.47,
+              "chars": 974,
+              "tokensDiv4": 244,
+              "tokensCl100kEst": 351
+            }
+          ]
+        },
+        {
+          "totalMs": 1046.32,
+          "calls": 3,
+          "verified": {
+            "networkCaught400": true,
+            "consoleCaughtGuard": true
+          },
+          "totalChars": 4791,
+          "totalTokensDiv4": 1199,
+          "totalTokensCl100k": 1839,
+          "steps": [
+            {
+              "name": "1_open_snapshot",
+              "ms": 273.05,
+              "chars": 3189,
+              "tokensDiv4": 798,
+              "tokensCl100kEst": 1262
+            },
+            {
+              "name": "2_batch_filter_open_modal",
+              "ms": 274.89,
+              "chars": 628,
+              "tokensDiv4": 157,
+              "tokensCl100kEst": 224
+            },
+            {
+              "name": "3_batch_fill_verify_close",
+              "ms": 497.77,
+              "chars": 974,
+              "tokensDiv4": 244,
+              "tokensCl100kEst": 353
+            }
+          ]
+        }
+      ]
+    },
+    "chromeMcp": {
+      "callsPerRun": 11,
+      "totalMs": {
+        "n": 5,
+        "min": 1668.95,
+        "median": 1768.08,
+        "p95": 1848.62,
+        "max": 1848.62,
+        "mean": 1776.75
+      },
+      "totalChars": {
+        "n": 5,
+        "min": 66635,
+        "median": 68934,
+        "p95": 68935,
+        "max": 68935,
+        "mean": 68041.8
+      },
+      "totalTokensDiv4": {
+        "n": 5,
+        "min": 16663,
+        "median": 17238,
+        "p95": 17238,
+        "max": 17238,
+        "mean": 17014.6
+      },
+      "totalTokensCl100k": {
+        "n": 5,
+        "min": 27715,
+        "median": 27754,
+        "p95": 27754,
+        "max": 27754,
+        "mean": 27746.2
+      },
+      "runs": [
+        {
+          "totalMs": 1848.62,
+          "actionRoundTripMs": 689.9,
+          "calls": 11,
+          "verified": {
+            "networkCaught400": true,
+            "consoleCaughtGuard": true
+          },
+          "totalChars": 66635,
+          "totalTokensDiv4": 16663,
+          "totalTokensCl100k": 27715,
+          "steps": [
+            {
+              "name": "1_new_page",
+              "ms": 183.13,
+              "chars": 109,
+              "tokensDiv4": 28,
+              "tokensCl100kEst": 43
+            },
+            {
+              "name": "2_take_snapshot",
+              "ms": 126.12,
+              "chars": 60000,
+              "tokensDiv4": 15000,
+              "tokensCl100kEst": 25325
+            },
+            {
+              "name": "3_fill_filter",
+              "ms": 439.15,
+              "chars": 1658,
+              "tokensDiv4": 415,
+              "tokensCl100kEst": 607
+            },
+            {
+              "name": "4_click_modal",
+              "ms": 250.18,
+              "chars": 2153,
+              "tokensDiv4": 539,
+              "tokensCl100kEst": 776
+            },
+            {
+              "name": "5a_fill_form",
+              "ms": 281.62,
+              "chars": 32,
+              "tokensDiv4": 8,
+              "tokensCl100kEst": 7
+            },
+            {
+              "name": "5b_check_confirm",
+              "ms": 252.3,
+              "chars": 35,
+              "tokensDiv4": 9,
+              "tokensCl100kEst": 7
+            },
+            {
+              "name": "6a_submit",
+              "ms": 242.66,
+              "chars": 270,
+              "tokensDiv4": 68,
+              "tokensCl100kEst": 76
+            },
+            {
+              "name": "6b_wait_toast",
+              "ms": 41.61,
+              "chars": 1774,
+              "tokensDiv4": 444,
+              "tokensCl100kEst": 652
+            },
+            {
+              "name": "7a_network",
+              "ms": 4.75,
+              "chars": 248,
+              "tokensDiv4": 62,
+              "tokensCl100kEst": 110
+            },
+            {
+              "name": "7b_console",
+              "ms": 2.42,
+              "chars": 251,
+              "tokensDiv4": 63,
+              "tokensCl100kEst": 80
+            },
+            {
+              "name": "8_close_page",
+              "ms": 18.18,
+              "chars": 105,
+              "tokensDiv4": 27,
+              "tokensCl100kEst": 32
+            }
+          ]
+        },
+        {
+          "totalMs": 1668.95,
+          "actionRoundTripMs": 624.18,
+          "calls": 11,
+          "verified": {
+            "networkCaught400": true,
+            "consoleCaughtGuard": true
+          },
+          "totalChars": 66770,
+          "totalTokensDiv4": 16696,
+          "totalTokensCl100k": 27754,
+          "steps": [
+            {
+              "name": "1_new_page",
+              "ms": 184.52,
+              "chars": 109,
+              "tokensDiv4": 28,
+              "tokensCl100kEst": 43
+            },
+            {
+              "name": "2_take_snapshot",
+              "ms": 124.73,
+              "chars": 60000,
+              "tokensDiv4": 15000,
+              "tokensCl100kEst": 25325
+            },
+            {
+              "name": "3_fill_filter",
+              "ms": 385.35,
+              "chars": 1694,
+              "tokensDiv4": 424,
+              "tokensCl100kEst": 620
+            },
+            {
+              "name": "4_click_modal",
+              "ms": 238.44,
+              "chars": 2200,
+              "tokensDiv4": 550,
+              "tokensCl100kEst": 789
+            },
+            {
+              "name": "5a_fill_form",
+              "ms": 247.73,
+              "chars": 32,
+              "tokensDiv4": 8,
+              "tokensCl100kEst": 7
+            },
+            {
+              "name": "5b_check_confirm",
+              "ms": 224.65,
+              "chars": 35,
+              "tokensDiv4": 9,
+              "tokensCl100kEst": 7
+            },
+            {
+              "name": "6a_submit",
+              "ms": 230.56,
+              "chars": 270,
+              "tokensDiv4": 68,
+              "tokensCl100kEst": 76
+            },
+            {
+              "name": "6b_wait_toast",
+              "ms": 11.56,
+              "chars": 1826,
+              "tokensDiv4": 457,
+              "tokensCl100kEst": 665
+            },
+            {
+              "name": "7a_network",
+              "ms": 1.05,
+              "chars": 248,
+              "tokensDiv4": 62,
+              "tokensCl100kEst": 110
+            },
+            {
+              "name": "7b_console",
+              "ms": 0.78,
+              "chars": 251,
+              "tokensDiv4": 63,
+              "tokensCl100kEst": 80
+            },
+            {
+              "name": "8_close_page",
+              "ms": 11.94,
+              "chars": 105,
+              "tokensDiv4": 27,
+              "tokensCl100kEst": 32
+            }
+          ]
+        },
+        {
+          "totalMs": 1767.07,
+          "actionRoundTripMs": 635.1,
+          "calls": 11,
+          "verified": {
+            "networkCaught400": true,
+            "consoleCaughtGuard": true
+          },
+          "totalChars": 68934,
+          "totalTokensDiv4": 17238,
+          "totalTokensCl100k": 27754,
+          "steps": [
+            {
+              "name": "1_new_page",
+              "ms": 182.26,
+              "chars": 109,
+              "tokensDiv4": 28,
+              "tokensCl100kEst": 43
+            },
+            {
+              "name": "2_take_snapshot",
+              "ms": 110.01,
+              "chars": 62037,
+              "tokensDiv4": 15510,
+              "tokensCl100kEst": 25325
+            },
+            {
+              "name": "3_fill_filter",
+              "ms": 401.93,
+              "chars": 1741,
+              "tokensDiv4": 436,
+              "tokensCl100kEst": 620
+            },
+            {
+              "name": "4_click_modal",
+              "ms": 232.79,
+              "chars": 2247,
+              "tokensDiv4": 562,
+              "tokensCl100kEst": 789
+            },
+            {
+              "name": "5a_fill_form",
+              "ms": 321.04,
+              "chars": 32,
+              "tokensDiv4": 8,
+              "tokensCl100kEst": 7
+            },
+            {
+              "name": "5b_check_confirm",
+              "ms": 228.38,
+              "chars": 35,
+              "tokensDiv4": 9,
+              "tokensCl100kEst": 7
+            },
+            {
+              "name": "6a_submit",
+              "ms": 230.75,
+              "chars": 270,
+              "tokensDiv4": 68,
+              "tokensCl100kEst": 76
+            },
+            {
+              "name": "6b_wait_toast",
+              "ms": 34.6,
+              "chars": 1859,
+              "tokensDiv4": 465,
+              "tokensCl100kEst": 665
+            },
+            {
+              "name": "7a_network",
+              "ms": 7.59,
+              "chars": 248,
+              "tokensDiv4": 62,
+              "tokensCl100kEst": 110
+            },
+            {
+              "name": "7b_console",
+              "ms": 1.23,
+              "chars": 251,
+              "tokensDiv4": 63,
+              "tokensCl100kEst": 80
+            },
+            {
+              "name": "8_close_page",
+              "ms": 11.15,
+              "chars": 105,
+              "tokensDiv4": 27,
+              "tokensCl100kEst": 32
+            }
+          ]
+        },
+        {
+          "totalMs": 1831.04,
+          "actionRoundTripMs": 641.01,
+          "calls": 11,
+          "verified": {
+            "networkCaught400": true,
+            "consoleCaughtGuard": true
+          },
+          "totalChars": 68935,
+          "totalTokensDiv4": 17238,
+          "totalTokensCl100k": 27754,
+          "steps": [
+            {
+              "name": "1_new_page",
+              "ms": 185.79,
+              "chars": 110,
+              "tokensDiv4": 28,
+              "tokensCl100kEst": 43
+            },
+            {
+              "name": "2_take_snapshot",
+              "ms": 96.85,
+              "chars": 62037,
+              "tokensDiv4": 15510,
+              "tokensCl100kEst": 25325
+            },
+            {
+              "name": "3_fill_filter",
+              "ms": 402.16,
+              "chars": 1741,
+              "tokensDiv4": 436,
+              "tokensCl100kEst": 620
+            },
+            {
+              "name": "4_click_modal",
+              "ms": 238.43,
+              "chars": 2247,
+              "tokensDiv4": 562,
+              "tokensCl100kEst": 789
+            },
+            {
+              "name": "5a_fill_form",
+              "ms": 328.62,
+              "chars": 32,
+              "tokensDiv4": 8,
+              "tokensCl100kEst": 7
+            },
+            {
+              "name": "5b_check_confirm",
+              "ms": 250.16,
+              "chars": 35,
+              "tokensDiv4": 9,
+              "tokensCl100kEst": 7
+            },
+            {
+              "name": "6a_submit",
+              "ms": 241.83,
+              "chars": 270,
+              "tokensDiv4": 68,
+              "tokensCl100kEst": 76
+            },
+            {
+              "name": "6b_wait_toast",
+              "ms": 66.92,
+              "chars": 1859,
+              "tokensDiv4": 465,
+              "tokensCl100kEst": 665
+            },
+            {
+              "name": "7a_network",
+              "ms": 1.92,
+              "chars": 248,
+              "tokensDiv4": 62,
+              "tokensCl100kEst": 110
+            },
+            {
+              "name": "7b_console",
+              "ms": 1.41,
+              "chars": 251,
+              "tokensDiv4": 63,
+              "tokensCl100kEst": 80
+            },
+            {
+              "name": "8_close_page",
+              "ms": 12.56,
+              "chars": 105,
+              "tokensDiv4": 27,
+              "tokensCl100kEst": 32
+            }
+          ]
+        },
+        {
+          "totalMs": 1768.08,
+          "actionRoundTripMs": 675,
+          "calls": 11,
+          "verified": {
+            "networkCaught400": true,
+            "consoleCaughtGuard": true
+          },
+          "totalChars": 68935,
+          "totalTokensDiv4": 17238,
+          "totalTokensCl100k": 27754,
+          "steps": [
+            {
+              "name": "1_new_page",
+              "ms": 184,
+              "chars": 110,
+              "tokensDiv4": 28,
+              "tokensCl100kEst": 43
+            },
+            {
+              "name": "2_take_snapshot",
+              "ms": 123.56,
+              "chars": 62037,
+              "tokensDiv4": 15510,
+              "tokensCl100kEst": 25325
+            },
+            {
+              "name": "3_fill_filter",
+              "ms": 408.77,
+              "chars": 1741,
+              "tokensDiv4": 436,
+              "tokensCl100kEst": 620
+            },
+            {
+              "name": "4_click_modal",
+              "ms": 265.93,
+              "chars": 2247,
+              "tokensDiv4": 562,
+              "tokensCl100kEst": 789
+            },
+            {
+              "name": "5a_fill_form",
+              "ms": 289.15,
+              "chars": 32,
+              "tokensDiv4": 8,
+              "tokensCl100kEst": 7
+            },
+            {
+              "name": "5b_check_confirm",
+              "ms": 223.99,
+              "chars": 35,
+              "tokensDiv4": 9,
+              "tokensCl100kEst": 7
+            },
+            {
+              "name": "6a_submit",
+              "ms": 221.9,
+              "chars": 270,
+              "tokensDiv4": 68,
+              "tokensCl100kEst": 76
+            },
+            {
+              "name": "6b_wait_toast",
+              "ms": 15.57,
+              "chars": 1859,
+              "tokensDiv4": 465,
+              "tokensCl100kEst": 665
+            },
+            {
+              "name": "7a_network",
+              "ms": 1.22,
+              "chars": 248,
+              "tokensDiv4": 62,
+              "tokensCl100kEst": 110
+            },
+            {
+              "name": "7b_console",
+              "ms": 4.64,
+              "chars": 251,
+              "tokensDiv4": 63,
+              "tokensCl100kEst": 80
+            },
+            {
+              "name": "8_close_page",
+              "ms": 25.94,
+              "chars": 105,
+              "tokensDiv4": 27,
+              "tokensCl100kEst": 32
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "latency": {
+    "coldOpenAndSnapshot": {
+      "gitviber": {
+        "n": 5,
+        "min": 668.92,
+        "median": 728.56,
+        "p95": 751.91,
+        "max": 751.91,
+        "mean": 719.42
+      },
+      "chromeMcp": {
+        "n": 5,
+        "min": 1252.03,
+        "median": 1364.9,
+        "p95": 1416.95,
+        "max": 1416.95,
+        "mean": 1352.71
+      }
+    },
+    "warmOpenAndSnapshot": {
+      "gitviber": {
+        "n": 5,
+        "min": 165.59,
+        "median": 269.92,
+        "p95": 279.36,
+        "max": 279.36,
+        "mean": 250.98
+      },
+      "chromeMcp": {
+        "n": 5,
+        "min": 316.02,
+        "median": 325.89,
+        "p95": 329.87,
+        "max": 329.87,
+        "mean": 323.79
+      }
+    },
+    "actionRoundTrip": {
+      "gitviber": {
+        "n": 5,
+        "min": 280.6,
+        "median": 311.24,
+        "p95": 422.13,
+        "max": 422.13,
+        "mean": 326.18
+      },
+      "chromeMcp": {
+        "n": 5,
+        "min": 624.18,
+        "median": 641.01,
+        "p95": 689.9,
+        "max": 689.9,
+        "mean": 653.04
+      }
+    }
+  },
+  "resources": {
+    "gitviber": {
+      "baseline": {
+        "procCount": 2,
+        "totalFootprintMb": 58.84,
+        "totalRssMb": 60.78,
+        "webkitFootprintMb": 0,
+        "webkitRssMb": 0,
+        "hostFootprintMb": 57,
+        "hostRssMb": 59.33,
+        "breakdown": [
+          {
+            "pid": 58288,
+            "role": "GitViber Host (browser-demo)",
+            "footprintMb": 57,
+            "rssMb": 59.33,
+            "pcpu": 0
+          },
+          {
+            "pid": 58290,
+            "role": "-zsh",
+            "footprintMb": 1.84,
+            "rssMb": 1.45,
+            "pcpu": 0
+          }
+        ],
+        "avgCpuPct": 0.02,
+        "avgWebkitCpuPct": 0,
+        "peakCpuPct": 0.1
+      },
+      "oneTabIdle": {
+        "procCount": 5,
+        "totalFootprintMb": 163.66,
+        "totalRssMb": 160.77,
+        "webkitFootprintMb": 97.81,
+        "webkitRssMb": 82.77,
+        "hostFootprintMb": 64,
+        "hostRssMb": 76.56,
+        "breakdown": [
+          {
+            "pid": 58288,
+            "role": "GitViber Host (browser-demo)",
+            "footprintMb": 64,
+            "rssMb": 76.56,
+            "pcpu": 0
+          },
+          {
+            "pid": 58290,
+            "role": "-zsh",
+            "footprintMb": 1.84,
+            "rssMb": 1.44,
+            "pcpu": 0
+          },
+          {
+            "pid": 58615,
+            "role": "WebKit.WebContent",
+            "footprintMb": 67,
+            "rssMb": 38.06,
+            "pcpu": 0
+          },
+          {
+            "pid": 58613,
+            "role": "WebKit.GPU",
+            "footprintMb": 25,
+            "rssMb": 28.44,
+            "pcpu": 0
+          },
+          {
+            "pid": 58614,
+            "role": "WebKit.Networking",
+            "footprintMb": 5.81,
+            "rssMb": 16.27,
+            "pcpu": 0
+          }
+        ],
+        "avgCpuPct": 0,
+        "avgWebkitCpuPct": 0,
+        "peakCpuPct": 0
+      },
+      "oneTabActive": {
+        "procCount": 5,
+        "totalFootprintMb": 173.92,
+        "totalRssMb": 168.72,
+        "webkitFootprintMb": 108.08,
+        "webkitRssMb": 86.3,
+        "hostFootprintMb": 64,
+        "hostRssMb": 80.95,
+        "breakdown": [
+          {
+            "pid": 58288,
+            "role": "GitViber Host (browser-demo)",
+            "footprintMb": 64,
+            "rssMb": 80.95,
+            "pcpu": 3
+          },
+          {
+            "pid": 58290,
+            "role": "-zsh",
+            "footprintMb": 1.84,
+            "rssMb": 1.47,
+            "pcpu": 0
+          },
+          {
+            "pid": 59229,
+            "role": "WebKit.WebContent",
+            "footprintMb": 60,
+            "rssMb": 40.08,
+            "pcpu": 7.9
+          },
+          {
+            "pid": 59228,
+            "role": "WebKit.Networking",
+            "footprintMb": 6.08,
+            "rssMb": 14.97,
+            "pcpu": 0
+          },
+          {
+            "pid": 58613,
+            "role": "WebKit.GPU",
+            "footprintMb": 42,
+            "rssMb": 31.25,
+            "pcpu": 17.2
+          }
+        ],
+        "avgCpuPct": 30.81,
+        "avgWebkitCpuPct": 27.34,
+        "peakCpuPct": 33.5
+      },
+      "fiveTabsActive": {
+        "procCount": 9,
+        "totalFootprintMb": 444.97,
+        "totalRssMb": 379.22,
+        "webkitFootprintMb": 377.13,
+        "webkitRssMb": 290.45,
+        "hostFootprintMb": 66,
+        "hostRssMb": 87.3,
+        "breakdown": [
+          {
+            "pid": 58288,
+            "role": "GitViber Host (browser-demo)",
+            "footprintMb": 66,
+            "rssMb": 87.3,
+            "pcpu": 9.2
+          },
+          {
+            "pid": 58290,
+            "role": "-zsh",
+            "footprintMb": 1.84,
+            "rssMb": 1.47,
+            "pcpu": 0
+          },
+          {
+            "pid": 59229,
+            "role": "WebKit.WebContent",
+            "footprintMb": 65,
+            "rssMb": 43.55,
+            "pcpu": 7
+          },
+          {
+            "pid": 59791,
+            "role": "WebKit.WebContent",
+            "footprintMb": 55,
+            "rssMb": 42.53,
+            "pcpu": 7.1
+          },
+          {
+            "pid": 59787,
+            "role": "WebKit.WebContent",
+            "footprintMb": 64,
+            "rssMb": 44.69,
+            "pcpu": 7
+          },
+          {
+            "pid": 59785,
+            "role": "WebKit.WebContent",
+            "footprintMb": 67,
+            "rssMb": 47.41,
+            "pcpu": 7.3
+          },
+          {
+            "pid": 59228,
+            "role": "WebKit.Networking",
+            "footprintMb": 6.13,
+            "rssMb": 17.11,
+            "pcpu": 0
+          },
+          {
+            "pid": 58613,
+            "role": "WebKit.GPU",
+            "footprintMb": 63,
+            "rssMb": 52.48,
+            "pcpu": 75
+          },
+          {
+            "pid": 59789,
+            "role": "WebKit.WebContent",
+            "footprintMb": 57,
+            "rssMb": 42.69,
+            "pcpu": 7
+          }
+        ],
+        "avgCpuPct": 116.45,
+        "avgWebkitCpuPct": 107.71,
+        "peakCpuPct": 125.2
+      },
+      "fiveTabsIdle": {
+        "procCount": 9,
+        "totalFootprintMb": 468.41,
+        "totalRssMb": 298.58,
+        "webkitFootprintMb": 372.56,
+        "webkitRssMb": 221.23,
+        "hostFootprintMb": 94,
+        "hostRssMb": 75.91,
+        "breakdown": [
+          {
+            "pid": 58288,
+            "role": "GitViber Host (browser-demo)",
+            "footprintMb": 94,
+            "rssMb": 75.91,
+            "pcpu": 0
+          },
+          {
+            "pid": 58290,
+            "role": "-zsh",
+            "footprintMb": 1.84,
+            "rssMb": 1.44,
+            "pcpu": 0
+          },
+          {
+            "pid": 60380,
+            "role": "WebKit.Networking",
+            "footprintMb": 6.56,
+            "rssMb": 16.2,
+            "pcpu": 0
+          },
+          {
+            "pid": 60406,
+            "role": "WebKit.WebContent",
+            "footprintMb": 67,
+            "rssMb": 35.39,
+            "pcpu": 0
+          },
+          {
+            "pid": 60381,
+            "role": "WebKit.WebContent",
+            "footprintMb": 67,
+            "rssMb": 34.36,
+            "pcpu": 0
+          },
+          {
+            "pid": 58613,
+            "role": "WebKit.GPU",
+            "footprintMb": 30,
+            "rssMb": 28.8,
+            "pcpu": 0
+          },
+          {
+            "pid": 60414,
+            "role": "WebKit.WebContent",
+            "footprintMb": 67,
+            "rssMb": 35,
+            "pcpu": 0
+          },
+          {
+            "pid": 60399,
+            "role": "WebKit.WebContent",
+            "footprintMb": 67,
+            "rssMb": 35.25,
+            "pcpu": 0
+          },
+          {
+            "pid": 60421,
+            "role": "WebKit.WebContent",
+            "footprintMb": 68,
+            "rssMb": 36.23,
+            "pcpu": 0
+          }
+        ],
+        "avgCpuPct": 0.04,
+        "avgWebkitCpuPct": 0.03,
+        "peakCpuPct": 0.1
+      }
+    },
+    "gitviberParked5Tabs": {
+      "procCount": 9,
+      "totalFootprintMb": 461.17,
+      "totalRssMb": 339.5,
+      "webkitFootprintMb": 398.28,
+      "webkitRssMb": 252.53,
+      "hostFootprintMb": 61,
+      "hostRssMb": 84.91,
+      "breakdown": [
+        {
+          "pid": 61062,
+          "role": "GitViber Host (browser-demo)",
+          "footprintMb": 61,
+          "rssMb": 84.91,
+          "pcpu": 11.3
+        },
+        {
+          "pid": 61065,
+          "role": "-zsh",
+          "footprintMb": 1.89,
+          "rssMb": 2.06,
+          "pcpu": 0
+        },
+        {
+          "pid": 61082,
+          "role": "WebKit.WebContent",
+          "footprintMb": 63,
+          "rssMb": 39.34,
+          "pcpu": 8
+        },
+        {
+          "pid": 61076,
+          "role": "WebKit.GPU",
+          "footprintMb": 60,
+          "rssMb": 48.34,
+          "pcpu": 89.5
+        },
+        {
+          "pid": 61078,
+          "role": "WebKit.WebContent",
+          "footprintMb": 63,
+          "rssMb": 39.75,
+          "pcpu": 8.2
+        },
+        {
+          "pid": 61084,
+          "role": "WebKit.WebContent",
+          "footprintMb": 69,
+          "rssMb": 36.06,
+          "pcpu": 8
+        },
+        {
+          "pid": 61088,
+          "role": "WebKit.WebContent",
+          "footprintMb": 73,
+          "rssMb": 38.13,
+          "pcpu": 8.4
+        },
+        {
+          "pid": 61086,
+          "role": "WebKit.WebContent",
+          "footprintMb": 64,
+          "rssMb": 34.23,
+          "pcpu": 8.2
+        },
+        {
+          "pid": 61077,
+          "role": "WebKit.Networking",
+          "footprintMb": 6.28,
+          "rssMb": 16.67,
+          "pcpu": 0
+        }
+      ],
+      "avgCpuPct": 128.01,
+      "avgWebkitCpuPct": 118.29,
+      "peakCpuPct": 141.6
+    },
+    "chromeHeaded": {
+      "baseline": {
+        "procCount": 1,
+        "totalFootprintMb": 47,
+        "totalRssMb": 89.72,
+        "webkitFootprintMb": 0,
+        "webkitRssMb": 0,
+        "hostFootprintMb": 0,
+        "hostRssMb": 0,
+        "breakdown": [
+          {
+            "pid": 61542,
+            "role": "chrome-devtools-mcp (Node)",
+            "footprintMb": 47,
+            "rssMb": 89.72,
+            "pcpu": 0
+          }
+        ],
+        "avgCpuPct": 0.02,
+        "avgWebkitCpuPct": 0,
+        "peakCpuPct": 0.1
+      },
+      "oneTabIdle": {
+        "procCount": 8,
+        "totalFootprintMb": 334.89,
+        "totalRssMb": 743.38,
+        "webkitFootprintMb": 0,
+        "webkitRssMb": 0,
+        "hostFootprintMb": 0,
+        "hostRssMb": 0,
+        "breakdown": [
+          {
+            "pid": 61542,
+            "role": "chrome-devtools-mcp (Node)",
+            "footprintMb": 118,
+            "rssMb": 135.8,
+            "pcpu": 0
+          },
+          {
+            "pid": 61754,
+            "role": "Google Chrome (Browser)",
+            "footprintMb": 59,
+            "rssMb": 188.61,
+            "pcpu": 0.9
+          },
+          {
+            "pid": 61771,
+            "role": "Chrome Helper (GPU)",
+            "footprintMb": 64,
+            "rssMb": 79.48,
+            "pcpu": 0
+          },
+          {
+            "pid": 61772,
+            "role": "Chrome Helper (Utility/Network)",
+            "footprintMb": 11,
+            "rssMb": 57.78,
+            "pcpu": 0
+          },
+          {
+            "pid": 61773,
+            "role": "Chrome Helper (Utility/Network)",
+            "footprintMb": 5.89,
+            "rssMb": 33.66,
+            "pcpu": 0
+          },
+          {
+            "pid": 61775,
+            "role": "Chrome Helper (Renderer)",
+            "footprintMb": 49,
+            "rssMb": 122.08,
+            "pcpu": 0
+          },
+          {
+            "pid": 61776,
+            "role": "Chrome Helper (Renderer)",
+            "footprintMb": 14,
+            "rssMb": 75.5,
+            "pcpu": 0
+          },
+          {
+            "pid": 61779,
+            "role": "Chrome Helper (Renderer)",
+            "footprintMb": 14,
+            "rssMb": 50.47,
+            "pcpu": 0
+          }
+        ],
+        "avgCpuPct": 2.15,
+        "avgWebkitCpuPct": 0,
+        "peakCpuPct": 8.5
+      },
+      "oneTabActive": {
+        "procCount": 8,
+        "totalFootprintMb": 390.89,
+        "totalRssMb": 658.97,
+        "webkitFootprintMb": 0,
+        "webkitRssMb": 0,
+        "hostFootprintMb": 0,
+        "hostRssMb": 0,
+        "breakdown": [
+          {
+            "pid": 61542,
+            "role": "chrome-devtools-mcp (Node)",
+            "footprintMb": 118,
+            "rssMb": 65.75,
+            "pcpu": 0
+          },
+          {
+            "pid": 61754,
+            "role": "Google Chrome (Browser)",
+            "footprintMb": 57,
+            "rssMb": 174.11,
+            "pcpu": 0
+          },
+          {
+            "pid": 61771,
+            "role": "Chrome Helper (GPU)",
+            "footprintMb": 113,
+            "rssMb": 80.41,
+            "pcpu": 12.8
+          },
+          {
+            "pid": 61772,
+            "role": "Chrome Helper (Utility/Network)",
+            "footprintMb": 11,
+            "rssMb": 54.64,
+            "pcpu": 0
+          },
+          {
+            "pid": 61773,
+            "role": "Chrome Helper (Utility/Network)",
+            "footprintMb": 5.89,
+            "rssMb": 32.58,
+            "pcpu": 0
+          },
+          {
+            "pid": 61775,
+            "role": "Chrome Helper (Renderer)",
+            "footprintMb": 58,
+            "rssMb": 133.5,
+            "pcpu": 8.8
+          },
+          {
+            "pid": 61776,
+            "role": "Chrome Helper (Renderer)",
+            "footprintMb": 14,
+            "rssMb": 69.73,
+            "pcpu": 0
+          },
+          {
+            "pid": 61779,
+            "role": "Chrome Helper (Renderer)",
+            "footprintMb": 14,
+            "rssMb": 48.25,
+            "pcpu": 0
+          }
+        ],
+        "avgCpuPct": 22,
+        "avgWebkitCpuPct": 0,
+        "peakCpuPct": 25.2
+      },
+      "fiveTabsActive": {
+        "procCount": 12,
+        "totalFootprintMb": 746.2,
+        "totalRssMb": 1280.14,
+        "webkitFootprintMb": 0,
+        "webkitRssMb": 0,
+        "hostFootprintMb": 0,
+        "hostRssMb": 0,
+        "breakdown": [
+          {
+            "pid": 61542,
+            "role": "chrome-devtools-mcp (Node)",
+            "footprintMb": 119,
+            "rssMb": 89.73,
+            "pcpu": 0
+          },
+          {
+            "pid": 61754,
+            "role": "Google Chrome (Browser)",
+            "footprintMb": 63,
+            "rssMb": 187.92,
+            "pcpu": 0
+          },
+          {
+            "pid": 61771,
+            "role": "Chrome Helper (GPU)",
+            "footprintMb": 247,
+            "rssMb": 90.08,
+            "pcpu": 48.5
+          },
+          {
+            "pid": 61772,
+            "role": "Chrome Helper (Utility/Network)",
+            "footprintMb": 12,
+            "rssMb": 55.39,
+            "pcpu": 0
+          },
+          {
+            "pid": 61773,
+            "role": "Chrome Helper (Utility/Network)",
+            "footprintMb": 6.2,
+            "rssMb": 33.16,
+            "pcpu": 0
+          },
+          {
+            "pid": 61775,
+            "role": "Chrome Helper (Renderer)",
+            "footprintMb": 66,
+            "rssMb": 142.64,
+            "pcpu": 9.3
+          },
+          {
+            "pid": 61776,
+            "role": "Chrome Helper (Renderer)",
+            "footprintMb": 14,
+            "rssMb": 69.94,
+            "pcpu": 0
+          },
+          {
+            "pid": 61779,
+            "role": "Chrome Helper (Renderer)",
+            "footprintMb": 53,
+            "rssMb": 135.67,
+            "pcpu": 10.4
+          },
+          {
+            "pid": 62230,
+            "role": "Chrome Helper (Renderer)",
+            "footprintMb": 51,
+            "rssMb": 139.19,
+            "pcpu": 9.3
+          },
+          {
+            "pid": 62231,
+            "role": "Chrome Helper (Renderer)",
+            "footprintMb": 51,
+            "rssMb": 138.66,
+            "pcpu": 9.4
+          },
+          {
+            "pid": 62232,
+            "role": "Chrome Helper (Renderer)",
+            "footprintMb": 52,
+            "rssMb": 138.3,
+            "pcpu": 9.1
+          },
+          {
+            "pid": 62233,
+            "role": "Chrome Helper (Renderer)",
+            "footprintMb": 12,
+            "rssMb": 59.47,
+            "pcpu": 0
+          }
+        ],
+        "avgCpuPct": 97.07,
+        "avgWebkitCpuPct": 0,
+        "peakCpuPct": 101.3
+      },
+      "fiveTabsIdle": {
+        "procCount": 12,
+        "totalFootprintMb": 880.2,
+        "totalRssMb": 1188.31,
+        "webkitFootprintMb": 0,
+        "webkitRssMb": 0,
+        "hostFootprintMb": 0,
+        "hostRssMb": 0,
+        "breakdown": [
+          {
+            "pid": 61542,
+            "role": "chrome-devtools-mcp (Node)",
+            "footprintMb": 120,
+            "rssMb": 72.09,
+            "pcpu": 0
+          },
+          {
+            "pid": 61754,
+            "role": "Google Chrome (Browser)",
+            "footprintMb": 72,
+            "rssMb": 185.5,
+            "pcpu": 0
+          },
+          {
+            "pid": 61771,
+            "role": "Chrome Helper (GPU)",
+            "footprintMb": 238,
+            "rssMb": 84.84,
+            "pcpu": 0
+          },
+          {
+            "pid": 61772,
+            "role": "Chrome Helper (Utility/Network)",
+            "footprintMb": 12,
+            "rssMb": 55.3,
+            "pcpu": 0
+          },
+          {
+            "pid": 61773,
+            "role": "Chrome Helper (Utility/Network)",
+            "footprintMb": 6.2,
+            "rssMb": 32.77,
+            "pcpu": 0
+          },
+          {
+            "pid": 61775,
+            "role": "Chrome Helper (Renderer)",
+            "footprintMb": 72,
+            "rssMb": 123.22,
+            "pcpu": 0
+          },
+          {
+            "pid": 61776,
+            "role": "Chrome Helper (Renderer)",
+            "footprintMb": 14,
+            "rssMb": 69.83,
+            "pcpu": 0
+          },
+          {
+            "pid": 61779,
+            "role": "Chrome Helper (Renderer)",
+            "footprintMb": 85,
+            "rssMb": 123.03,
+            "pcpu": 0
+          },
+          {
+            "pid": 62230,
+            "role": "Chrome Helper (Renderer)",
+            "footprintMb": 83,
+            "rssMb": 131.91,
+            "pcpu": 0
+          },
+          {
+            "pid": 62231,
+            "role": "Chrome Helper (Renderer)",
+            "footprintMb": 83,
+            "rssMb": 128,
+            "pcpu": 0
+          },
+          {
+            "pid": 62232,
+            "role": "Chrome Helper (Renderer)",
+            "footprintMb": 83,
+            "rssMb": 132.23,
+            "pcpu": 0
+          },
+          {
+            "pid": 62233,
+            "role": "Chrome Helper (Renderer)",
+            "footprintMb": 12,
+            "rssMb": 49.59,
+            "pcpu": 0
+          }
+        ],
+        "avgCpuPct": 0.71,
+        "avgWebkitCpuPct": 0,
+        "peakCpuPct": 3.5
+      }
+    },
+    "chromeHeadless": {
+      "baseline": {
+        "procCount": 1,
+        "totalFootprintMb": 46,
+        "totalRssMb": 89.28,
+        "webkitFootprintMb": 0,
+        "webkitRssMb": 0,
+        "hostFootprintMb": 0,
+        "hostRssMb": 0,
+        "breakdown": [
+          {
+            "pid": 62712,
+            "role": "chrome-devtools-mcp (Node)",
+            "footprintMb": 46,
+            "rssMb": 89.28,
+            "pcpu": 0
+          }
+        ],
+        "avgCpuPct": 0.02,
+        "avgWebkitCpuPct": 0,
+        "peakCpuPct": 0.1
+      },
+      "oneTabIdle": {
+        "procCount": 8,
+        "totalFootprintMb": 303.91,
+        "totalRssMb": 830.58,
+        "webkitFootprintMb": 0,
+        "webkitRssMb": 0,
+        "hostFootprintMb": 0,
+        "hostRssMb": 0,
+        "breakdown": [
+          {
+            "pid": 62712,
+            "role": "chrome-devtools-mcp (Node)",
+            "footprintMb": 114,
+            "rssMb": 153.89,
+            "pcpu": 0
+          },
+          {
+            "pid": 62863,
+            "role": "Google Chrome (Browser)",
+            "footprintMb": 52,
+            "rssMb": 195,
+            "pcpu": 0
+          },
+          {
+            "pid": 62868,
+            "role": "Chrome Helper (GPU)",
+            "footprintMb": 37,
+            "rssMb": 92.8,
+            "pcpu": 0
+          },
+          {
+            "pid": 62869,
+            "role": "Chrome Helper (Utility/Network)",
+            "footprintMb": 11,
+            "rssMb": 62.17,
+            "pcpu": 0
+          },
+          {
+            "pid": 62870,
+            "role": "Chrome Helper (Utility/Network)",
+            "footprintMb": 5.91,
+            "rssMb": 36.92,
+            "pcpu": 0
+          },
+          {
+            "pid": 62872,
+            "role": "Chrome Helper (Renderer)",
+            "footprintMb": 58,
+            "rssMb": 149.94,
+            "pcpu": 0
+          },
+          {
+            "pid": 62873,
+            "role": "Chrome Helper (Renderer)",
+            "footprintMb": 14,
+            "rssMb": 80.52,
+            "pcpu": 0
+          },
+          {
+            "pid": 62874,
+            "role": "Chrome Helper (Renderer)",
+            "footprintMb": 12,
+            "rssMb": 59.34,
+            "pcpu": 0
+          }
+        ],
+        "avgCpuPct": 0.58,
+        "avgWebkitCpuPct": 0,
+        "peakCpuPct": 3.8
+      },
+      "oneTabActive": {
+        "procCount": 8,
+        "totalFootprintMb": 351.91,
+        "totalRssMb": 766.64,
+        "webkitFootprintMb": 0,
+        "webkitRssMb": 0,
+        "hostFootprintMb": 0,
+        "hostRssMb": 0,
+        "breakdown": [
+          {
+            "pid": 62712,
+            "role": "chrome-devtools-mcp (Node)",
+            "footprintMb": 120,
+            "rssMb": 136.97,
+            "pcpu": 0
+          },
+          {
+            "pid": 62863,
+            "role": "Google Chrome (Browser)",
+            "footprintMb": 53,
+            "rssMb": 179.36,
+            "pcpu": 0
+          },
+          {
+            "pid": 62868,
+            "role": "Chrome Helper (GPU)",
+            "footprintMb": 72,
+            "rssMb": 86.88,
+            "pcpu": 4.7
+          },
+          {
+            "pid": 62869,
+            "role": "Chrome Helper (Utility/Network)",
+            "footprintMb": 11,
+            "rssMb": 57.53,
+            "pcpu": 0
+          },
+          {
+            "pid": 62870,
+            "role": "Chrome Helper (Utility/Network)",
+            "footprintMb": 5.91,
+            "rssMb": 33.86,
+            "pcpu": 0
+          },
+          {
+            "pid": 62872,
+            "role": "Chrome Helper (Renderer)",
+            "footprintMb": 64,
+            "rssMb": 147.03,
+            "pcpu": 3.2
+          },
+          {
+            "pid": 62873,
+            "role": "Chrome Helper (Renderer)",
+            "footprintMb": 14,
+            "rssMb": 73.69,
+            "pcpu": 0
+          },
+          {
+            "pid": 62874,
+            "role": "Chrome Helper (Renderer)",
+            "footprintMb": 12,
+            "rssMb": 51.33,
+            "pcpu": 0
+          }
+        ],
+        "avgCpuPct": 11.54,
+        "avgWebkitCpuPct": 0,
+        "peakCpuPct": 14.6
+      },
+      "fiveTabsActive": {
+        "procCount": 12,
+        "totalFootprintMb": 588.2,
+        "totalRssMb": 1297.78,
+        "webkitFootprintMb": 0,
+        "webkitRssMb": 0,
+        "hostFootprintMb": 0,
+        "hostRssMb": 0,
+        "breakdown": [
+          {
+            "pid": 62712,
+            "role": "chrome-devtools-mcp (Node)",
+            "footprintMb": 121,
+            "rssMb": 140.95,
+            "pcpu": 0
+          },
+          {
+            "pid": 62863,
+            "role": "Google Chrome (Browser)",
+            "footprintMb": 57,
+            "rssMb": 185.33,
+            "pcpu": 0
+          },
+          {
+            "pid": 62868,
+            "role": "Chrome Helper (GPU)",
+            "footprintMb": 139,
+            "rssMb": 93.08,
+            "pcpu": 25.2
+          },
+          {
+            "pid": 62869,
+            "role": "Chrome Helper (Utility/Network)",
+            "footprintMb": 12,
+            "rssMb": 58.05,
+            "pcpu": 0
+          },
+          {
+            "pid": 62870,
+            "role": "Chrome Helper (Utility/Network)",
+            "footprintMb": 6.2,
+            "rssMb": 34.16,
+            "pcpu": 0
+          },
+          {
+            "pid": 62872,
+            "role": "Chrome Helper (Renderer)",
+            "footprintMb": 66,
+            "rssMb": 147.69,
+            "pcpu": 3.4
+          },
+          {
+            "pid": 62873,
+            "role": "Chrome Helper (Renderer)",
+            "footprintMb": 14,
+            "rssMb": 73.7,
+            "pcpu": 0
+          },
+          {
+            "pid": 62874,
+            "role": "Chrome Helper (Renderer)",
+            "footprintMb": 40,
+            "rssMb": 123.48,
+            "pcpu": 3.9
+          },
+          {
+            "pid": 63247,
+            "role": "Chrome Helper (Renderer)",
+            "footprintMb": 40,
+            "rssMb": 126.88,
+            "pcpu": 4
+          },
+          {
+            "pid": 63248,
+            "role": "Chrome Helper (Renderer)",
+            "footprintMb": 42,
+            "rssMb": 128.73,
+            "pcpu": 3.7
+          },
+          {
+            "pid": 63249,
+            "role": "Chrome Helper (Renderer)",
+            "footprintMb": 39,
+            "rssMb": 126.45,
+            "pcpu": 3.4
+          },
+          {
+            "pid": 63250,
+            "role": "Chrome Helper (Renderer)",
+            "footprintMb": 12,
+            "rssMb": 59.28,
+            "pcpu": 0
+          }
+        ],
+        "avgCpuPct": 42.43,
+        "avgWebkitCpuPct": 0,
+        "peakCpuPct": 45.1
+      },
+      "fiveTabsIdle": {
+        "procCount": 12,
+        "totalFootprintMb": 761.2,
+        "totalRssMb": 1408.5,
+        "webkitFootprintMb": 0,
+        "webkitRssMb": 0,
+        "hostFootprintMb": 0,
+        "hostRssMb": 0,
+        "breakdown": [
+          {
+            "pid": 62712,
+            "role": "chrome-devtools-mcp (Node)",
+            "footprintMb": 123,
+            "rssMb": 131.41,
+            "pcpu": 0
+          },
+          {
+            "pid": 62863,
+            "role": "Google Chrome (Browser)",
+            "footprintMb": 67,
+            "rssMb": 195.17,
+            "pcpu": 3.8
+          },
+          {
+            "pid": 62868,
+            "role": "Chrome Helper (GPU)",
+            "footprintMb": 121,
+            "rssMb": 90.67,
+            "pcpu": 0
+          },
+          {
+            "pid": 62869,
+            "role": "Chrome Helper (Utility/Network)",
+            "footprintMb": 12,
+            "rssMb": 58.98,
+            "pcpu": 0.1
+          },
+          {
+            "pid": 62870,
+            "role": "Chrome Helper (Utility/Network)",
+            "footprintMb": 6.2,
+            "rssMb": 34.09,
+            "pcpu": 0
+          },
+          {
+            "pid": 62872,
+            "role": "Chrome Helper (Renderer)",
+            "footprintMb": 84,
+            "rssMb": 163.39,
+            "pcpu": 0
+          },
+          {
+            "pid": 62873,
+            "role": "Chrome Helper (Renderer)",
+            "footprintMb": 14,
+            "rssMb": 73.81,
+            "pcpu": 0
+          },
+          {
+            "pid": 62874,
+            "role": "Chrome Helper (Renderer)",
+            "footprintMb": 80,
+            "rssMb": 148.89,
+            "pcpu": 0
+          },
+          {
+            "pid": 63247,
+            "role": "Chrome Helper (Renderer)",
+            "footprintMb": 80,
+            "rssMb": 151.06,
+            "pcpu": 0
+          },
+          {
+            "pid": 63248,
+            "role": "Chrome Helper (Renderer)",
+            "footprintMb": 82,
+            "rssMb": 150.83,
+            "pcpu": 0
+          },
+          {
+            "pid": 63249,
+            "role": "Chrome Helper (Renderer)",
+            "footprintMb": 80,
+            "rssMb": 159.48,
+            "pcpu": 0
+          },
+          {
+            "pid": 63250,
+            "role": "Chrome Helper (Renderer)",
+            "footprintMb": 12,
+            "rssMb": 50.7,
+            "pcpu": 0
+          }
+        ],
+        "avgCpuPct": 0.86,
+        "avgWebkitCpuPct": 0,
+        "peakCpuPct": 3.9
+      }
+    }
+  },
+  "capabilities": [
+    {
+      "name": "Open Shadow DOM input (`isTrusted`)",
+      "gitviber": "Pass (`isTrusted: true`)",
+      "chromeMcp": "Pass (`isTrusted: true`)",
+      "evidence": "Both pierce open shadow roots with trusted events (GitViber `ref=e1`, MCP `uid=27_4`)."
+    },
+    {
+      "name": "Same-origin Iframe fill & click",
+      "gitviber": "Pass",
+      "chromeMcp": "Pass",
+      "evidence": "GitViber: refs=e3/e4, applied=true; MCP: uids=27_11/27_12, applied=true."
+    },
+    {
+      "name": "Inline Action Feedback (`+ revealed` refs)",
+      "gitviber": "Pass (81 tok)",
+      "chromeMcp": "No (needs full snapshot: 371 tok)",
+      "evidence": "Clicking \"More Actions\" in GitViber returns `+` refs (321 chars) allowing immediate chained click; MCP default click returns no new UIDs (35 chars) so requires `includeSnapshot: true` (1483 chars)."
+    },
+    {
+      "name": "Secret / Password Redaction",
+      "gitviber": "Pass (`--secret <ENV>`)",
+      "chromeMcp": "No (plaintext in tool args)",
+      "evidence": "GitViber `fill --secret BENCH_API_KEY` filled 24-char secret while masking reply as `[secret $BENCH_API_KEY]`; MCP `fill` requires literal plaintext `value` in JSON-RPC call args."
+    },
+    {
+      "name": "Per-Tab Session / Cookie Isolation",
+      "gitviber": "Pass (isolated by default per tab)",
+      "chromeMcp": "Pass (opt-in `isolatedContext`)",
+      "evidence": "GitViber tab `alice` signed in vs tab `bob` saw `Not signed in`; MCP `isolatedContext: \"bob\"` saw `Not signed in`."
+    },
+    {
+      "name": "Human Privacy Handoff (`--wait` read lock)",
+      "gitviber": "Pass (`tab show --reason --wait`)",
+      "chromeMcp": "No",
+      "evidence": "GitViber brings tab forward in private mode (blocks agent reads/actions/network recording until user clicks \"Done — give back\"); MCP has no read-lock handoff primitive."
+    },
+    {
+      "name": "Background / Unfocused Window Reliability",
+      "gitviber": "Pass",
+      "chromeMcp": "Pass",
+      "evidence": "All N-run workflows and Fixture B/C tests ran to 100% completion while both windows remained unfocused in background."
+    },
+    {
+      "name": "DevTools Traces, Heap Snapshots & Lighthouse",
+      "gitviber": "No (console + network only)",
+      "chromeMcp": "Pass (native CDP tools)",
+      "evidence": "Chrome DevTools MCP exposes `performance_start_trace`, `performance_analyze_insight`, `take_heapsnapshot`, `lighthouse_audit`, and `emulate` (CPU/network throttling)."
+    },
+    {
+      "name": "Reuse Signed-in User Chrome Profile",
+      "gitviber": "No (by design: local/dev only)",
+      "chromeMcp": "Pass (`--autoConnect`)",
+      "evidence": "MCP `--autoConnect` attaches to the user’s live Chrome 144+ session with existing logins and extensions."
+    }
+  ]
+}
