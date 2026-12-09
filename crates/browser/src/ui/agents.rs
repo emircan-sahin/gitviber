@@ -159,6 +159,30 @@ pub(super) fn workspace_event(event: Event, cx: &mut App) {
                 });
             }
         }
+        #[cfg(target_os = "linux")]
+        "browser-inspector" => {
+            #[derive(Deserialize)]
+            struct Inspector {
+                id: String,
+                inspector: Option<String>,
+            }
+            let Ok(i) = serde_json::from_value::<Inspector>(event.payload) else {
+                return;
+            };
+            match tab_of(&i.id, cx) {
+                Some((w, _, Some(tab))) => {
+                    let _ = w.update(cx, |_, window, cx| {
+                        tab.update(cx, |tab, cx| tab.set_inspector(i.inspector, window, cx))
+                    });
+                }
+                // Its tab went first: nothing would show it.
+                _ => {
+                    if let Some(inspector) = i.inspector {
+                        crate::close(&inspector);
+                    }
+                }
+            }
+        }
         "browser-popup" => {
             #[derive(Deserialize)]
             struct Popped {

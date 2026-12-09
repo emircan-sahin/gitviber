@@ -2,8 +2,9 @@
 //! tab's view leaves room for it (`ui`). Not a webview of the app's: a page has no way to reach
 //! the app, its own website data, and only web URLs load. Agents in the terminals drive tabs of
 //! their own with `gitviber browser` (client.rs → server.rs → agent.rs), drawn off screen.
-//! macOS only for now; elsewhere every call fails and the tab offers the system's browser.
-// Elsewhere only the stubs below are used.
+//! On Linux the pages are WPE WebKit's, drawn into the tab (linux/); elsewhere every call fails
+//! and the tab offers the system's browser.
+// Elsewhere only the stubs (or macOS-only key/crash helpers) are unused.
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
 // The GPUI derive macros name `gpui::…`; the Kit answers to that name.
@@ -20,6 +21,9 @@ mod handle;
 mod help;
 mod input;
 mod keys;
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 mod marks;
@@ -51,7 +55,7 @@ pub use macos::{
     reader_style, set_agent, snapshot, snapshot_then, zoom,
 };
 #[cfg(not(target_os = "macos"))]
-pub use other::{
+pub use platform::{
     agent_appearance, agent_chosen, agent_clear_store, agent_close_tab, agent_cookies,
     agent_device, agent_dialog, agent_dialogs, agent_done, agent_find_tab, agent_give_back,
     agent_js, agent_keys, agent_new_tab, agent_own_store, agent_page, agent_pane_closed,
@@ -65,7 +69,7 @@ pub use other::{
 pub use sessions::Shelf;
 pub use ui::init;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub use registry::{Parked, Registry, Step};
 use serde::{Deserialize, Serialize};
 use url::Url;
@@ -292,7 +296,13 @@ pub fn root_key(path: &str) -> String {
     )
 }
 
-#[cfg(not(target_os = "macos"))]
+/// Linux draws pages with WPE WebKit (linux/); elsewhere every call answers with `other`'s.
+#[cfg(target_os = "linux")]
+use linux as platform;
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+use other as platform;
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
 mod other {
     use super::{
         console::Entry,
@@ -306,7 +316,7 @@ mod other {
     use crate::Handle;
     use gitviber_core::Res;
 
-    const UNSUPPORTED: &str = "The browser tab needs macOS for now.";
+    const UNSUPPORTED: &str = "The browser tab needs macOS or Linux for now.";
 
     pub fn agent_tab(
         _: &Handle,

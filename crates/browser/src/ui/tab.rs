@@ -56,13 +56,26 @@ pub fn page_key(e: &gpui::KeystrokeEvent, _: &mut Window, cx: &mut App) {
     };
     let k = &e.keystroke;
     let m = &k.modifiers;
-    match crate::keys::chord(m.platform, m.control, m.alt, m.shift, |t| k.key == t) {
+    let is = |t: &str| k.key == t;
+    #[cfg(target_os = "macos")]
+    let chord = crate::keys::chord(m.platform, m.control, m.alt, m.shift, is);
+    // Elsewhere Ctrl edits where ⌘ does on a Mac, and no menu bar keeps keys of its own.
+    #[cfg(not(target_os = "macos"))]
+    let chord = match crate::keys::chord(m.control, m.platform, m.alt, m.shift, is) {
+        Chord::System => Chord::Other,
+        chord => chord,
+    };
+    match chord {
         Chord::System => return,
         Chord::Other if (m.platform || m.control) && app_binds(e, cx) => return,
         _ => {}
     }
     cx.stop_propagation();
     if let Some(id) = page.get("page") {
+        // Linux's page has no native view to take it: the key is sent to it from here.
+        #[cfg(target_os = "linux")]
+        live::key_to_page(id, k, cx);
+        #[cfg(not(target_os = "linux"))]
         crate::key_to_page(id);
     }
 }
@@ -235,6 +248,9 @@ pub struct BrowserTab {
     restoring: Option<Arc<RenderImage>>,
     /// The page's picture while something covers it.
     cover: Option<Arc<RenderImage>>,
+    /// The page as the tab draws it itself (Linux).
+    #[cfg(target_os = "linux")]
+    live: live::LivePage,
     /// The page, not one of the tab's fields, had the keys last: they go back to it as the tab
     /// is shown again.
     page_had_keys: bool,
@@ -409,6 +425,8 @@ impl BrowserTab {
             dpr: true,
             restoring: None,
             cover: None,
+            #[cfg(target_os = "linux")]
+            live: Default::default(),
             page_had_keys,
             find: None,
             console_open: false,
@@ -477,6 +495,7 @@ impl BrowserTab {
         // Its pictures leave the window's atlas with it: a texture stays there until dropped.
         self.set_cover(None, cx);
         self.set_restoring(None, cx);
+        self.drop_live(cx);
         let id = self.saved.id.clone();
         let key = self.key();
         let agents = self
@@ -544,6 +563,7 @@ impl BrowserTab {
             Ok(created) => {
                 self.made = Some(parks);
                 self.dpr = created.dpr;
+                self.watch_frames(window, cx);
                 let id = self.saved.id.clone();
                 let page = created.page;
                 if let Some(hub) = &self.hub {
@@ -888,11 +908,16 @@ impl BrowserTab {
         cx: &mut Context<Self>,
     ) {
         match event {
+            // Back from another window to an address being typed: it stays as it was.
+            InputEvent::Focus if self.editing => {}
             InputEvent::Focus => {
                 self.editing = true;
                 self.page_had_keys = false;
                 self.address.update(cx, |a, cx| a.select_all(window, cx));
             }
+            // gpui blurs the field when the window goes inactive too; what was typed is kept for
+            // the user's return (switching away to copy a link, say).
+            InputEvent::Blur if !window.is_window_active() => {}
             InputEvent::Blur => {
                 self.editing = false;
                 self.invalid = false;
@@ -1217,6 +1242,9 @@ impl BrowserTab {
 
     fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.find = None;
+        // WebKit on Linux marks every match until told the find is over.
+        #[cfg(target_os = "linux")]
+        crate::linux::find_done(&self.saved.id);
         self.keys_to_page(window, cx);
         cx.notify();
     }
@@ -1432,6 +1460,7 @@ impl BrowserTab {
     }
 }
 
+mod live;
 mod render;
 #[cfg(test)]
 mod tests;

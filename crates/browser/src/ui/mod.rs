@@ -108,6 +108,16 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &act::Open, cx| in_front(cx, open_new_tab));
     cx.on_action(|_: &act::ClearData, cx| in_front(cx, agents::clear_data));
     cx.intercept_keystrokes(tab::page_key).detach();
+    // WPE shows pages light or dark for all of them at once: as the app is.
+    #[cfg(target_os = "linux")]
+    {
+        let follow = |cx: &mut App| {
+            crate::linux::follow_theme(cx.global::<gitviber_ui::theme::AppTheme>().dark)
+        };
+        follow(cx);
+        cx.observe_global::<gitviber_ui::theme::AppTheme>(follow)
+            .detach();
+    }
     agents::watch(cx);
     // Picks' pictures from earlier sessions, past the day an agent might read them in.
     if let Some(cache) = gitviber_core::paths::cache_dir() {

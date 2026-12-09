@@ -119,14 +119,20 @@ fn a_page_out_of_sight_hides_with_nothing_of_the_browser_drawn(cx: &mut TestAppC
 
     menu(&host, true, cx);
     frame(cx);
-    assert!(!shown(&id, cx), "a menu over it");
+    // Linux's tab draws its page itself, so a menu just draws over it and it stays placed.
+    assert_eq!(shown(&id, cx), cfg!(target_os = "linux"), "a menu over it");
     let image = picture(cx);
     tab.update(cx, |t, cx| {
         t.cover_came(Some(image.clone()), cx);
         t.picking = true;
     });
     cx.update(|window, cx| window.draw(cx).clear(cx));
-    assert!(cx.update(|window, _| window.has_image_atlas_entry(&image)));
+    // Never covered there, Linux's page has no picture to stand in for it.
+    let covered = !cfg!(target_os = "linux");
+    assert_eq!(
+        cx.update(|window, _| window.has_image_atlas_entry(&image)),
+        covered
+    );
 
     // Picked from the menu: the terminal maximized, no browser tab drawn.
     show(&host, None, cx);
@@ -563,4 +569,46 @@ fn a_tab_closes_its_page_in_the_project_it_was_added_under() {
         !closes_with_tab(&home, None, false),
         "its window's project closed"
     );
+}
+
+/// An address being typed stays through a trip to another window (gpui blurs the field then);
+/// focus moving on inside the window still puts the page's address back.
+#[gpui::test]
+fn a_typed_address_outlasts_switching_windows(cx: &mut TestAppContext) {
+    setup(cx);
+    let ws = cx.update(|cx| cx.new(Workspace::new));
+    let (host, cx) = cx.add_window_view(|_, _| Host {
+        tab: None,
+        menu: false,
+    });
+    let tab = cx.update(|window, cx| page_tab(&ws, window, cx));
+    show(&host, Some(&tab), cx);
+    frame(cx);
+    let address = |cx: &mut VisualTestContext| {
+        tab.read_with(cx, |t, cx| t.address.read(cx).value().to_string())
+    };
+    // A test's window starts inactive.
+    cx.update(|window, _| window.activate_window());
+    cx.update(|window, cx| {
+        let address = tab.read(cx).address.clone();
+        address.focus_handle(cx).focus(window, cx);
+        address.update(cx, |a, cx| a.set_value("", window, cx));
+    });
+    cx.run_until_parked();
+    cx.simulate_input("example.org");
+    assert_eq!(address(cx), "example.org");
+
+    cx.deactivate_window();
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    assert_eq!(address(cx), "example.org");
+    cx.simulate_input("/a");
+    assert_eq!(address(cx), "example.org/a");
+
+    cx.update(|window, cx| {
+        let page = tab.read(cx).page_focus.clone();
+        page.focus(window, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(address(cx), "http://127.0.0.1:9/");
 }

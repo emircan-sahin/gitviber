@@ -30,6 +30,16 @@ raw-window-handle = "=0.6.2"
 [target.'cfg(unix)'.dependencies]
 libc = "=0.2.189"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# WPE WebKit runs on GLib's main context; already in the tree through core's gtk.
+glib = "=0.18.5"
+# WPE is opened at run time, so the app starts where it isn't installed; already in the tree
+# through ash.
+libloading = "=0.8.9"
+# A page's frame as gpui's RenderImage takes it, and picks/screenshots as PNG or JPEG; already in
+# the tree through gpui, png and zune-jpeg.
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 # The versions core and the Tauri build pin: the tab's WKWebView, its delegates and AppKit
 # around it, typed where raw messages would guess.
