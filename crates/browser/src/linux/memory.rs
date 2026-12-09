@@ -5,6 +5,7 @@
 
 use super::{agent, begin_park, registry};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::PoisonError;
 use std::time::Duration;
 
 /// How often the watcher checks system memory while hidden tabs exist.
@@ -34,16 +35,27 @@ pub(super) fn watch() {
     }
     super::engine::run(|_| {
         glib::timeout_add_local(POLL, || {
-            let level = current_pressure();
-            if level != Pressure::Normal {
-                let critical = level == Pressure::Critical;
-                if let Some(app) = crate::installed() {
-                    let _ = app.run_on_main_thread(move || {
-                        let hidden = registry().lock().unwrap().hidden();
-                        for (id, since) in to_park(hidden, critical, agent::routed) {
-                            begin_park(&id, since);
-                        }
-                    });
+            // Skip reading /proc when no hidden tabs exist to park.
+            let has_hidden = !registry()
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .hidden()
+                .is_empty();
+            if has_hidden {
+                let level = current_pressure();
+                if level != Pressure::Normal {
+                    let critical = level == Pressure::Critical;
+                    if let Some(app) = crate::installed() {
+                        let _ = app.run_on_main_thread(move || {
+                            let hidden = registry()
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .hidden();
+                            for (id, since) in to_park(hidden, critical, agent::routed) {
+                                begin_park(&id, since);
+                            }
+                        });
+                    }
                 }
             }
             glib::ControlFlow::Continue
@@ -107,6 +119,9 @@ fn parse_meminfo(text: &str) -> Option<(u64, u64)> {
         } else if let Some(rest) = line.strip_prefix("MemAvailable:") {
             avail = rest.split_whitespace().next().and_then(|v| v.parse().ok());
         }
+        if total.is_some() && avail.is_some() {
+            break;
+        }
     }
     Some((avail?, total?))
 }
@@ -114,8 +129,12 @@ fn parse_meminfo(text: &str) -> Option<(u64, u64)> {
 /// Parses `(some avg10, full avg10)` from `/proc/pressure/memory`.
 fn parse_psi(text: &str) -> Option<(f64, f64)> {
     let avg10 = |line: &str| {
-        line.split_whitespace()
-            .find_map(|tok| tok.strip_prefix("avg10=")?.parse::<f64>().ok())
+        line.split_whitespace().find_map(|tok| {
+            tok.strip_prefix("avg10=")?
+                .parse::<f64>()
+                .ok()
+                .filter(|v| v.is_finite() && *v >= 0.0)
+        })
     };
     let mut some = 0.0;
     let mut full = 0.0;
@@ -188,5 +207,35 @@ mod tests {
         let psi_crit = "some avg10=40.00 avg60=20.00 avg300=5.00 total=100\nfull avg10=12.00 avg60=5.00 avg300=1.00 total=10\n";
         assert_eq!(classify(Some(ok), Some(psi_warn)), Pressure::Warn);
         assert_eq!(classify(Some(ok), Some(psi_crit)), Pressure::Critical);
+    }
+
+    #[test]
+    fn meminfo_and_psi_handle_malformed_zero_and_missing_inputs() {
+        assert_eq!(classify(None, None), Pressure::Normal);
+        assert_eq!(
+            classify(Some("MemTotal: 0 kB\nMemAvailable: 0 kB\n"), None),
+            Pressure::Normal
+        );
+        assert_eq!(
+            classify(Some("MemTotal: 1000 kB\n"), None),
+            Pressure::Normal
+        );
+        assert_eq!(
+            classify(None, Some("some avg10=NaN\nfull avg10=-5.0\n")),
+            Pressure::Normal
+        );
+        // PSI alone without meminfo still triggers Warn/Critical.
+        assert_eq!(
+            classify(None, Some("some avg10=20.0 full\nfull avg10=0.0\n")),
+            Pressure::Warn
+        );
+        assert_eq!(
+            classify(None, Some("some avg10=5.0\nfull avg10=10.0\n")),
+            Pressure::Critical
+        );
+        // Single hidden user tab stays on Warn, parks on Critical.
+        let one_user = vec![("u1".to_string(), 1)];
+        assert!(to_park(one_user.clone(), false, |_| false).is_empty());
+        assert_eq!(to_park(one_user, true, |_| false).len(), 1);
     }
 }

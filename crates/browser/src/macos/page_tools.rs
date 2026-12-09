@@ -226,6 +226,12 @@ impl Clipboard {
     pub(super) fn only(&mut self, origin: &str) {
         self.copies.retain(|o, _| o == origin);
     }
+
+    /// Drops every origin's clipboard copy when an agent tab is released to the user.
+    pub(super) fn clear(&mut self) {
+        self.copies.clear();
+        self.asked = None;
+    }
 }
 
 /// What the store said to a frame.
@@ -266,6 +272,11 @@ impl<T> Frames<T> {
     /// A frame that did not answer as itself, or at all: gone.
     pub(super) fn forget(&mut self, token: &str) {
         self.list.retain(|(t, _, _)| t != token);
+    }
+
+    /// Releases every retained frame handle when an agent tab is released to the user.
+    pub(super) fn clear(&mut self) {
+        self.list.clear();
     }
 
     fn main(&self) -> Option<&(String, bool, T)> {
@@ -523,6 +534,8 @@ pub(super) fn release_network(v: &View) {
     add_scripts(&content, None, v.delegate.ivars().device.get(), mtm);
     v.delegate.ivars().secret.set(false);
     v.delegate.ivars().network.take();
+    v.web.ivars().copied.borrow_mut().clear();
+    v.web.ivars().frames.borrow_mut().clear();
 }
 
 /// `what` pushed to `frame` of an agent's tab: its clipboard script (clipboard.js) answers to
@@ -965,6 +978,15 @@ fn redrawn(image: &NSImage, size: (u32, u32), labels: &[Label], jpeg: bool) -> O
         let values: [&AnyObject; 2] = [font.as_ref(), ink.as_ref()];
         let attributes = NSDictionary::<NSString, AnyObject>::from_slices(&keys, &values);
         for l in labels {
+            if !l.x.is_finite()
+                || !l.y.is_finite()
+                || !l.w.is_finite()
+                || !l.h.is_finite()
+                || l.w <= 0.0
+                || l.h <= 0.0
+            {
+                continue;
+            }
             mark.set();
             NSFrameRectWithWidth(rect(l.x, l.y, l.w, l.h), 2.0);
             let text = NSString::from_str(&l.text);
@@ -1036,26 +1058,39 @@ pub fn agent_stitch(
         images.push((image, size));
     }
     let width = images.first().ok_or(FAILED)?.1 .0;
-    let mut out = Vec::new();
+    const MAX_STITCH_DIM: u32 = 16_384;
+    const MAX_STITCH_PIXELS: u64 = 64 * 1024 * 1024;
+    if !width.is_finite() || width < 1.0 || width as u32 > MAX_STITCH_DIM {
+        return Err(FAILED.into());
+    }
+    let mut out = Vec::with_capacity(pieces.len());
     for (cuts, height) in pieces {
-        let size = (width as u32, *height);
+        let h = (*height).max(1);
+        if h > MAX_STITCH_DIM
+            || u64::from(width as u32).saturating_mul(u64::from(h)) > MAX_STITCH_PIXELS
+        {
+            return Err(FAILED.into());
+        }
+        let size = (width as u32, h);
         let rep = bitmap(size).ok_or(FAILED)?;
         let context = NSGraphicsContext::graphicsContextWithBitmapImageRep(&rep).ok_or(FAILED)?;
         NSGraphicsContext::saveGraphicsState_class();
         NSGraphicsContext::setCurrentContext(Some(&context));
         NSColor::whiteColor().set();
-        NSRectFill(NSRect::new(
-            NSPoint::ZERO,
-            NSSize::new(width, f64::from(*height)),
-        ));
+        NSRectFill(NSRect::new(NSPoint::ZERO, NSSize::new(width, f64::from(h))));
         for cut in cuts {
             let Some((image, (_, tile_h))) = images.get(cut.tile) else {
                 continue;
             };
-            let rows = f64::from(cut.rows).min(tile_h - f64::from(cut.src));
+            let rows = f64::from(cut.rows)
+                .min((tile_h - f64::from(cut.src)).max(0.0))
+                .min((f64::from(h) - f64::from(cut.dst)).max(0.0));
+            if rows <= 0.0 {
+                continue;
+            }
             // AppKit's y goes up from the bottom; a row's goes down from the top.
             let into = NSRect::new(
-                NSPoint::new(0.0, f64::from(*height) - f64::from(cut.dst) - rows),
+                NSPoint::new(0.0, f64::from(h) - f64::from(cut.dst) - rows),
                 NSSize::new(width, rows),
             );
             let from = NSRect::new(
@@ -1354,5 +1389,25 @@ mod tests {
         let key = serde_json::to_string("6F1D2A93-made-up").unwrap();
         let script = CLIPBOARD.replacen("__GV_KEY__", &key, 1);
         assert!(script.contains("const key = \"6F1D2A93-made-up\";"));
+    }
+
+    #[test]
+    fn clipboard_and_frames_clear_drops_all_retained_state() {
+        let (mut c, t) = (Clipboard::default(), Instant::now());
+        ask(&mut c, t, "set", "https://a.test", "secret").unwrap();
+        assert!(!c.copies.is_empty());
+        c.clear();
+        assert!(c.copies.is_empty());
+        assert_eq!(
+            ask(&mut c, t, "get", "https://a.test", ""),
+            Ok(String::new())
+        );
+
+        let mut frames = Frames::<u32>::default();
+        assert!(frames.add("main".into(), true, 1));
+        assert!(frames.add("sub".into(), false, 2));
+        frames.clear();
+        assert!(frames.list.is_empty());
+        assert!(frames.main().is_none());
     }
 }

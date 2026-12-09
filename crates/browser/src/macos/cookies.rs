@@ -57,8 +57,9 @@ pub fn agent_set_cookies(id: &str, cookies: Vec<Cookie>, done: Box<dyn FnOnce(()
     for cookie in made {
         let (left, done) = (left.clone(), done.clone());
         let block = RcBlock::new(move || {
-            left.set(left.get() - 1);
-            if left.get() == 0 {
+            let rem = left.get().saturating_sub(1);
+            left.set(rem);
+            if rem == 0 {
                 if let Some(done) = done.take() {
                     done(());
                 }
@@ -121,7 +122,7 @@ fn made(c: &Cookie) -> Option<Retained<NSHTTPCookie>> {
             (NSHTTPCookiePath, text(&c.path)),
         ]
     };
-    if let Some(at) = c.expires {
+    if let Some(at) = c.expires.filter(|v| v.is_finite()) {
         let date = NSDate::dateWithTimeIntervalSince1970(at);
         pairs.push((
             unsafe { NSHTTPCookieExpires },
@@ -136,8 +137,8 @@ fn made(c: &Cookie) -> Option<Retained<NSHTTPCookie>> {
         pairs.push((ns_string!("HttpOnly"), yes()));
     }
     let same_site = match c.same_site.as_deref() {
-        Some("lax") => Some(unsafe { NSHTTPCookieSameSiteLax }),
-        Some("strict") => Some(unsafe { NSHTTPCookieSameSiteStrict }),
+        Some(s) if s.eq_ignore_ascii_case("lax") => Some(unsafe { NSHTTPCookieSameSiteLax }),
+        Some(s) if s.eq_ignore_ascii_case("strict") => Some(unsafe { NSHTTPCookieSameSiteStrict }),
         _ => None,
     };
     if let Some(policy) = same_site {
@@ -179,5 +180,31 @@ mod tests {
             ..saved.clone()
         };
         assert_eq!(read(&made(&plain).unwrap()), plain);
+    }
+
+    #[test]
+    fn cookie_handles_non_finite_expires_and_case_insensitive_samesite() {
+        let nan_cookie = Cookie {
+            name: "sid".into(),
+            value: "v".into(),
+            domain: ".app.test".into(),
+            path: "/".into(),
+            expires: Some(f64::NAN),
+            secure: false,
+            http_only: false,
+            same_site: Some("Lax".into()),
+        };
+        let got = read(&made(&nan_cookie).unwrap());
+        assert_eq!(got.expires, None);
+        assert_eq!(got.same_site.as_deref(), Some("lax"));
+
+        let inf_cookie = Cookie {
+            expires: Some(f64::INFINITY),
+            same_site: Some("STRICT".into()),
+            ..nan_cookie
+        };
+        let got = read(&made(&inf_cookie).unwrap());
+        assert_eq!(got.expires, None);
+        assert_eq!(got.same_site.as_deref(), Some("strict"));
     }
 }
