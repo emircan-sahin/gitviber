@@ -705,7 +705,7 @@ pub fn parse(cmd: &str, args: &[String]) -> Result<Command, String> {
                     text: text.join(" "),
                     synthetic,
                 }),
-                _ => Err("Usage: gitviber browser type <ref|css> <text> [--synthetic]".into()),
+                _ => Err("Usage: gitviber browser type [--synthetic] <ref|css> <text>".into()),
             }
         }
         "select" => match args {
@@ -836,6 +836,72 @@ pub fn batch_lines(args: &[String]) -> Result<Vec<Vec<String>>, String> {
     }
 }
 
+/// Whether a token names a page ref (`e5`, `@e5`, `ref=e5`, `frame=e5`) or a viewport point.
+fn is_page_token(w: &str) -> bool {
+    let w = w.strip_prefix("frame=").unwrap_or(w);
+    let w = w
+        .strip_prefix('@')
+        .or_else(|| w.strip_prefix("ref="))
+        .unwrap_or(w);
+    let is_ref = w
+        .strip_prefix('e')
+        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    is_ref || input::looks_like_point(w)
+}
+
+/// Whether a target/selector string names a ref or point of the page before (including inside
+/// `frame=<ref> >> ...`).
+fn target_has_ref(s: &str) -> bool {
+    s.split_whitespace().any(is_page_token)
+}
+
+fn target_tied(t: &Target) -> bool {
+    match t {
+        Target::At(..) => true,
+        Target::El(s) => target_has_ref(s),
+    }
+}
+
+/// Whether a parsed command references a ref or point of the page before. Exhaustive so every
+/// new command declares whether its target is tied to the previous page.
+fn command_tied(cmd: &Command) -> bool {
+    match cmd {
+        Command::Open(_)
+        | Command::Back
+        | Command::Forward
+        | Command::Reload
+        | Command::Url
+        | Command::Find(_)
+        | Command::Eval(_)
+        | Command::Console { .. }
+        | Command::Downloads(_)
+        | Command::Network(_)
+        | Command::Device(_)
+        | Command::Dialogs(_)
+        | Command::Appearance(_)
+        | Command::Press { .. }
+        | Command::Key(..)
+        | Command::WaitDownload(_)
+        | Command::Scroll(Scroll::Up | Scroll::Down, _)
+        | Command::Wait(Wait::Load | Wait::Ms(_) | Wait::Url(_) | Wait::Fn(_), _) => false,
+        Command::Snapshot(s) => s.scope.as_deref().is_some_and(target_has_ref),
+        Command::Get(g) => target_has_ref(&g.target),
+        Command::Screenshot(s) => s.target.as_deref().is_some_and(target_has_ref),
+        Command::Click(c) => target_tied(&c.target),
+        Command::Hover(t) => target_tied(t),
+        Command::Drag(a, b) => target_tied(a) || target_tied(b),
+        Command::Fill(t, _)
+        | Command::FillSecret(t, _)
+        | Command::Type { target: t, .. }
+        | Command::Select(t, _)
+        | Command::Check(t, _)
+        | Command::Upload(t, _)
+        | Command::Scroll(Scroll::To(t), _) => target_has_ref(t),
+        Command::Wait(Wait::Css(css), _) => target_has_ref(css),
+        Command::Wait(Wait::Text(_, frame), _) => frame.as_deref().is_some_and(target_has_ref),
+    }
+}
+
 /// For each of a batch's steps, whether the batch may go on after it lands on another page or
 /// address, else why not. Only when no later step names a ref (e5, @e5, ref=e5, frame=e5 >> …)
 /// or a point, both of the page before, and the agent said where it lands: the step was an
@@ -844,31 +910,24 @@ pub fn batch_lines(args: &[String]) -> Result<Vec<Vec<String>>, String> {
 /// would take steps meant for another page. Empty when its lines don't parse, as `batch` then
 /// refuses them.
 pub fn batch_run_on(args: &[String]) -> Vec<Result<(), &'static str>> {
-    let of_page = |w: &str| {
-        let w = w.strip_prefix("frame=").unwrap_or(w);
-        let w = w
-            .strip_prefix('@')
-            .or_else(|| w.strip_prefix("ref="))
-            .unwrap_or(w);
-        let is_ref = w
-            .strip_prefix('e')
-            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
-        is_ref || input::looks_like_point(w)
-    };
-    let Ok(steps) = batch_lines(args) else {
+    let Ok((steps, _)) = batch_closing(args) else {
         return vec![];
     };
-    let tied: Vec<bool> = steps
-        .iter()
-        .map(|words| words.iter().flat_map(|w| w.split_whitespace()).any(of_page))
-        .collect();
-    let word = |i: usize, n: usize| steps.get(i).and_then(|w| w.get(n)).map(String::as_str);
+    let tied: Vec<bool> = steps.iter().map(|(cmd, _)| command_tied(cmd)).collect();
     (0..steps.len())
         .map(|i| {
-            let loads = matches!(word(i, 0), Some("open" | "back" | "forward" | "reload"));
+            let loads = matches!(
+                steps[i].0,
+                Command::Open(_) | Command::Back | Command::Forward | Command::Reload
+            );
             // A wait for time, a load or a download says nothing of where the page is.
-            let checks = word(i + 1, 0) == Some("wait")
-                && !matches!(word(i + 1, 1), Some("--ms" | "--load" | "--download"));
+            let checks = matches!(
+                steps.get(i + 1).map(|(c, _)| c),
+                Some(Command::Wait(
+                    Wait::Css(_) | Wait::Text(..) | Wait::Url(_) | Wait::Fn(_),
+                    _
+                ))
+            );
             if tied[i + 1..].iter().any(|t| *t) {
                 Err(
                     "a step after it names a ref or a point of the page before: snapshot, then \
@@ -3075,6 +3134,26 @@ mod tests {
         assert_eq!(
             on(&["open https://x.test/e2", "get text h3"]),
             [true, false]
+        );
+        // Free-text or value arguments that happen to look like refs or points (fill text, wait
+        // text, find pattern, eval) are not targets of the page before.
+        assert_eq!(
+            on(&[
+                "open https://x.test/",
+                "fill '#code' e123",
+                "type '#note' '10,20'",
+                "wait --text 'e5 and 1,2'",
+                "find e42"
+            ]),
+            [true, false, true, false, false]
+        );
+        // A blind wait even with --timeout before it still doesn't confirm the destination page.
+        assert!(!on(&["click 'a#go'", "wait --timeout 5000 --load", "click '#x'"])[0]);
+        assert!(!on(&["click 'a#go'", "wait --timeout 5000 --ms 100", "click '#x'"])[0]);
+        // A `type` usage error puts --synthetic before <ref|css>, matching the parser.
+        assert_eq!(
+            parse("type", &["#a".into()]).unwrap_err(),
+            "Usage: gitviber browser type [--synthetic] <ref|css> <text>"
         );
         // A click with no wait after it, or a wait for time alone: where it lands is not checked.
         assert_eq!(on(&["click 'a#go'", "get text h1"]), [false, false]);
