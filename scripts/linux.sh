@@ -60,7 +60,8 @@ deb() {
   rm -rf "$root" && mkdir -p "$root/DEBIAN"
   usr_tree "$root"
   # The libraries the binary links, as the packages that hold them; plus the Vulkan loader, which
-  # the renderer opens at run time, so no link shows it.
+  # the renderer opens at run time, so no link shows it. WPE WebKit is opened at run time too, and
+  # only recommended: the app runs without it, and older distributions don't have 2.54.
   local shlibs
   shlibs=$(mkdir -p "$OUT/shlibs/debian" && cd "$OUT/shlibs" &&
     printf 'Source: %s\n\nPackage: %s\nArchitecture: amd64\n' "$PACKAGE" "$PACKAGE" > debian/control &&
@@ -76,6 +77,7 @@ Maintainer: Emircan Sahin
 Priority: optional
 Homepage: $HOMEPAGE
 Depends: $shlibs, libvulkan1
+Recommends: libwpewebkit-2.0-1 (>= 2.54)
 Description: $SUMMARY
  $DESCRIPTION
 EOF
@@ -105,6 +107,7 @@ License: GPL-3.0-or-later
 URL: $HOMEPAGE
 AutoReqProv: no
 Requires: $requires
+Recommends: wpewebkit >= 2.54
 %define debug_package %{nil}
 %define __os_install_post %{nil}
 %define _build_id_links none
