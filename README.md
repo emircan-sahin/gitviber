@@ -1,5 +1,5 @@
 <p align="center">
-  <img alt="GitViber: vibe code from one app. Agents in parallel worktrees, live diffs, a terminal and commit, in one window." src="assets/banner.png">
+  <img alt="GitViber: the native workspace for coding agents. Parallel agents in isolated worktrees, a built-in browser they can drive, and guided review in one window." src="assets/banner.png">
 </p>
 
 <p align="center">
@@ -10,9 +10,16 @@
 </p>
 
 <p align="center">
+  <b>The native workspace for coding agents.</b><br>
+  Run Claude Code, Codex, Antigravity CLI (<code>agy</code>), Gemini CLI, or opencode in parallel worktrees — with a built-in browser they can drive, guided reviews, and live diffs in one ~20 MB app.
+</p>
+
+<p align="center">
   <a href="https://github.com/emircan-sahin/gitviber/releases/latest"><b>Download</b></a>
   ·
   <a href="#install">Install</a>
+  ·
+  <a href="#measured-gitviber-browser-vs-chrome-devtools-mcp">Benchmarks</a>
   ·
   <a href="https://emircan-sahin.github.io/gitviber/">Website</a>
   ·
@@ -21,64 +28,56 @@
   <a href="CHANGELOG.md">What's new</a>
 </p>
 
-## Why GitViber
-
-Coding with agents turned the day into reading code. You run Claude Code or Codex in a few
-worktrees, and juggle an editor to read files, a git client for diffs, terminals to run things and
-a browser to check the result. GitViber is all of it in one window, and your agents can use the
-window too.
-
-|  |  |
-| --- | --- |
-| **Agents get a browser** | Claude Code and Codex open pages, click, type and read the console in tabs of their own, in the background (macOS, and Linux with WPE WebKit 2.54+). |
-| **~20 MB download** | Native Rust drawn on the GPU, with no web view under the window. About 100 MB of memory with a repo open, and a closed tab or terminal gives its memory back. [Measured](docs/FEATURES.md#size-memory-and-speed). |
-| **Waits for changes** | File changes come from the system's file events, not from scanning the disk. |
-| **Plain git, no telemetry** | Your own git, config, hooks and signing. No account, no API keys. [Details](docs/PRIVACY.md). |
+```sh
+brew install --cask emircan-sahin/tap/gitviber
+```
 
 <p align="center">
-  <img alt="GitViber with a diff, the file explorer and the terminal open" src="assets/screenshot-dark.png">
+  <img alt="GitViber running Claude Code and Antigravity CLI side by side in a split terminal under a built-in agent browser tab and live git changes" src="assets/screenshot-dark.png">
 </p>
+
+## Why GitViber
+
+Working with coding agents turns your workflow into orchestrating parallel runs, verifying live UI, and reviewing changes fast. GitViber brings the entire agent loop into a single native Rust window built on the GPU — no web view wrapper, no extra browser processes, no account, and no API keys.
+
+| | |
+| --- | --- |
+| **Parallel agents & worktrees** | Run Claude Code, Codex, Antigravity CLI (`agy`), Gemini CLI, or opencode side by side in isolated git worktrees with live working/waiting status indicators and automatic session resume. |
+| **Native browser for agents** | Agents drive real system WebKit tabs in the background via `gitviber browser` — **14.4× fewer tokens** and **99.5× lower idle context tax** than Chrome DevTools MCP, with encrypted sessions and private login handoff. |
+| **Guided review & Find Risks** | Your own agent CLI explains the PR or diff first with architecture flow diagrams and severity-ranked risks pinned directly to lines, with one-click handoff back to an agent. |
+| **~20 MB native Rust, plain git** | ~100 MB RAM with a repo open, 0.76 s cold start, OS file events (no polling), your own `git` config/hooks/signing, and zero telemetry. [Measured →](docs/FEATURES.md#size-memory-and-speed) |
 
 ---
 
-## Your agents, side by side
+## Parallel agents in isolated worktrees
 
-**Every agent gets its own worktree, and you see all of them at once.**
+**Give every agent its own worktree, terminal, and status — and see all of them at once.**
 
-- **Switch from the top bar.** Each worktree shows its change count, pull request and check status.
-- **Start from anything.** A branch, a commit, an issue or a pull request. A new worktree can run
-  `claude` right away and gets your `.env` copied in.
-- **Know who needs you.** A ring while Claude Code works, a dot when it finishes or asks, a desktop
-  notification if you want one. The Agents menu lists every agent, the waiting ones first.
-- **Pick up where you left off.** Quit with agents running and the restored terminal has the
-  command that resumes the conversation already typed.
+<p align="center">
+  <img alt="GitViber worktree picker, Agents menu, and 3-pane split terminal running Claude Code, Codex, and Antigravity CLI" src="assets/feature-agents.png">
+</p>
 
-[More: worktrees and agents →](docs/FEATURES.md#worktrees-and-agents)
+- **Instant worktree switching.** Every worktree in the top bar shows its change count, pull request, and CI check status. Spin one up from any branch, commit, issue, or PR — with `.env` copied via `.worktreeinclude` and your agent started automatically.
+- **Know who needs you.** Terminal tabs and split panes show live status indicators (working, waiting for you, finished unread) with an active-pane caret pointer, Dock badge counts, optional desktop notifications, and a top-bar **Agents** menu sorted by urgency.
+- **Seamless session resume.** Quit with agents running and restored terminals bring back splits, scrollback, and the resume command for Claude Code, Codex, Antigravity CLI (`agy`), Gemini CLI, or opencode ready to go.
+- **A terminal built for coding agents (`⌘J`).** Paste screenshots or drop files so agents receive paths, send `Shift+Enter` cleanly, scroll fullscreen TUIs with the trackpad, jump between failed/succeeded command marks (`⌘↑` / `⌘↓`), and jump to any printed file path, commit SHA, or `#PR` via `⌃⇧Space`.
 
-## A browser your agents can use
+[More: worktrees, agents & terminal →](docs/FEATURES.md#worktrees-and-agents)
 
-**Agents in your terminal can drive a real browser, right inside GitViber** (macOS, and Linux with WPE WebKit 2.54+).
-Turn it on in Settings → Browser: Claude Code and Codex learn the `gitviber browser` command by themselves, and any other agent gets a note to paste.
+---
 
-- **Hidden, and out of your way.** Agents work in tabs of their own, opened in the background. They
-  never take your window, your pointer, your keyboard or your clipboard.
-- **Keeps working when you don't look.** Their tabs keep drawing while GitViber is hidden or
-  minimized, so a long run doesn't stall behind another app.
-- **Light on CPU and RAM.** It's the system's WebKit, with no second browser to launch. A tab
-  nobody touched for a while slows down, one unused for an hour closes, and a Mac low on memory
-  gets it back from sleeping tabs at once.
-- **Logins that are theirs, or shared.** Each tab signs in apart from the others and from you, so
-  two tabs can be two accounts of the app you're testing. Save a login once as a session and any tab
-  or agent in that repository can load it.
-- **Acts like a person.** Real clicks, keys, hover and drag, waits for elements to be ready, and
-  every action reports what changed. Popups open as tabs, downloads land in a folder, frames and
-  file uploads work.
-- **Sees what you'd see in DevTools.** The page as a tree it can act on, screenshots, the console,
-  and every request with headers, bodies and WebSocket frames.
-- **You can step in, privately.** Click or type in an agent's tab and it's yours, or an agent can
-  hand off a login/2FA/CAPTCHA with `tab show --reason "..." --wait` — bringing the tab forward with
-  agent reads, actions and network recording paused until you press Give back. Sensitive fields,
-  `--secret <ENV>` values, tokens and cookies are redacted automatically.
+## A native browser your agents can drive
+
+**Agents in your terminal control real browser tabs right inside GitViber** (macOS WKWebView, and Linux WPE WebKit 2.54+). Enable it in **Settings → Browser**: Claude Code, Codex, and Antigravity CLI learn `gitviber browser` automatically, and any other agent gets a short snippet to paste.
+
+<p align="center">
+  <img alt="GitViber built-in agent browser showing private human login handoff, AES-256-GCM saved sessions and cookie import, and gitviber browser CLI commands" src="assets/feature-browser.png">
+</p>
+
+- **Background, isolated, and out of your way.** Agents work in their own tabs with isolated cookies and storage without hijacking your pointer, keyboard, clipboard, or active window. Tabs keep running while GitViber is hidden or minimized and release memory automatically when idle.
+- **Private human handoff & encrypted sessions.** When an agent hits login, 2FA, or a CAPTCHA, `tab show --reason "..." --wait` brings the tab forward with agent reads, actions, and network recording paused. Click **Done — give back to agent** and the login auto-saves encrypted at rest (AES-256-GCM) for reuse across worktrees — or import existing cookies JSON from Chrome, Safari, Firefox, Edge, Brave, Arc, or Playwright via the **Sessions** lock menu.
+- **Graceful takeover & visual debugging for you.** Click into any agent tab and the agent pauses cleanly until you hand it back. Use the ports menu to jump straight to any dev server your worktree runs, toggle responsive **Device mode** (`⇧⌘M`), or press **`⇧⌘C`** to pick any UI element and send its selector, React components, styles, screenshot, and console/network errors straight to an agent.
+- **Token-efficient primitives.** Compact viewport snapshots (`-i`), multi-step `batch` pipelines, semantic targeting (`text=`, `role=`), console/network/WebSocket inspection, file uploads, and automatic redaction of passwords, OTPs, tokens, cookies, and `--secret <ENV>` values.
 
 ### Measured: GitViber Browser vs Chrome DevTools MCP
 
@@ -102,113 +101,66 @@ Head-to-head on an Apple M2 Pro (macOS 26.7.3, `N = 5` runs, release build vs `c
 
 Chrome DevTools MCP remains the right tool when you need CDP performance traces, V8 heap snapshots, Lighthouse audits, CPU/network throttling, or `--autoConnect` into an existing signed-in Chrome profile. [Full report →](scripts/browser-bench/REPORT.md) · reproduce locally with `node scripts/browser-bench/run.mjs`.
 
-[More: agents driving the browser →](docs/FEATURES.md#agents-drive-the-browser)
+[More: browser & agent automation →](docs/FEATURES.md#agents-drive-the-browser)
 
-## Understand a change before you read it
+---
 
-**Your own agent reads the diff first and tells you where to look.**
+## Guided review & Find Risks
 
-- **Guided Review.** For a pull request, a commit, a branch or what isn't committed yet: an
-  overview, a diagram of the data and flow it touches, then sections in reading order, each with its
-  category, how important it is and a one-line check. Mark them reviewed as you go.
-- **Find Risks.** The change's concrete problems, most severe first: wrong logic, edge cases, races,
-  security and data loss.
-- **Ask Agent.** Any section or risk opens a Claude Code session in the worktree with that part in
-  its prompt box, so the agent can fix the files too.
+**Have your own agent read the diff first, map the flow, and surface concrete risks before you review line by line.**
 
-No extra account: it runs the `claude` or `codex` CLI you're already signed in to.
+<p align="center">
+  <img alt="GitViber Guided Review showing a Mermaid flow diagram, severity-ranked Risks, and a live diff with an inline risk callout and Fix in Agent button" src="assets/feature-review.png">
+</p>
 
-[More: reviewing →](docs/FEATURES.md#guided-review)
+- **Guided Review.** Run on any pull request, commit, branch, or uncommitted changes: generates a clear overview, a native Mermaid data/flow diagram, and reading-order sections tagged by category and importance with one-line verification checks.
+- **Find Risks.** Surfaces concrete bugs, race conditions, edge cases, security issues, and data-loss hazards sorted by severity — pinned directly onto the offending lines inside the diff.
+- **Ask Agent & Send to Agent.** Click any section or risk to launch a session in that worktree's terminal with full diff context preloaded so the agent can fix the code immediately.
+- **Agent-written commits & PRs.** Click the sparkle beside the commit box or new PR form to draft messages and descriptions from the diff using your already-signed-in `claude`, `codex`, `agy`, or custom CLI — zero API keys or extra subscriptions.
 
-## Watch the work land
+[More: guided review & diffs →](docs/FEATURES.md#guided-review)
 
-**Diffs refresh the moment an agent saves, without losing your place.**
+---
 
-- Unified or split, word-level highlights, unchanged lines folded away.
-- `J` / `K` walk the changed files, `V` marks one viewed. If the agent touches it again, the mark
-  clears so you know to look again.
-- Edit the new side right in the diff, stage single lines, stash just the lines you pick.
-- Review pull requests in the same viewer, commit by commit if you like, with its checks beside it.
+## Live diffs, full git & everything around it
 
-[More: diffs and review →](docs/FEATURES.md#diffs-and-review)
+Everything needed to inspect, ship, and maintain repositories without juggling extra apps:
 
-## A terminal that knows about agents
-
-**A real terminal under the diff (`⌘J`), with tabs and splits.**
-
-- **Every command is marked,** red when it failed, with how long it took. `⌘↑` / `⌘↓` jump between them.
-- **Click what it prints.** Paths open at the line, `#123` opens the pull request, a SHA opens
-  History. `⌃⇧Space` puts a letter on every link, even inside vim or Claude Code.
-- **Made for agents.** Paste a screenshot or drop files and Claude Code or Codex gets their paths.
-  Shift+Enter works, and a trackpad swipe scrolls Claude Code's fullscreen view.
-
-[More: the terminal →](docs/FEATURES.md#the-terminal)
-
-## A browser for you, too
-
-**Check the agent's work where you read it.** View → Open Browser opens a tab beside the code
-(macOS, and Linux with WPE WebKit 2.54+; without WPE on Linux, a tab names the package and offers to
-open its page in your browser).
-
-- **Your dev server, one click away.** Beside the address, a list of every port your worktree's
-  terminals serve. Device mode draws a phone or tablet around the page.
-- **Point at it.** `⇧⌘C` picks an element and starts an agent session with the selector, React
-  components, styles and a picture of it. Console errors and failed requests go to the agent the same way.
-
-[More: the browser →](docs/FEATURES.md#the-browser)
-
-## Browse the code, not just the diff
-
-**A full file explorer, so for most days the editor stays closed.**
-
-- Change bars in the gutter, quick open (`⌘P`), rename, create and delete. Fix a line and save with `⌘S`.
-- Markdown renders like GitHub shows it: Mermaid, math, alerts, frontmatter as a table.
-- **Your Obsidian vault shows beside the code**, found on its own, with wikilinks, embeds, canvases and all.
-
-[More: code and notes →](docs/FEATURES.md#code-and-notes)
-
-## Commit messages from your agent
-
-Hit the sparkle next to the commit box and your own `claude -p` or `codex exec` writes the message
-from the diff. New pull request does the same for the title and description. No API key, no extra
-account: it uses the CLI you're already signed in to.
-
-## And the rest of git
-
-Everything you'd open another app for, in the same window:
-
-| | |
+| Area | What's included |
 | --- | --- |
-| **History** | A colored lane graph. Reword, squash, drop, reorder or split commits, cherry-pick several at once, compare any two points, bisect. |
-| **Branches** | Merge, rebase, pull. Compare any two branches and see what would conflict before you merge. |
-| **Conflicts** | Resolve block by block, or take a whole side, then continue, skip or abort. |
-| **Pull requests & issues** | List, filter, read, review, create, merge and check out. (GitHub) |
-| **Patches** | Copy a commit, one of its files or a stash as a patch. Apply one with a preview, and `⌘Z` takes it back. |
+| **Live diffs** | Instant refresh as agents save without losing scroll position. Unified or split view, word-level highlights, `J`/`K` navigation, `V` viewed tracking (auto-clears when an agent edits again), inline edits, single-line staging/stashing, review notes, and side-by-side/swipe image diffs. [Details](docs/FEATURES.md#diffs-and-review) |
+| **Git history & branches** | Colored lane graph, search (`author:`, `path:`, `code:`), interactive rewrite (reword, squash, drop, reorder, split), multi-commit cherry-pick, bisect, reflog, branch comparison with pre-merge conflict detection, block-by-block conflict resolution, and clipboard patches with `⌘Z` undo. [Details](docs/FEATURES.md#git) |
+| **GitHub PRs & issues** | Filter, read, review commit-by-commit with CI check logs, create, merge, or check out any PR/issue straight into its own worktree. [Details](docs/FEATURES.md#pull-requests-github) |
+| **Code, Markdown & Obsidian** | Fast file browsing (`⌘P` quick open, gutter change bars, quick `⌘S` fixes), native GitHub-flavored Markdown (Mermaid, math, alerts, frontmatter), and auto-detected Obsidian vaults with wikilinks, embeds, and canvases. [Details](docs/FEATURES.md#code-and-notes) |
+| **Themes & keyboard** | 11 app themes, 24 syntax themes, macOS translucency, trackpad pinch-to-zoom, customizable shortcuts, and a hold-`⌘` key overlay. [Shortcuts](docs/SHORTCUTS.md) |
 
-[More: git →](docs/FEATURES.md#git)
+### Measured footprint
 
-## Good-looking, and yours
+| Metric (Apple M2 Pro, repo open) | Native Rust (GPUI) |
+| --- | ---: |
+| **Download size** (Apple Silicon / Intel) | **20.6 MB** / **23.7 MB** |
+| **Memory with a repo open** (all processes) | **95–100 MB** |
+| **Memory minimized / background** | **52–62 MB** |
+| **Cold start to repo** | **0.76 s** |
+| **Single git command** | **4 ms** |
 
-Eleven color themes, 24 syntax themes, your own fonts and scale, a see-through window on macOS. Most
-actions have a shortcut, every one can be rebound, and holding `⌘` shows the ones that work where
-you are ([the list](docs/SHORTCUTS.md)).
+Closed tabs, terminals, and documents return their memory immediately. [Full measurements →](docs/FEATURES.md#size-memory-and-speed)
 
 ---
 
 ## Install
 
-**A ~20 MB download** for macOS 13 or later, signed and notarized, for Apple Silicon and Intel:
+### macOS (13+, Apple Silicon & Intel — signed and notarized)
 
 ```sh
 brew install --cask emircan-sahin/tap/gitviber
 ```
 
-Or grab the `.dmg` for your Mac from [Releases](https://github.com/emircan-sahin/gitviber/releases/latest):
-`GitViber_<version>_aarch64.dmg` for Apple Silicon (20.6 MB), `GitViber_<version>_x64.dmg` for
-Intel (23.7 MB). Apple menu → About This Mac says which chip you have; Homebrew and the updater pick
-the right one themselves.
+Or download directly from [Releases](https://github.com/emircan-sahin/gitviber/releases/latest): `GitViber_<version>_aarch64.dmg` (20.6 MB, Apple Silicon) or `GitViber_<version>_x64.dmg` (23.7 MB, Intel).
 
-**Linux x86_64** from the same page: `.deb` for Debian and Ubuntu, `.rpm` for Fedora, `.AppImage` for the rest.
+### Linux (`x86_64`)
+
+Download `.deb`, `.rpm`, or `.AppImage` from [Releases](https://github.com/emircan-sahin/gitviber/releases/latest):
 
 ```sh
 sudo apt install ./GitViber_*_amd64.deb          # Debian, Ubuntu
@@ -216,98 +168,81 @@ sudo dnf install ./GitViber-*.x86_64.rpm         # Fedora
 chmod +x GitViber_*_amd64.AppImage && ./GitViber_*_amd64.AppImage
 ```
 
-Open a repository from a terminal with `gitviber .`, or a file at a line with `gitviber src/app.ts:42`.
-On macOS, GitViber's own terminal has the command with nothing to install and the Homebrew cask
-links it; for another terminal, **Install 'gitviber' Command** in the GitViber menu links it into
-Homebrew's bin folder. On Linux the `.deb` and `.rpm` put it on your PATH, and for the AppImage the
-same item (under File) writes a launcher to `~/.local/bin`. GitViber tells you when a new version is out; the macOS app and the AppImage
-update in place, and a `.deb` or `.rpm` sends you to the Releases page. Every release lists
-SHA-256 checksums in `SHA256SUMS`.
+Open any repository or file from a terminal with `gitviber .` or `gitviber src/app.ts:42`. On macOS, Homebrew links `gitviber` automatically (or use **GitViber → Install 'gitviber' Command**); on Linux, `.deb` and `.rpm` add it to `PATH` and the AppImage installs a launcher via **File → Install 'gitviber' Command**. Releases include `SHA256SUMS` and in-place self-updates on macOS and AppImage.
 
-GitViber is used daily on macOS. The Linux builds are tested in CI and container runs, and browser
-tabs (including agent control) work on Linux with WPE WebKit 2.54+ ([#35](https://github.com/emircan-sahin/gitviber/issues/35);
-real-GPU Linux desktop verification is still ongoing). Windows is untested and has no build yet.
+> GitViber is used daily on macOS. Linux builds are verified in CI and containers, with browser tabs and agent browser control powered by WPE WebKit 2.54+ ([#35](https://github.com/emircan-sahin/gitviber/issues/35); real-GPU Linux desktop verification is ongoing). Windows has no build yet.
 
-### Requirements
+<details>
+<summary><b>Requirements</b></summary>
 
-- **macOS 13 or later**, or a Linux as new as Ubuntu 22.04 (the release is built there, against
-  its glibc).
-- **git 2.36 or newer.** GitViber runs your own git, and says so if it can't find one. On macOS,
-  `xcode-select --install` or Homebrew's `git` will do.
-- **On Linux:** GTK 3, xkbcommon, X11 or Wayland, fontconfig, FreeType and a Vulkan driver for your
-  GPU, which draws the window. The `.deb` and `.rpm` pull these in; the AppImage holds only the app
-  and uses your system's. Browser tabs also use **WPE WebKit 2.54 or later** (`wpewebkit` on Arch
-  and Fedora, `libwpewebkit-2.0-1` on Debian/Ubuntu), recommended by the `.deb` and `.rpm` and
-  loaded at run time so the app still starts without it.
-- **Optional:** the [GitHub CLI](https://cli.github.com) (`gh auth login`) for pull requests and
-  issues; git's stored github.com credential works too. `claude` or `codex` for commit messages
-  and guided reviews written for you.
+- **OS:** macOS 13+, or Linux compatible with Ubuntu 22.04 glibc or newer.
+- **Git:** `git 2.36+` (GitViber runs your own `git` CLI; on macOS, `xcode-select --install` or Homebrew's `git`).
+- **Linux runtime libraries:** GTK 3, `xkbcommon`, X11 or Wayland, `fontconfig`, FreeType, and a Vulkan driver. `.deb` and `.rpm` pull these in; the AppImage uses your system libraries. Browser tabs also load **WPE WebKit 2.54+** at runtime (`wpewebkit` on Arch/Fedora, `libwpewebkit-2.0-1` on Debian/Ubuntu) and the app starts cleanly without it.
+- **Optional:** [GitHub CLI](https://cli.github.com) (`gh auth login`) or git's stored GitHub credential for PRs/issues; `claude`, `codex`, `agy`, or another CLI agent for Guided Review, Find Risks, and commit messages.
 
-### Build from source
+</details>
 
-You need [rustup](https://rustup.rs) (it installs the Rust version `rust-toolchain.toml` pins) and
-git; on Linux, the libraries [CONTRIBUTING.md](CONTRIBUTING.md) lists.
+<details>
+<summary><b>Build from source</b></summary>
+
+Requires [rustup](https://rustup.rs) (automatically installs the toolchain pinned in `rust-toolchain.toml`) and `git` (plus the Linux dev packages listed in [CONTRIBUTING.md](CONTRIBUTING.md)).
 
 ```sh
 git clone https://github.com/emircan-sahin/gitviber && cd gitviber
 cargo build -p gitviber --release     # target/release/gitviber
 scripts/macos.sh build --host && scripts/macos.sh app && scripts/macos.sh sign
-                                      # macOS: target/dist/macos/<arch>/GitViber.app, ad hoc signed
+                                      # macOS: target/dist/macos/<arch>/GitViber.app
 ```
+
+</details>
+
+---
 
 ## Privacy
 
-No telemetry, no API keys, no account. The app talks to your git remotes and, for pull requests and
-issues, GitHub, borrowing a login you already have (the GitHub CLI first, then git's stored
-credential) and keeping the token in memory. Errors go to a local log file and nowhere else.
-Browser tabs keep their own cookies, apart from your other browsers. Agent control of the browser
-is off until you turn it on. [Everything, in detail →](docs/PRIVACY.md)
+No telemetry, no analytics, no account, and no API keys. GitViber talks only to your git remotes and GitHub (borrowing your existing `gh` or git credential in memory only — never written to disk or logs). Browser tabs keep isolated cookies, saved sessions are encrypted at rest with AES-256-GCM, and agent browser control is off until you turn it on. [Privacy details →](docs/PRIVACY.md)
 
 ## FAQ
 
-**Will macOS say it "can't be opened" or "is damaged"?** Not for a release: the app is signed
-with a Developer ID and notarized by Apple. If it does, the download didn't come from
-[Releases](https://github.com/emircan-sahin/gitviber/releases) or was changed on the way; check
-it against `SHA256SUMS` and download it again. A build of your own isn't notarized, but it's
-already trusted on the Mac that built it.
+<details>
+<summary><b>Will macOS say it "can't be opened" or "is damaged"?</b></summary>
 
-**How do I sign in to GitHub?** There's no sign-in of its own. Run `gh auth login` once, or have
-git remember a github.com login (any HTTPS push does) and press "Use it" on the sign-in screen,
-and GitViber borrows it. An SSH key signs git in but not GitHub's API, which lists pull requests
-and issues, so an SSH clone needs `gh auth login` too. Nothing asks for a login by itself: until
-you sign in, the Pull requests and Issues tabs show a sign-in screen. With more than one account
-in `gh`, pick the one a repository uses in Settings → Git. See [Privacy](#privacy).
+Not for an official release: GitViber is signed with a Developer ID and notarized by Apple. If macOS warns, verify the download against `SHA256SUMS` from [Releases](https://github.com/emircan-sahin/gitviber/releases). Local builds from source aren't notarized, but are trusted on the Mac that built them.
 
-**Where are the logs?** Help → Show Logs. They're at `~/Library/Logs/app.gitviber.desktop/` on
-macOS and `~/.local/share/app.gitviber.desktop/logs/` on Linux. Help → Copy Diagnostics copies
-the versions a bug report needs.
+</details>
 
-**Where are my settings?** In the app's own folder, never in your repositories:
-`~/Library/Application Support/app.gitviber.desktop` on macOS, `~/.config/app.gitviber.desktop` on
-Linux. On its first launch the native app brings over the settings, recent projects and terminals
-of an earlier GitViber.
+<details>
+<summary><b>How do I sign in to GitHub?</b></summary>
 
-**How do I uninstall it?** On macOS, drag GitViber to the Trash (or
-`brew uninstall --cask --zap gitviber`, which also removes its settings, caches, logs and browser
-data). On Linux, `sudo apt remove git-viber` or `sudo dnf remove git-viber`, or delete the
-AppImage. To remove the settings by hand, delete the folder above, the logs folder, and
-`~/Library/Caches/app.gitviber.desktop` and `~/Library/WebKit/app.gitviber.desktop` on macOS or
-`~/.cache/app.gitviber.desktop` on Linux.
+There is no separate sign-in. Run `gh auth login` once, or let git store your `github.com` credential and click **Use it** on the PR/Issues tab — GitViber borrows the token in memory. SSH keys authenticate git pushes but not the GitHub API, so SSH clones also need `gh auth login`. With multiple `gh` accounts, pick the repository's account in **Settings → Git**.
+
+</details>
+
+<details>
+<summary><b>Where are logs and settings stored?</b></summary>
+
+- **Logs:** **Help → Show Logs** (`~/Library/Logs/app.gitviber.desktop/` on macOS, `~/.local/share/app.gitviber.desktop/logs/` on Linux). **Help → Copy Diagnostics** copies version info for bug reports.
+- **Settings:** kept in the app folder, never inside your repositories (`~/Library/Application Support/app.gitviber.desktop` on macOS, `~/.config/app.gitviber.desktop` on Linux).
+
+</details>
+
+<details>
+<summary><b>How do I uninstall it?</b></summary>
+
+On macOS, drag GitViber to the Trash or run `brew uninstall --cask --zap gitviber` (removes settings, caches, logs, and browser data). On Linux, run `sudo apt remove git-viber` / `sudo dnf remove git-viber`, or delete the AppImage. Manual data cleanup removes the settings/logs folders above plus `~/Library/Caches/app.gitviber.desktop` and `~/Library/WebKit/app.gitviber.desktop` (macOS) or `~/.cache/app.gitviber.desktop` (Linux).
+
+</details>
 
 ## Hacking on it
 
-All Rust: the window is drawn with GPUI on the GPU (Metal on macOS, Vulkan on Linux). Diffs are
-computed with `similar`, syntax colors come from tree-sitter, the terminal is `alacritty_terminal`,
-and browser tabs are WebKit views laid over the window.
+All Rust: the UI is drawn with GPUI on the GPU (Metal on macOS, Vulkan on Linux), diffs run on `similar`, syntax highlighting uses `tree-sitter`, terminals embed `alacritty_terminal`, and browser tabs host native WebKit views.
 
 ```sh
-cargo run -p gitviber -- .     # run the app on this repository
+cargo run -p gitviber -- .     # run GitViber on this repository
 ```
 
-Bug reports and small, focused PRs are welcome. [CONTRIBUTING.md](CONTRIBUTING.md) covers setup,
-the checks CI runs and the few rules the app depends on. Report security issues privately, see [SECURITY.md](SECURITY.md).
+Bug reports and focused PRs are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md) for setup, ground rules, and CI checks. Report security issues privately via [SECURITY.md](SECURITY.md).
 
 ## License
 
-[GPL-3.0](LICENSE). Use it, change it, share it; a fork you ship has to stay open under the same
-license.
+[GPL-3.0](LICENSE). Use it, change it, share it; any distributed fork stays open under the same license.
