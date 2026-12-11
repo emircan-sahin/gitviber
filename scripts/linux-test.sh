@@ -72,7 +72,10 @@ up() {
 }
 
 build() {
-  ex bash -c 'export PATH=$HOME/.cargo/bin:$PATH CARGO_TARGET_DIR=/target; cd /src && cargo build -p gitviber'
+  ex bash -c 'export PATH=$HOME/.cargo/bin:$PATH CARGO_TARGET_DIR=/target
+    export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER="${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER:-clang}"
+    export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS:--C link-arg=-fuse-ld=mold}"
+    cd /src && cargo build -p gitviber'
 }
 
 # (Re)starts the app with the given env in the session named $1. WebKit's bubblewrap sandbox

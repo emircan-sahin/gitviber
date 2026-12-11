@@ -32,6 +32,8 @@ RUN python -m venv /opt/vnc && /opt/vnc/bin/pip install --no-cache-dir vncdotool
 USER tester
 ENV PATH=/home/tester/.cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     CARGO_TARGET_DIR=/target \
+    CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang \
+    CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-fuse-ld=mold" \
     LANG=C.UTF-8
 RUN rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal -c rustfmt -c clippy \
  && rustup default "$RUST_TOOLCHAIN" \
