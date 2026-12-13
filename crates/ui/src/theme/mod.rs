@@ -352,6 +352,12 @@ impl AppTheme {
         gpui_kit::rems(0.75)
     }
 
+    /// Scales a 1x pixel dimension (row height, bar height, badge height) by `ui_scale`, rounded
+    /// to crisp whole pixels so zoom never makes `rems(...)` text overflow fixed-height boxes.
+    pub fn scaled(&self, base: f32) -> gpui_kit::Pixels {
+        gpui_kit::px((base * self.ui_scale).round())
+    }
+
     /// A weight for text in the UI font: 400 body, 500 medium, 600 semibold, 700 bold. Body,
     /// medium and semibold move up with the Interface font weight setting, so at its default a
     /// medium label draws at 600 and still stands out from 500 body text; bold stays. Every UI

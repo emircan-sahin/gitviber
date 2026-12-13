@@ -836,10 +836,11 @@ fn pull_row(
         // A list row is laid out on its own: without the full width it shrinks to its text,
         // and a long title neither truncates nor leaves the hover the list's width.
         .w_full()
-        .h(px(ROW))
+        .h(t.scaled(ROW))
+        .overflow_hidden()
         .flex()
         .gap(px(10.))
-        .py(px(6.))
+        .py(t.scaled(6.))
         .px_3()
         .cursor_pointer()
         .when(on, |d| {
@@ -856,17 +857,24 @@ fn pull_row(
         .when(!on, |d| d.hover(move |s| s.bg(hover)))
         .when(keys_here && !on, |d| d.bg(hover))
         .when(keys_here, |d| d.border_1().border_color(t.ring))
-        .child(div().mt(px(2.)).child(pull_icon(p.state, p.draft, t)))
+        .child(
+            div()
+                .flex_none()
+                .mt(px(2.))
+                .child(pull_icon(p.state, p.draft, t)),
+        )
         .child(
             div()
                 .flex_1()
                 .min_w_0()
+                .overflow_hidden()
                 .child(
                     div()
+                        .whitespace_nowrap()
                         .truncate()
                         .text_size(rems(0.75))
                         .text_color(t.foreground.opacity(0.9))
-                        .child(p.title.clone()),
+                        .child(gitviber_ui::widgets::single_line(&p.title)),
                 )
                 .child(meta),
         )
@@ -960,7 +968,8 @@ fn pane_header(
         .flex_none()
         .items_center()
         .gap(px(6.))
-        .h(px(28.))
+        .h(t.scaled(28.))
+        .overflow_hidden()
         .px(px(10.))
         .bg(t.panel)
         .border_b_1()
@@ -1080,7 +1089,8 @@ impl Render for PullsPanel {
             .flex_none()
             .items_center()
             .gap(px(4.))
-            .h(px(32.))
+            .h(t.scaled(32.))
+            .overflow_hidden()
             .px(px(8.))
             .border_b_1()
             .border_color(t.border)

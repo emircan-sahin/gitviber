@@ -206,28 +206,53 @@ impl RenderOnce for LineCounts {
 #[derive(IntoElement)]
 pub struct PathLabel(pub SharedString);
 
+/// Collapses embedded newlines/tabs in filenames or labels so single-line list rows never wrap
+/// and overflow their row height.
+pub fn single_line(text: &str) -> String {
+    if !text.contains(['\n', '\r', '\t']) {
+        return text.to_string();
+    }
+    text.chars()
+        .map(|c| match c {
+            '\n' | '\r' => '↵',
+            '\t' => ' ',
+            _ => c,
+        })
+        .collect()
+}
+
 impl RenderOnce for PathLabel {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = cx.app_theme();
-        let path = self.0;
-        let (dir, name) = match path.rfind('/') {
+        let clean = single_line(&self.0);
+        let (dir, name) = match clean.rfind('/') {
             Some(i) => (
-                Some(SharedString::from(path[..=i].to_string())),
-                SharedString::from(path[i + 1..].to_string()),
+                Some(SharedString::from(clean[..=i].to_string())),
+                SharedString::from(clean[i + 1..].to_string()),
             ),
-            None => (None, path.clone()),
+            None => (None, SharedString::from(clean)),
         };
         div()
             .flex()
+            .flex_1()
             .min_w_0()
             .overflow_hidden()
             .when_some(dir, |d, dir| {
-                d.child(div().min_w_0().truncate().text_color(t.subtle).child(dir))
+                d.child(
+                    div()
+                        .min_w_0()
+                        .flex_shrink(2.)
+                        .whitespace_nowrap()
+                        .truncate()
+                        .text_color(t.subtle)
+                        .child(dir),
+                )
             })
             .child(
                 div()
-                    .flex_none()
-                    .max_w_full()
+                    .min_w_0()
+                    .flex_shrink(1.)
+                    .whitespace_nowrap()
                     .truncate()
                     .text_color(t.foreground)
                     .child(name),

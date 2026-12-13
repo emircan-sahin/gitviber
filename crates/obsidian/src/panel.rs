@@ -571,13 +571,14 @@ impl VaultSection {
             // The list lays a row out at its content's width otherwise: the hover and the
             // click would end at a short name.
             .w_full()
-            .h(px(ROW_HEIGHT))
+            .h(t.scaled(ROW_HEIGHT))
+            .overflow_hidden()
             .flex()
             .items_center()
             .gap_1()
             .pl(px(8. + row.depth as f32 * INDENT))
             .pr_2()
-            .text_size(px(12.5))
+            .text_size(gpui_kit::rems(0.78125))
             .cursor_pointer()
             .when(is_active, |d| d.bg(t.primary.opacity(0.15)))
             .when(!is_active, |d| d.hover(|s| s.bg(t.hover)))

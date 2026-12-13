@@ -445,9 +445,10 @@ impl SearchPanel {
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .h(px(24.))
+                    .h(t.scaled(24.))
+                    .overflow_hidden()
                     .px_2()
-                    .text_size(px(12.))
+                    .text_size(t.ui_text())
                     .cursor_pointer()
                     .hover(|s| s.bg(t.hover))
                     .when(keyboard, |d| d.bg(t.hover))
@@ -460,20 +461,25 @@ impl SearchPanel {
                         .size(px(12.))
                         .text_color(t.subtle),
                     )
-                    .child(FileIcon::file(&file.path))
+                    .child(div().flex_none().child(FileIcon::file(&file.path)))
                     .child(
                         div()
-                            .flex_none()
+                            .min_w_0()
+                            .flex_shrink(1.)
+                            .whitespace_nowrap()
+                            .truncate()
                             .text_color(t.foreground.opacity(0.9))
-                            .child(name.to_string()),
+                            .child(gitviber_ui::widgets::single_line(name)),
                     )
                     .child(
                         div()
                             .min_w_0()
+                            .flex_shrink(1.)
+                            .whitespace_nowrap()
                             .truncate()
-                            .text_size(px(11.))
+                            .text_size(gpui_kit::rems(0.6875))
                             .text_color(t.subtle)
-                            .child(dir.to_string()),
+                            .child(gitviber_ui::widgets::single_line(dir)),
                     )
                     .child(
                         div()
@@ -513,7 +519,8 @@ impl SearchPanel {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .h(px(24.))
+                    .h(t.scaled(24.))
+                    .overflow_hidden()
                     .pl(px(32.))
                     .pr_2()
                     .cursor_pointer()

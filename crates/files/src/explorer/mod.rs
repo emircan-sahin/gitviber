@@ -1596,10 +1596,11 @@ impl ExplorerPanel {
             .gap(px(6.))
             // The whole row is the target and the hover, not just its name.
             .w_full()
-            .h(px(ROW_HEIGHT))
+            .h(t.scaled(ROW_HEIGHT))
+            .overflow_hidden()
             .pl(px(pad))
             .pr_2()
-            .text_size(px(12.))
+            .text_size(t.ui_text())
             .children(guides);
         let Some(node) = node else {
             let Item::NewInput { is_dir, .. } = item else {

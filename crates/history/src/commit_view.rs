@@ -537,7 +537,7 @@ impl CommitView {
                             .w_full()
                             .overflow_hidden()
                             .flex()
-                            .h(px(26.))
+                            .h(t.scaled(26.))
                             .items_center()
                             .gap_2()
                             .px_2()
