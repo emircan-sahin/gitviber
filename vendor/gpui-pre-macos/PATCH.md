@@ -100,3 +100,16 @@ regions. When the pointer enters a sibling native view, it exits `GPUIView`'s cu
 and AppKit clears `_cursorRectCursor`; when it leaves back to GPUI chrome, it re-enters
 `GPUIView`'s cursor rect and restores GPUI's cursor immediately. Tests: `window::gitviber_tests`
 (`cargo nextest run -p gpui-pre-macos gitviber`).
+
+## 7. Direct `accesskit_macos::Adapter` on `GPUIView` instead of `SubclassingAdapter` (`src/window.rs`)
+
+Why: closing a secondary window (Settings, Pop-Out windows) aborted with `NSRangeException` inside
+`-[_NSTouchBarFinderObservation invalidate]` → `removeObserver:forKeyPath:context:` (Zed #64819).
+`accesskit_macos::SubclassingAdapter` dynamically subclassed the window's content view and restored
+its ObjC `isa` class on drop, corrupting AppKit's KVO subclass (`NSKVONotifying_*`) used by
+`_NSTouchBarFinder`.
+
+The change (backport of Zed #65186): use `accesskit_macos::Adapter::new` directly on `GPUIView`
+behind `Rc<RefCell<AccessKitState>>` and register `accessibilityChildren`,
+`accessibilityFocusedUIElement`, and `accessibilityHitTest:` on `GPUIView` itself. Dropping the
+window clears `accesskit` without ever mutating any `NSView`'s `isa` class.
