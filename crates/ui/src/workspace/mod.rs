@@ -321,7 +321,7 @@ impl Workspace {
             .unwrap_or_else(|| root.clone());
         UiState::update(cx, |s| s.add_recent_project(&main));
         // Tabs opened while it was opening stay; a saved set comes back only into none.
-        if self.tabs.is_empty() {
+        if self.tabs.is_empty() && self.secondary_tabs.is_empty() {
             let snapshot = UiState::get(cx)
                 .workspace(&root)
                 .cloned()
@@ -795,6 +795,7 @@ impl Workspace {
                 self.changed(WorkspaceEvent::LayoutChanged, cx);
             }
             self.ensure_secondary_built(&key, window, cx);
+            self.note_shown(&key, cx);
             self.focus_secondary_active(window, cx);
             self.changed(WorkspaceEvent::TabsChanged, cx);
             return true;
@@ -831,9 +832,9 @@ impl Workspace {
         true
     }
 
-    /// The tab showing `selection`, when one is open.
+    /// The tab showing `selection`, when one is open (in Primary or Secondary).
     pub fn tab_for(&self, selection: &Selection) -> Option<&TabEntry<Tab>> {
-        self.tabs.get(&selection_key(selection))
+        self.find_tab(&selection_key(selection))
     }
 
     /// Changes what a tab under `key` saves as its selection (a page that moved to another address)
@@ -844,10 +845,14 @@ impl Workspace {
         selection: Selection,
         cx: &mut Context<Self>,
     ) {
-        if self.tabs.get(key).is_none() {
+        if self.tabs.get(key).is_some() {
+            self.tabs.set(key, |tab| tab.selection = Some(selection));
+        } else if self.secondary_tabs.get(key).is_some() {
+            self.secondary_tabs
+                .set(key, |tab| tab.selection = Some(selection));
+        } else {
             return;
         }
-        self.tabs.set(key, |tab| tab.selection = Some(selection));
         self.changed(WorkspaceEvent::TabsChanged, cx);
     }
 
@@ -863,6 +868,15 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let key = key.into();
+        if self.secondary_tabs.get(&key).is_some() {
+            self.secondary_tabs
+                .open(key.clone(), false, || unreachable!());
+            self.ensure_secondary_built(&key, window, cx);
+            self.note_shown(&key, cx);
+            self.focus_secondary_active(window, cx);
+            self.changed(WorkspaceEvent::TabsChanged, cx);
+            return;
+        }
         if self.tabs.get(&key).is_some() {
             self.tabs.open(key.clone(), preview, || unreachable!());
         } else {
@@ -884,8 +898,15 @@ impl Workspace {
         item: impl Into<TabHandle>,
         cx: &mut Context<Self>,
     ) {
+        let key = key.into();
         let item = item.into();
-        self.tabs.open(key.into(), preview, || Tab {
+        if self.secondary_tabs.get(&key).is_some() {
+            self.secondary_tabs.open(key, false, || unreachable!());
+            drop(item);
+            self.changed(WorkspaceEvent::TabsChanged, cx);
+            return;
+        }
+        self.tabs.open(key, preview, || Tab {
             handle: Some(item),
             selection: None,
         });
@@ -900,8 +921,12 @@ impl Workspace {
         selection: Option<Selection>,
         cx: &mut Context<Self>,
     ) {
+        let key = key.into();
+        if self.has_tab(&key) {
+            return;
+        }
         let item = item.into();
-        self.tabs.add(key.into(), || Tab {
+        self.tabs.add(key, || Tab {
             handle: Some(item),
             selection,
         });
@@ -912,6 +937,12 @@ impl Workspace {
         if self.tabs.activate(key) {
             let key = SharedString::from(key.to_string());
             self.shown_now(&key, window, cx);
+            self.changed(WorkspaceEvent::TabsChanged, cx);
+        } else if self.secondary_tabs.activate(key) {
+            let key = SharedString::from(key.to_string());
+            self.ensure_secondary_built(&key, window, cx);
+            self.note_shown(&key, cx);
+            self.focus_secondary_active(window, cx);
             self.changed(WorkspaceEvent::TabsChanged, cx);
         }
     }
@@ -937,7 +968,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(tab) = self.tabs.get(key) else {
+        let in_secondary = self.tabs.get(key).is_none();
+        let Some(tab) = self.find_tab(key) else {
             return false;
         };
         if tab.item.is_dirty(cx) {
@@ -945,7 +977,12 @@ impl Workspace {
         }
         let new_key: SharedString = selection_key(&selection).into();
         if new_key.as_ref() == key {
-            self.tabs.set(key, |tab| tab.selection = Some(selection));
+            if in_secondary {
+                self.secondary_tabs
+                    .set(key, |tab| tab.selection = Some(selection));
+            } else {
+                self.tabs.set(key, |tab| tab.selection = Some(selection));
+            }
             self.changed(WorkspaceEvent::TabsChanged, cx);
             return true;
         }
@@ -953,13 +990,81 @@ impl Workspace {
             .item
             .focus_handle(cx)
             .is_some_and(|f| f.contains_focused(window, cx));
+        // Target already open in the opposite pane: fold this tab into it so keys stay unique.
+        if in_secondary && self.tabs.get(&new_key).is_some() {
+            let was_active =
+                self.secondary_tabs.active_key().map(SharedString::as_ref) == Some(key);
+            let app: &App = cx;
+            let _old = self.secondary_tabs.take(key, |t| t.hidden(app));
+            self.shown.retain(|k| k.as_ref() != key);
+            self.tabs
+                .set(&new_key, |tab| tab.selection = Some(selection));
+            if was_active {
+                self.tabs.activate(&new_key);
+                self.ensure_built(&new_key, window, cx);
+                self.note_shown(&new_key, cx);
+                if had_focus
+                    && let Some(f) = self.tabs.active().and_then(|t| t.item.focus_handle(cx))
+                {
+                    f.focus(window, cx);
+                }
+            }
+            if !self.has_secondary() {
+                self.changed(WorkspaceEvent::LayoutChanged, cx);
+            }
+            self.changed(WorkspaceEvent::TabsChanged, cx);
+            return true;
+        }
+        if !in_secondary && self.secondary_tabs.get(&new_key).is_some() {
+            let was_active = self.tabs.active_key().map(SharedString::as_ref) == Some(key);
+            let app: &App = cx;
+            let _old = self.tabs.take(key, |t| t.hidden(app));
+            self.shown.retain(|k| k.as_ref() != key);
+            self.secondary_tabs
+                .set(&new_key, |tab| tab.selection = Some(selection));
+            if was_active {
+                self.secondary_tabs.activate(&new_key);
+                self.ensure_secondary_built(&new_key, window, cx);
+                self.note_shown(&new_key, cx);
+                if had_focus
+                    && let Some(f) = self
+                        .secondary_tabs
+                        .active()
+                        .and_then(|t| t.item.focus_handle(cx))
+                {
+                    f.focus(window, cx);
+                }
+            }
+            self.changed(WorkspaceEvent::TabsChanged, cx);
+            return true;
+        }
         // Dropped once the new view is focused, so focus has somewhere to go.
-        let _old = self.tabs.replace(key, new_key.clone(), || Tab {
-            handle: None,
-            selection: Some(selection),
-        });
+        let _old = if in_secondary {
+            self.secondary_tabs.replace(key, new_key.clone(), || Tab {
+                handle: None,
+                selection: Some(selection),
+            })
+        } else {
+            self.tabs.replace(key, new_key.clone(), || Tab {
+                handle: None,
+                selection: Some(selection),
+            })
+        };
         self.shown.retain(|k| k.as_ref() != key);
-        if self.tabs.active_key() == Some(&new_key) {
+        if in_secondary {
+            if self.secondary_tabs.active_key() == Some(&new_key) {
+                self.ensure_secondary_built(&new_key, window, cx);
+                self.note_shown(&new_key, cx);
+                if had_focus
+                    && let Some(f) = self
+                        .secondary_tabs
+                        .active()
+                        .and_then(|t| t.item.focus_handle(cx))
+                {
+                    f.focus(window, cx);
+                }
+            }
+        } else if self.tabs.active_key() == Some(&new_key) {
             self.ensure_built(&new_key, window, cx);
             self.note_shown(&new_key, cx);
             if had_focus && let Some(f) = self.tabs.active().and_then(|t| t.item.focus_handle(cx)) {
@@ -975,17 +1080,25 @@ impl Workspace {
     /// Not `retarget_tab`: that one builds a new view, and unsaved typing must survive here.
     pub fn rename_tab(&mut self, key: &str, selection: Selection, cx: &mut Context<Self>) -> bool {
         let new_key: SharedString = selection_key(&selection).into();
-        let Some(tab) = self.tabs.get(key) else {
+        let in_secondary = self.tabs.get(key).is_none();
+        let Some(tab) = self.find_tab(key) else {
             return false;
         };
-        if new_key.as_ref() != key && self.tabs.get(&new_key).is_some() {
+        if new_key.as_ref() != key && self.has_tab(&new_key) {
             return false;
         }
         let handle = tab.item.handle.clone();
-        self.tabs.replace(key, new_key.clone(), || Tab {
-            handle,
-            selection: Some(selection),
-        });
+        if in_secondary {
+            self.secondary_tabs.replace(key, new_key.clone(), || Tab {
+                handle,
+                selection: Some(selection),
+            });
+        } else {
+            self.tabs.replace(key, new_key.clone(), || Tab {
+                handle,
+                selection: Some(selection),
+            });
+        }
         for k in self.shown.iter_mut().filter(|k| k.as_ref() == key) {
             *k = new_key.clone();
         }
@@ -1008,30 +1121,40 @@ impl Workspace {
     }
 
     /// Puts `key` first among the shown and lets go of views past LIVE_TABS that can be built
-    /// again.
+    /// again, across both Primary and Secondary (never evicting either pane's active tab).
     fn note_shown(&mut self, key: &SharedString, cx: &mut Context<Self>) {
         if self.shown.first() == Some(key) {
             return;
         }
         self.shown.retain(|k| k != key);
         self.shown.insert(0, key.clone());
+        let primary_active = self.tabs.active_key().cloned();
+        let secondary_active = self.secondary_tabs.active_key().cloned();
         let app: &App = cx;
         let release: Vec<SharedString> = self
             .shown
             .iter()
             .skip(LIVE_TABS)
             .filter(|k| {
-                self.tabs
-                    .get(k)
-                    .is_some_and(|t| t.item.selection.is_some() && !t.item.is_dirty(app))
+                primary_active.as_ref() != Some(*k)
+                    && secondary_active.as_ref() != Some(*k)
+                    && self
+                        .find_tab(k)
+                        .is_some_and(|t| t.item.selection.is_some() && !t.item.is_dirty(app))
             })
             .cloned()
             .collect();
         for k in &release {
-            self.tabs.set(k, |tab| tab.handle = None);
+            if self.tabs.get(k).is_some() {
+                self.tabs.set(k, |tab| tab.handle = None);
+            } else {
+                self.secondary_tabs.set(k, |tab| tab.handle = None);
+            }
         }
-        self.shown
-            .retain(|k| !release.contains(k) && self.tabs.get(k).is_some());
+        self.shown.retain(|k| {
+            !release.contains(k)
+                && (self.tabs.get(k).is_some() || self.secondary_tabs.get(k).is_some())
+        });
     }
 
     /// Builds the view of the tab under `key` from its selection, when it has none.
@@ -1089,7 +1212,15 @@ impl Workspace {
     ) -> Option<AnyView> {
         let key = self.secondary_tabs.active_key()?.clone();
         self.ensure_secondary_built(&key, window, cx);
+        self.note_shown(&key, cx);
         self.secondary_tabs.get(&key)?.item.view()
+    }
+
+    fn focus_primary_active(&self, window: &mut Window, cx: &mut App) {
+        let handle = self.tabs.active().and_then(|t| t.item.focus_handle(cx));
+        handle
+            .unwrap_or_else(|| self.center_focus.clone())
+            .focus(window, cx);
     }
 
     fn focus_secondary_active(&self, window: &mut Window, cx: &mut App) {
@@ -1107,11 +1238,15 @@ impl Workspace {
     pub fn take_tab(&mut self, key: &str, cx: &mut Context<Self>) -> Option<(SharedString, Tab)> {
         let app: &App = cx;
         let hidden = |t: &Tab| t.hidden(app);
+        let had_secondary = self.has_secondary();
         let entry = self
             .tabs
             .take(key, hidden)
             .or_else(|| self.secondary_tabs.take(key, hidden))?;
         self.shown.retain(|k| k != &entry.key);
+        if had_secondary != self.has_secondary() {
+            self.changed(WorkspaceEvent::LayoutChanged, cx);
+        }
         self.changed(WorkspaceEvent::TabsChanged, cx);
         Some((entry.key, entry.item))
     }
@@ -1136,16 +1271,29 @@ impl Workspace {
             self.changed(WorkspaceEvent::LayoutChanged, cx);
         }
         if let Some(axis) = to_secondary {
+            if self.tabs.get(&key).is_some() {
+                let app: &App = cx;
+                drop(self.tabs.take(&key, |t| t.hidden(app)));
+            }
             self.split_axis = axis;
             self.secondary_tabs.push_entry(entry);
             self.ensure_secondary_built(&key, window, cx);
+            self.note_shown(&key, cx);
             self.focus_secondary_active(window, cx);
             self.changed(WorkspaceEvent::LayoutChanged, cx);
         } else {
+            let had_secondary = self.has_secondary();
+            if self.secondary_tabs.get(&key).is_some() {
+                let app: &App = cx;
+                drop(self.secondary_tabs.take(&key, |t| t.hidden(app)));
+            }
             self.tabs.push_entry(entry);
             self.ensure_built(&key, window, cx);
             self.note_shown(&key, cx);
-            self.focus_active_tab(window, cx);
+            self.focus_primary_active(window, cx);
+            if had_secondary != self.has_secondary() {
+                self.changed(WorkspaceEvent::LayoutChanged, cx);
+            }
         }
         self.changed(WorkspaceEvent::TabsChanged, cx);
     }
@@ -1162,8 +1310,10 @@ impl Workspace {
             self.split_axis = axis;
         }
         if self.secondary_tabs.get(key).is_some() {
-            self.secondary_tabs.activate(key);
-            self.ensure_secondary_built(key, window, cx);
+            let key = SharedString::from(key.to_string());
+            self.secondary_tabs.activate(&key);
+            self.ensure_secondary_built(&key, window, cx);
+            self.note_shown(&key, cx);
             self.focus_secondary_active(window, cx);
             self.changed(WorkspaceEvent::LayoutChanged, cx);
             self.changed(WorkspaceEvent::TabsChanged, cx);
@@ -1174,12 +1324,12 @@ impl Workspace {
             return false;
         };
         let moved_key = entry.key.clone();
-        self.shown.retain(|k| k != &moved_key);
         if self.leave_maximized() {
             self.changed(WorkspaceEvent::LayoutChanged, cx);
         }
         self.secondary_tabs.push_entry(entry);
         self.ensure_secondary_built(&moved_key, window, cx);
+        self.note_shown(&moved_key, cx);
         self.focus_secondary_active(window, cx);
         self.changed(WorkspaceEvent::LayoutChanged, cx);
         self.changed(WorkspaceEvent::TabsChanged, cx);
@@ -1206,26 +1356,28 @@ impl Workspace {
         self.tabs.push_entry(entry);
         self.ensure_built(&moved_key, window, cx);
         self.note_shown(&moved_key, cx);
-        self.focus_active_tab(window, cx);
+        self.focus_primary_active(window, cx);
         self.changed(WorkspaceEvent::LayoutChanged, cx);
         self.changed(WorkspaceEvent::TabsChanged, cx);
         true
     }
 
     /// Swaps the Primary and Secondary tab sets (and active tabs) in place without reloading.
+    /// Does nothing unless both panes hold at least one tab.
     pub fn swap_center_panes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.has_secondary() {
+        if self.tabs.is_empty() || !self.has_secondary() {
             return;
         }
         std::mem::swap(&mut self.tabs, &mut self.secondary_tabs);
+        if let Some(key) = self.secondary_tabs.active_key().cloned() {
+            self.ensure_secondary_built(&key, window, cx);
+            self.note_shown(&key, cx);
+        }
         if let Some(key) = self.tabs.active_key().cloned() {
             self.ensure_built(&key, window, cx);
             self.note_shown(&key, cx);
         }
-        if let Some(key) = self.secondary_tabs.active_key().cloned() {
-            self.ensure_secondary_built(&key, window, cx);
-        }
-        self.focus_active_tab(window, cx);
+        self.focus_primary_active(window, cx);
         self.changed(WorkspaceEvent::LayoutChanged, cx);
         self.changed(WorkspaceEvent::TabsChanged, cx);
     }
@@ -1249,7 +1401,7 @@ impl Workspace {
             self.tabs.activate(&active);
             self.ensure_built(&active, window, cx);
             self.note_shown(&active, cx);
-            self.focus_active_tab(window, cx);
+            self.focus_primary_active(window, cx);
         }
         self.changed(WorkspaceEvent::LayoutChanged, cx);
         self.changed(WorkspaceEvent::TabsChanged, cx);
@@ -1262,7 +1414,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if self.secondary_tabs.activate(key) {
-            self.ensure_secondary_built(key, window, cx);
+            let key = SharedString::from(key.to_string());
+            self.ensure_secondary_built(&key, window, cx);
+            self.note_shown(&key, cx);
             self.focus_secondary_active(window, cx);
             self.changed(WorkspaceEvent::TabsChanged, cx);
         }
@@ -1354,12 +1508,20 @@ impl Workspace {
                 Some((k.clone(), tab.item.selection.clone()?))
             })
             .collect();
+        let sec_reopen: Vec<SharedString> = again
+            .iter()
+            .filter(|k| self.secondary_tabs.get(k).is_some())
+            .cloned()
+            .collect();
         // The views go here: nothing keeps a closed tab's entity.
         let hidden = |t: &Tab| t.hidden(app);
         drop(self.tabs.close(&again, true, hidden));
         drop(self.tabs.close(&once, false, hidden));
         drop(self.secondary_tabs.close(&again, false, hidden));
         drop(self.secondary_tabs.close(&once, false, hidden));
+        for key in sec_reopen.into_iter().rev() {
+            self.tabs.push_closed(key, usize::MAX);
+        }
         self.closed.retain(|(k, _)| !keys.contains(k));
         self.closed.extend(kept);
         let overflow = self.closed.len().saturating_sub(CLOSED_KEPT);
@@ -1420,6 +1582,10 @@ impl Workspace {
                 continue;
             };
             let (key, selection) = self.closed.remove(at);
+            if self.has_tab(&key) {
+                self.activate_tab(&key, window, cx);
+                return;
+            }
             let Some(open) = opener(selection.opener_kind(), cx) else {
                 continue;
             };
@@ -2608,6 +2774,157 @@ mod tests {
                 assert!(!ws.has_secondary());
                 assert_eq!(ws.tabs().tabs().len(), 2);
                 assert_eq!(builds.get(), built_before);
+            })
+        });
+    }
+
+    #[gpui_kit::test]
+    fn secondary_tab_for_set_selection_activate_retarget_rename_and_dedupe(
+        cx: &mut TestAppContext,
+    ) {
+        setup(cx);
+        let (host, cx) = cx.add_window_view(|_, cx| Host(cx.new(Workspace::new)));
+        let ws = host.read_with(cx, |h, _| h.0.clone());
+        let builds = std::rc::Rc::new(std::cell::Cell::new(0));
+        register_file_opener(cx, builds.clone());
+        let key = |path: &str| SharedString::from(selection_key(&file_tab(path)));
+        cx.update(|window, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.open_project(PathBuf::from("/tmp/gitviber-project-sec-ops"), window, cx);
+                ws.open(file_tab("a"), false, window, cx);
+                ws.open(file_tab("b"), false, window, cx);
+                ws.open(file_tab("c"), false, window, cx);
+                assert!(ws.move_tab_to_secondary(&key("b"), Some(SplitAxis::Right), window, cx));
+                assert!(ws.move_tab_to_secondary(&key("c"), None, window, cx));
+                assert_eq!(ws.secondary_tabs().active_key(), Some(&key("c")));
+
+                // tab_for finds tabs in Secondary.
+                assert!(ws.tab_for(&file_tab("b")).is_some());
+                assert!(ws.tab_for(&file_tab("c")).is_some());
+
+                // activate_tab activates an inactive tab in Secondary.
+                ws.activate_tab(&key("b"), window, cx);
+                assert_eq!(ws.secondary_tabs().active_key(), Some(&key("b")));
+
+                // set_selection updates a tab in Secondary (persisted in snapshot).
+                ws.set_selection(&key("b"), file_tab("b-updated"), cx);
+                let snap = ws.snapshot();
+                let b_snap = snap
+                    .secondary_tabs
+                    .iter()
+                    .find(|t| t.key == key("b").as_ref())
+                    .unwrap();
+                assert_eq!(b_snap.sel["path"], "b-updated");
+
+                // rename_tab works in Secondary and rejects cross-pane collisions.
+                assert!(!ws.rename_tab(&key("b"), file_tab("a"), cx));
+                assert!(!ws.rename_tab(&key("a"), file_tab("b"), cx));
+                assert!(ws.rename_tab(&key("b"), file_tab("b2"), cx));
+                assert!(ws.secondary_tabs().get(&key("b2")).is_some());
+                assert!(ws.secondary_tabs().get(&key("b")).is_none());
+
+                // retarget_tab works in Secondary and folds cross-pane collisions without duplicates.
+                assert!(ws.retarget_tab(&key("b2"), file_tab("b3"), window, cx));
+                assert!(ws.secondary_tabs().get(&key("b3")).is_some());
+                assert!(ws.retarget_tab(&key("b3"), file_tab("a"), window, cx));
+                assert!(ws.secondary_tabs().get(&key("b3")).is_none());
+                assert!(ws.secondary_tabs().get(&key("a")).is_none());
+                assert!(ws.tabs().get(&key("a")).is_some());
+
+                // open_tab / open_item / add_tab never duplicate a key already in Secondary.
+                let built_before = builds.get();
+                ws.open_tab(key("c"), false, |_, cx| cx.new(|_| Doc), window, cx);
+                ws.open_item(key("c"), false, cx.new(|_| Doc), cx);
+                ws.add_tab(key("c"), cx.new(|_| Doc), None, cx);
+                assert_eq!(builds.get(), built_before);
+                assert!(ws.tabs().get(&key("c")).is_none());
+                assert_eq!(ws.secondary_tabs().tabs().len(), 1);
+
+                // dock_tab dedupes against the opposite pane (file reopened while popped out).
+                let (taken_k, taken_t) = ws.take_tab(&key("c"), cx).unwrap();
+                assert!(ws.open(file_tab("c"), false, window, cx));
+                assert!(ws.tabs().get(&key("c")).is_some());
+                ws.dock_tab(taken_k, taken_t, Some(SplitAxis::Right), window, cx);
+                assert!(ws.tabs().get(&key("c")).is_none());
+                assert!(ws.secondary_tabs().get(&key("c")).is_some());
+            })
+        });
+    }
+
+    #[gpui_kit::test]
+    fn reopen_closed_tab_from_secondary_eviction_and_swap_guard(cx: &mut TestAppContext) {
+        setup(cx);
+        let (host, cx) = cx.add_window_view(|_, cx| Host(cx.new(Workspace::new)));
+        let ws = host.read_with(cx, |h, _| h.0.clone());
+        register_file_opener(cx, std::rc::Rc::new(std::cell::Cell::new(0)));
+        let key = |path: &str| SharedString::from(selection_key(&file_tab(path)));
+        cx.update(|window, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.open_project(PathBuf::from("/tmp/gitviber-project-sec-evict"), window, cx);
+                ws.open(file_tab("p0"), false, window, cx);
+                ws.move_tab_to_secondary(&key("p0"), Some(SplitAxis::Right), window, cx);
+                // Primary is empty: swap_center_panes must be a no-op (not collapse the split).
+                assert!(ws.tabs().is_empty());
+                assert!(ws.has_secondary());
+                ws.swap_center_panes(window, cx);
+                assert!(ws.tabs().is_empty());
+                assert!(ws.has_secondary());
+
+                // Closing a tab in Secondary pushes it onto the reopen stack.
+                ws.close_secondary_tab(&key("p0"), cx);
+                assert!(!ws.has_secondary());
+                assert!(ws.can_reopen_tab());
+                ws.reopen_closed_tab(window, cx);
+                assert!(ws.tabs().get(&key("p0")).is_some());
+
+                // Eviction bounds live views across Primary + Secondary while keeping both actives.
+                ws.open(file_tab("keep-primary"), false, window, cx);
+                for i in 0..(LIVE_TABS + 4) {
+                    let path = format!("s{i}");
+                    ws.open(file_tab(&path), false, window, cx);
+                    ws.move_tab_to_secondary(&key(&path), Some(SplitAxis::Right), window, cx);
+                }
+                // Show primary active again, then cycle through all secondary tabs: primary active
+                // must never be evicted while older inactive secondary tabs are.
+                assert!(ws.active_view(window, cx).is_some());
+                for i in 0..(LIVE_TABS + 4) {
+                    let path = format!("s{i}");
+                    ws.activate_secondary_tab(&key(&path), window, cx);
+                }
+                let built = ws.all_tabs().filter(|t| t.item.handle().is_some()).count();
+                assert!(
+                    built <= LIVE_TABS + 2,
+                    "expected bounded live views across primary+secondary, got {built}"
+                );
+                assert!(
+                    ws.tabs()
+                        .active()
+                        .is_some_and(|t| t.item.handle().is_some()),
+                    "primary active tab must never be evicted"
+                );
+                assert!(
+                    ws.secondary_tabs()
+                        .active()
+                        .is_some_and(|t| t.item.handle().is_some()),
+                    "secondary active tab must never be evicted"
+                );
+                assert!(
+                    ws.secondary_tabs()
+                        .get(&key("s0"))
+                        .unwrap()
+                        .item
+                        .handle()
+                        .is_none(),
+                    "oldest inactive secondary tab should be evicted"
+                );
+
+                // Swap with both panes non-empty preserves shown entries and active views.
+                let prev_p = ws.tabs().active_key().cloned();
+                let prev_s = ws.secondary_tabs().active_key().cloned();
+                ws.swap_center_panes(window, cx);
+                assert_eq!(ws.tabs().active_key(), prev_s.as_ref());
+                assert_eq!(ws.secondary_tabs().active_key(), prev_p.as_ref());
+                assert!(ws.shown.iter().all(|k| ws.has_tab(k)));
             })
         });
     }

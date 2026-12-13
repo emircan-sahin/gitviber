@@ -344,11 +344,16 @@ impl CommitView {
                     .gap_2()
                     .min_w_0()
                     .child(
-                        div().flex_none().h(px(20.)).flex().items_center().child(
-                            Icon::new(IconName::GitCommitHorizontal)
-                                .small()
-                                .text_color(t.primary),
-                        ),
+                        div()
+                            .flex_none()
+                            .h(t.scaled(20.))
+                            .flex()
+                            .items_center()
+                            .child(
+                                Icon::new(IconName::GitCommitHorizontal)
+                                    .small()
+                                    .text_color(t.primary),
+                            ),
                     )
                     // A narrow center puts the details on a line of their own rather than
                     // squeeze the subject down to its first letters.
@@ -364,8 +369,9 @@ impl CommitView {
                                 div()
                                     .min_w(px(160.))
                                     .flex_1()
+                                    .whitespace_nowrap()
                                     .truncate()
-                                    .line_height(px(20.))
+                                    .line_height(t.scaled(20.))
                                     .text_size(rems(0.78125))
                                     .font_weight(t.semibold())
                                     .child(subject(&c.subject, &self.subject_links, &t)),
@@ -376,7 +382,7 @@ impl CommitView {
                                     .flex_none()
                                     .max_w_full()
                                     .flex_wrap()
-                                    .min_h(px(20.))
+                                    .min_h(t.scaled(20.))
                                     .items_center()
                                     .gap_2()
                                     .text_size(rems(0.71875))
@@ -411,7 +417,7 @@ impl CommitView {
                                     .child(
                                         div()
                                             .id("sha")
-                                            .h(px(20.))
+                                            .h(t.scaled(20.))
                                             .flex()
                                             .items_center()
                                             .px(px(6.))
@@ -479,14 +485,21 @@ impl CommitView {
                                 .id(("trailer", i))
                                 .flex()
                                 .gap_1()
-                                .h(px(20.))
+                                .h(t.scaled(20.))
                                 .items_center()
                                 .px(px(6.))
                                 .rounded(px(3.))
                                 .bg(t.elevated)
                                 .text_size(rems(0.6875))
-                                .child(div().text_color(t.subtle).child(key))
-                                .child(div().truncate().text_color(t.muted_foreground).child(shown))
+                                .child(div().flex_none().text_color(t.subtle).child(key))
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .whitespace_nowrap()
+                                        .truncate()
+                                        .text_color(t.muted_foreground)
+                                        .child(shown),
+                                )
                                 .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
                         })),
                 )
@@ -582,7 +595,8 @@ impl CommitView {
                 div()
                     .flex()
                     .flex_none()
-                    .h(px(28.))
+                    .h(t.scaled(28.))
+                    .overflow_hidden()
                     .items_center()
                     .gap_2()
                     .px_2()

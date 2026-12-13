@@ -3137,12 +3137,24 @@ impl ChangesPanel {
             )
             .child(
                 h_flex()
+                    .flex_none()
+                    .min_w_0()
                     .gap_1()
                     .when(at_cursor, |el| el.invisible())
                     .group_hover("row", |s| s.invisible())
-                    .text_size(px(10.5))
+                    .text_size(gpui_kit::rems(0.65625))
                     .text_color(t.subtle)
-                    .when_some(s.branch.clone(), |el, b| el.child(b).child("·"))
+                    .when_some(s.branch.clone(), |el, b| {
+                        el.child(
+                            div()
+                                .max_w(t.scaled(110.))
+                                .min_w_0()
+                                .whitespace_nowrap()
+                                .truncate()
+                                .child(gitviber_ui::widgets::single_line(&b)),
+                        )
+                        .child("·")
+                    })
                     // Kept current: "just now" turns into "5m ago" while the window sits idle.
                     .child(RelativeTime::new(s.timestamp)),
             )

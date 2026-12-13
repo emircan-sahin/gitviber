@@ -136,7 +136,7 @@ impl RenderOnce for StatusLetter {
         let t = cx.app_theme();
         div()
             .flex_none()
-            .w(px(12.))
+            .w(t.scaled(12.))
             .text_center()
             .font_family(t.fonts.code.clone())
             .text_size(rems(0.6875))

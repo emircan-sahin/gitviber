@@ -475,7 +475,8 @@ impl ImageCompare {
                 .child(div().text_color(c.subtle).child(d))
         };
         h_flex()
-            .h(px(28.))
+            .h(style.scaled(32.))
+            .overflow_hidden()
             .flex_none()
             .px_3()
             .gap_2()

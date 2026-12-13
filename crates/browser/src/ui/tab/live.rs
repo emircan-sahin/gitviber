@@ -13,6 +13,7 @@ mod stub {
 
     impl BrowserTab {
         pub(in super::super) fn watch_frames(&mut self, _: &mut Window, _: &mut Context<Self>) {}
+        pub(in super::super) fn rebind_live(&mut self, _: &mut Window, _: &mut Context<Self>) {}
         pub(in super::super) fn drop_live(&mut self, _: &mut App) {}
         pub(in super::super) fn live_inspector(
             &self,
@@ -122,6 +123,55 @@ mod imp {
                     }
                 }
             }));
+        }
+
+        /// Re-binds the page's and Web Inspector's frame tasks to `window` when the live tab moves
+        /// between windows (Pop-Out / Dock-Back), so prompts, scale, and frames follow the new
+        /// window and never die when the old window closes.
+        pub(in super::super) fn rebind_live(
+            &mut self,
+            window: &mut Window,
+            cx: &mut Context<Self>,
+        ) {
+            if self.made.is_some() {
+                self.watch_frames(window, cx);
+            }
+            if let Some(id) = self.live.inspector.as_ref().map(|i| i.id.clone()) {
+                let frames = Self::spawn_inspector_frames(&id, window, cx);
+                if let Some(inspector) = self.live.inspector.as_mut() {
+                    inspector._frames = frames;
+                }
+            }
+        }
+
+        fn spawn_inspector_frames(
+            id: &str,
+            window: &mut Window,
+            cx: &mut Context<Self>,
+        ) -> Option<Task<()>> {
+            linux::frames(id).map(|mut rx| {
+                cx.spawn_in(window, async move |this, cx| {
+                    while rx.next().await.is_some() {
+                        let mut closed = false;
+                        loop {
+                            match rx.try_recv() {
+                                Ok(()) => {}
+                                Err(TryRecvError::Empty) => break,
+                                Err(TryRecvError::Closed) => {
+                                    closed = true;
+                                    break;
+                                }
+                            }
+                        }
+                        let taken = this.update_in(cx, |this, window, cx| {
+                            this.take_inspector_frame(window, cx)
+                        });
+                        if taken.is_err() || closed {
+                            break;
+                        }
+                    }
+                })
+            })
         }
 
         fn take_live(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -320,29 +370,7 @@ mod imp {
             let Some(id) = inspector else {
                 return cx.notify();
             };
-            let frames = linux::frames(&id).map(|mut rx| {
-                cx.spawn_in(window, async move |this, cx| {
-                    while rx.next().await.is_some() {
-                        let mut closed = false;
-                        loop {
-                            match rx.try_recv() {
-                                Ok(()) => {}
-                                Err(TryRecvError::Empty) => break,
-                                Err(TryRecvError::Closed) => {
-                                    closed = true;
-                                    break;
-                                }
-                            }
-                        }
-                        let taken = this.update_in(cx, |this, window, cx| {
-                            this.take_inspector_frame(window, cx)
-                        });
-                        if taken.is_err() || closed {
-                            break;
-                        }
-                    }
-                })
-            });
+            let frames = Self::spawn_inspector_frames(&id, window, cx);
             let focus = cx.focus_handle();
             focus.focus(window, cx);
             self.live.inspector = Some(Inspector {
@@ -444,14 +472,21 @@ mod imp {
                 .flex()
                 .items_center()
                 .justify_between()
-                .h(px(26.))
+                .h(t.scaled(26.))
+                .overflow_hidden()
                 .px(px(8.))
                 .border_t_1()
                 .border_b_1()
                 .border_color(t.border)
                 .bg(t.panel)
-                .text_size(px(12.))
-                .child("Web Inspector")
+                .text_size(t.ui_text())
+                .child(
+                    div()
+                        .min_w_0()
+                        .whitespace_nowrap()
+                        .truncate()
+                        .child("Web Inspector"),
+                )
                 .child(
                     Button::new("close-inspector")
                         .ghost()

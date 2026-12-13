@@ -927,8 +927,28 @@ pub fn page_device(id: &str) -> Option<Emulated> {
     pages().lock().unwrap().get(id).and_then(|p| p.device)
 }
 
-/// Detaches a view before moving its tab between windows (no-op on WPE, which paints into GPUI).
-pub fn detach(_id: &str) {}
+/// Detaches a view before moving its tab between windows: clears WPE focus and dismisses any
+/// open `<select>` menu (like macOS's `release_focus`), without parking or suspending WebKit.
+pub fn detach(id: &str) {
+    let (num, pending_options) = {
+        let pages = pages().lock().unwrap();
+        let Some(page) = pages.get(id) else {
+            return;
+        };
+        let mut asked = page.slot.ask.lock().unwrap();
+        let pending_options = if let Some((n, Ask::Options { .. })) = *asked {
+            *asked = None;
+            Some(n)
+        } else {
+            None
+        };
+        (page.num, pending_options)
+    };
+    if let Some(n) = pending_options {
+        engine::answer(n, Answer::Picked(None));
+    }
+    engine::input(num, Input::Focus(false));
+}
 
 /// Out of sight: stops drawing unless it's an awake agent tab, schedules its park timer, and
 /// parks any hidden tabs past the live-hidden cap.

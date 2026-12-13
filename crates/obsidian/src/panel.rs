@@ -809,7 +809,8 @@ impl Render for VaultSection {
         // Its rows' height (a notice's as laid out) up to its size; more only from room the files
         // leave. Too short a window takes the files down to MIN_FILES first, then this.
         let notice_shown = self.error.is_some() || empty;
-        let rows = HEADER_HEIGHT + LIST_TOP + (count + 1) as f32 * ROW_HEIGHT;
+        let row_h = cx.app_theme().scaled(ROW_HEIGHT);
+        let rows = HEADER_HEIGHT + LIST_TOP + (count + 1) as f32 * f32::from(row_h);
         let fit = if notice_shown { size } else { size.min(rows) };
         base.relative()
             .when(!notice_shown, |d| d.h(px(fit)))
@@ -840,7 +841,7 @@ impl Render for VaultSection {
                 .flex_1()
                 .pt(px(LIST_TOP))
                 // A row's room past the last row for the vault's menu, scrolled to like a row.
-                .pb(px(ROW_HEIGHT)),
+                .pb(row_h),
             )
             .child(handle)
             // Anywhere off a row: the vault's own menu.

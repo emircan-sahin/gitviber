@@ -548,10 +548,18 @@ impl DiffView {
                 .child(
                     h_flex()
                         .px_2()
-                        .h(px(24.))
+                        .h(style.scaled(26.))
+                        .overflow_hidden()
                         .gap_2()
                         .text_color(c.subtle)
-                        .child(div().flex_1().truncate().child(p.title.clone()))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .whitespace_nowrap()
+                                .truncate()
+                                .child(p.title.clone()),
+                        )
                         .when(peeking.is_some(), |el| {
                             el.child("Click the code to open it")
                         })
@@ -572,8 +580,10 @@ impl DiffView {
                             .id(("diff-place", i))
                             .flex_none()
                             .px_2()
-                            .h(px(22.))
+                            .h(style.scaled(22.))
+                            .overflow_hidden()
                             .rounded_sm()
+                            .whitespace_nowrap()
                             .truncate()
                             .cursor_pointer()
                             .hover(|s| s.bg(c.hover))

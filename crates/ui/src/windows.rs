@@ -78,7 +78,8 @@ pub fn popout_bounds(
     let display = source
         .update(cx, |_, window, cx| window.display(cx))
         .ok()
-        .flatten();
+        .flatten()
+        .or_else(|| cx.primary_display());
     let step = {
         let c = cx.default_global::<PopoutCascade>();
         let s = c.0 % 6;

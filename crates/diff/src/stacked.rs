@@ -203,6 +203,7 @@ pub struct StackedDiff {
     starts: Vec<usize>,
     heights: Rc<Heights>,
     line: Pixels,
+    ui_scale: f32,
     scroll: Scroll,
     dirty: bool,
     options: DiffOptions,
@@ -229,6 +230,7 @@ impl Focusable for StackedDiff {
 
 impl StackedDiff {
     pub fn new(files: Vec<StackedFile>, cx: &mut Context<Self>) -> Self {
+        let style = DiffStyle::get(cx);
         let mut view = StackedDiff {
             core: crate::core(cx),
             focus: cx.focus_handle(),
@@ -236,7 +238,8 @@ impl StackedDiff {
             rows: vec![],
             starts: vec![],
             heights: Rc::default(),
-            line: DiffStyle::get(cx).line_px(),
+            line: style.line_px(),
+            ui_scale: style.ui_scale(),
             scroll: Scroll::default(),
             dirty: true,
             options: DiffOptions::get(cx),
@@ -252,6 +255,10 @@ impl StackedDiff {
         view.set_files(files, cx);
         crate::status::track(&view.focus, cx.weak_entity().into(), cx);
         view
+    }
+
+    fn scaled(&self, base: f32) -> Pixels {
+        px((base * self.ui_scale).round())
     }
 
     /// The list changed (a refresh of status): files keep what they had while their sig is
@@ -335,13 +342,14 @@ impl StackedDiff {
         let Some((f, placed)) = self.placed.get(&ix).cloned() else {
             return;
         };
+        let loose_h = self.scaled(LOOSE_LABEL);
         let Some(slot) = self.slots.get_mut(f) else {
             return;
         };
         let key = annotate::measure_key(&slot.annotations, &placed);
         // A line under its blocks, or a label over each loose one.
         let base = match self.rows.get(ix) {
-            Some(Row::Loose(_)) => px(LOOSE_LABEL) * placed.len() as f32,
+            Some(Row::Loose(_)) => loose_h * placed.len() as f32,
             _ => self.line,
         };
         let extra = (height - base).max(Pixels::ZERO);
@@ -398,7 +406,10 @@ impl StackedDiff {
 
     /// A page leaves its last line in view below the header that stays on top.
     fn scroll_key(&mut self, step: Step, cx: &mut Context<Self>) {
-        if self.scroll.step(step, self.line, self.line + px(HEADER)) {
+        if self
+            .scroll
+            .step(step, self.line, self.line + self.scaled(HEADER))
+        {
             cx.notify();
         }
     }
@@ -613,7 +624,9 @@ impl StackedDiff {
     }
 
     fn first_change_in_view(&self) -> Option<(usize, usize)> {
-        let top = self.heights.index_at(self.scroll.top() + px(HEADER));
+        let top = self
+            .heights
+            .index_at(self.scroll.top() + self.scaled(HEADER));
         let bottom = self
             .heights
             .index_at(self.scroll.top() + self.scroll.viewport().size.height);
@@ -856,11 +869,15 @@ impl StackedDiff {
         let mut y = px(0.);
         self.starts.clear();
         self.placed.clear();
+        let header_h = self.scaled(HEADER);
+        let loose_h = self.scaled(LOOSE_LABEL);
+        let message_h = self.scaled(MESSAGE);
+        let note_h = self.scaled(NOTE);
         for (f, slot) in self.slots.iter_mut().enumerate() {
             self.starts.push(rows.len());
             rows.push(Row::Header(f));
-            heights.push(px(HEADER));
-            y += px(HEADER);
+            heights.push(header_h);
+            y += header_h;
             if !slot.is_open() {
                 continue;
             }
@@ -872,7 +889,7 @@ impl StackedDiff {
                 _ => (0..slot.annotations.len()).collect(),
             };
             if !loose.is_empty() {
-                let h = px(LOOSE_LABEL) * loose.len() as f32
+                let h = loose_h * loose.len() as f32
                     + annotate::extra(&slot.annotations, &loose, &slot.measured);
                 self.placed.insert(rows.len(), (f, loose));
                 rows.push(Row::Loose(f));
@@ -900,13 +917,13 @@ impl StackedDiff {
                 }
                 Body::Failed(_) | Body::Held { .. } => {
                     rows.push(Row::Message(f));
-                    heights.push(px(MESSAGE));
+                    heights.push(message_h);
                     slot.marks = Marks::default();
                 }
                 Body::Ready(l) => {
                     if !drawn {
                         rows.push(Row::Message(f));
-                        heights.push(px(MESSAGE));
+                        heights.push(message_h);
                         slot.marks = Marks::default();
                     } else {
                         if collapse != l.collapse {
@@ -916,8 +933,8 @@ impl StackedDiff {
                         }
                         if l.data.note.is_some() {
                             rows.push(Row::Note(f));
-                            heights.push(px(NOTE));
-                            y += px(NOTE);
+                            heights.push(note_h);
+                            y += note_h;
                         }
                         let placed = annotate::place(&l.data.rows, &l.items, &slot.annotations);
                         let mut own = Marks::default();
@@ -981,15 +998,21 @@ impl StackedDiff {
 
     fn sync_options(&mut self, cx: &mut Context<Self>) {
         let now = DiffOptions::get(cx);
-        let line = DiffStyle::get(cx).line_px();
+        let style = DiffStyle::get(cx);
+        let line = style.line_px();
+        let ui_scale = style.ui_scale();
         if now.whitespace != self.options.whitespace {
             for s in &mut self.slots {
                 s.body = Body::Idle;
             }
         }
-        if now != self.options || line != self.line {
+        if now != self.options
+            || line != self.line
+            || (ui_scale - self.ui_scale).abs() > f32::EPSILON
+        {
             self.options = now;
             self.line = line;
+            self.ui_scale = ui_scale;
             self.dirty = true;
         }
     }
@@ -1058,7 +1081,8 @@ impl StackedDiff {
                     None
                 };
                 div()
-                    .h(px(NOTE))
+                    .h(style.scaled(NOTE))
+                    .overflow_hidden()
                     .px_4()
                     .flex()
                     .items_center()
@@ -1203,7 +1227,8 @@ impl StackedDiff {
                     .w_full()
                     .child(
                         div()
-                            .h(px(LOOSE_LABEL))
+                            .h(style.scaled(LOOSE_LABEL))
+                            .overflow_hidden()
                             .px_4()
                             .flex()
                             .items_end()
@@ -1228,7 +1253,8 @@ impl StackedDiff {
         let staged = file.source.compare == Compare::Staged;
         h_flex()
             .id(("stacked-header", f))
-            .h(px(HEADER))
+            .h(style.scaled(HEADER))
+            .overflow_hidden()
             .w_full()
             .gap_2()
             .pl_1p5()
@@ -1326,7 +1352,8 @@ impl StackedDiff {
             _ => (String::new(), None),
         };
         h_flex()
-            .h(px(MESSAGE))
+            .h(style.scaled(MESSAGE))
+            .overflow_hidden()
             .px_4()
             .gap_3()
             .text_size(style.ui_font_size)
@@ -1545,7 +1572,8 @@ impl Render for StackedDiff {
                 .iter()
                 .all(|s| s.file.source.compare == Compare::Staged);
             h_flex()
-                .h(px(36.))
+                .h(style.scaled(36.))
+                .overflow_hidden()
                 .flex_none()
                 .gap_2()
                 .pl_3()
@@ -1553,7 +1581,7 @@ impl Render for StackedDiff {
                 .border_b_1()
                 .border_color(c.border)
                 .text_size(style.ui_font_size)
-                .child(div().min_w_0().truncate().child(title))
+                .child(div().min_w_0().whitespace_nowrap().truncate().child(title))
                 .child(div().flex_none().text_color(c.muted).child(if n == 1 {
                     "1 file".to_string()
                 } else {

@@ -202,10 +202,12 @@ pub fn filter_tabs<P: ListPanel>(
             div()
                 .id(SharedString::from(format!("filter-{}", f.as_str())))
                 .flex()
+                .flex_none()
                 .items_center()
                 .gap(px(4.))
-                .h(t.scaled(20.))
+                .h(t.scaled(22.))
                 .overflow_hidden()
+                .whitespace_nowrap()
                 .px(px(6.))
                 .rounded(px(3.))
                 .cursor_pointer()
@@ -271,8 +273,9 @@ fn chip(
     div()
         .id(id)
         .flex_none()
-        .h(t.scaled(20.))
+        .h(t.scaled(22.))
         .overflow_hidden()
+        .whitespace_nowrap()
         .px(px(8.))
         .flex()
         .items_center()
@@ -347,8 +350,12 @@ pub fn narrow_bar<P: ListPanel>(
         chips.push(removable(
             "chip-author",
             div()
+                .min_w_0()
+                .whitespace_nowrap()
                 .truncate()
-                .child(format!("Author: {author}"))
+                .child(gitviber_ui::widgets::single_line(&format!(
+                    "Author: {author}"
+                )))
                 .into_any_element(),
             change(cx, |c, cx| c.set_author(None, cx)),
             &t,
@@ -435,7 +442,7 @@ pub fn removable(
         .flex_none()
         .items_center()
         .gap(px(4.))
-        .max_w(px(190.))
+        .max_w(t.scaled(190.))
         .pl(px(6.))
         .pr(px(2.))
         .rounded_full()
@@ -448,7 +455,7 @@ pub fn removable(
             div()
                 .id(id)
                 .flex_none()
-                .size(px(14.))
+                .size(t.scaled(14.))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -480,10 +487,18 @@ pub fn selected_labels<P: ListPanel>(labels: &[LabelItem], cx: &mut Context<P>) 
             id,
             div()
                 .flex()
+                .min_w_0()
+                .overflow_hidden()
                 .items_center()
                 .gap(px(4.))
                 .child(label_dot(l, &t))
-                .child(div().truncate().child(l.name.clone()))
+                .child(
+                    div()
+                        .min_w_0()
+                        .whitespace_nowrap()
+                        .truncate()
+                        .child(gitviber_ui::widgets::single_line(&l.name)),
+                )
                 .into_any_element(),
             change(cx, move |c, _| c.labels.retain(|m| m.name != name)),
             &t,
