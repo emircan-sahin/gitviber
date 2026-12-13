@@ -234,8 +234,10 @@ pub struct TerminalPanel {
     outside_reads: HashMap<u64, Task<()>>,
     /// The window hosting this panel (main window or a pop-out window).
     own_window: gpui::AnyWindowHandle,
-    /// Set when hosted in a pop-out window: the main window that owns the workspace.
+    /// Set when hosted in a pop-out window: the root main window that owns the workspace.
     source_window: Option<gpui::AnyWindowHandle>,
+    /// Set when hosted in a pop-out window: the root main `TerminalPanel` to dock back into.
+    source_panel: Option<WeakEntity<TerminalPanel>>,
     /// Set when the panel lives in a workspace: its project's worktree, Settings and theme.
     bound: Option<Bound>,
     /// The home folder it started in while no project was open, until the first one opens.
@@ -640,6 +642,7 @@ impl TerminalPanel {
             outside_reads: HashMap::new(),
             own_window: window.window_handle(),
             source_window: None,
+            source_panel: None,
             bound: None,
             home: None,
             recent: Vec::new(),
@@ -651,6 +654,7 @@ impl TerminalPanel {
     /// detached from another panel, preserving every PTY and agent session.
     fn from_detached(
         detached: DetachedTerminal,
+        source_panel: WeakEntity<TerminalPanel>,
         source_window: gpui::AnyWindowHandle,
         workspace: Option<WeakEntity<Workspace>>,
         window: &mut Window,
@@ -665,13 +669,34 @@ impl TerminalPanel {
             cx,
         );
         panel.source_window = Some(source_window);
+        panel.source_panel = Some(source_panel);
         panel.worktrees = detached.worktrees;
+        panel.recent = recent_projects(cx).to_vec();
+        let mut subscriptions = vec![
+            cx.observe_global::<Settings>(|this, cx| this.sync_look(cx)),
+            cx.observe_global::<AppTheme>(|this, cx| this.sync_look(cx)),
+            cx.observe_global::<gitviber_refs::store::Saved>(|_, cx| cx.notify()),
+            cx.observe_global::<gitviber_ui::UiState>(|this, cx| {
+                if recent_projects(cx) != this.recent.as_slice() {
+                    this.recent = recent_projects(cx).to_vec();
+                    cx.notify();
+                }
+            }),
+        ];
+        if gitviber_ui::has_core(cx) {
+            let events = gitviber_ui::CoreEvents::global(cx);
+            subscriptions.push(cx.subscribe_in(&events, window, |this, _, e, window, cx| {
+                this.on_core_event(e, window, cx)
+            }));
+        }
         if let Some(workspace) = workspace {
             panel.bound = Some(Bound {
                 workspace,
                 _project: Vec::new(),
-                _subscriptions: Vec::new(),
+                _subscriptions: subscriptions,
             });
+        } else {
+            panel._subscriptions.extend(subscriptions);
         }
         let weak = cx.weak_entity();
         let live = cx.default_global::<LivePanels>();
@@ -685,6 +710,8 @@ impl TerminalPanel {
             .active
             .filter(|id| panel.tabs.groups.iter().any(|g| g.id == *id))
             .or_else(|| panel.tabs.groups.first().map(|g| g.id));
+        let listed = panel.repo_worktrees(cx);
+        panel.read_outside(&listed, cx);
         panel.apply_dims(cx);
         panel.focus_active(window, cx);
         panel
@@ -735,7 +762,9 @@ impl TerminalPanel {
                 .map(|g| g.id);
         }
         if self.tabs.groups.is_empty() {
-            if let Some(ws) = self.workspace() {
+            if self.source_window.is_none()
+                && let Some(ws) = self.workspace()
+            {
                 ws.update(cx, |ws, cx| ws.set_open(Slot::Bottom, false, cx));
             }
             cx.emit(PanelEvent::Empty);
@@ -850,7 +879,9 @@ impl TerminalPanel {
         }
         let listed = self.worktrees.clone();
         self.read_outside(&listed, cx);
-        if let Some(ws) = self.workspace() {
+        if self.source_window.is_none()
+            && let Some(ws) = self.workspace()
+        {
             ws.update(cx, |ws, cx| ws.set_open(Slot::Bottom, true, cx));
         }
         self.apply_dims(cx);
@@ -864,10 +895,21 @@ impl TerminalPanel {
         let Some(detached) = self.detach_group_for_popout(gid, cx) else {
             return;
         };
-        let source = cx.weak_entity();
-        let source_window = window.window_handle();
+        let source = self
+            .source_panel
+            .clone()
+            .unwrap_or_else(|| cx.weak_entity());
+        let source_window = self.source_window.unwrap_or_else(|| window.window_handle());
+        let bounds_window = window.window_handle();
         let workspace = self.bound.as_ref().map(|b| b.workspace.clone());
-        popout::open(detached, source, source_window, workspace, cx);
+        popout::open(
+            detached,
+            source,
+            source_window,
+            bounds_window,
+            workspace,
+            cx,
+        );
     }
 
     /// Pops a single pane out into its own native window without restarting its PTY.
@@ -875,10 +917,21 @@ impl TerminalPanel {
         let Some(detached) = self.detach_pane_for_popout(pane, cx) else {
             return;
         };
-        let source = cx.weak_entity();
-        let source_window = window.window_handle();
+        let source = self
+            .source_panel
+            .clone()
+            .unwrap_or_else(|| cx.weak_entity());
+        let source_window = self.source_window.unwrap_or_else(|| window.window_handle());
+        let bounds_window = window.window_handle();
         let workspace = self.bound.as_ref().map(|b| b.workspace.clone());
-        popout::open(detached, source, source_window, workspace, cx);
+        popout::open(
+            detached,
+            source,
+            source_window,
+            bounds_window,
+            workspace,
+            cx,
+        );
     }
 
     /// Pops the currently active terminal tab out into its own window.
@@ -1606,8 +1659,13 @@ impl TerminalPanel {
         self.save_soon(cx);
         if last {
             self.set_maximized(false, cx);
-            if let Some(ws) = self.workspace() {
+            if self.source_window.is_none()
+                && let Some(ws) = self.workspace()
+            {
                 ws.update(cx, |ws, cx| ws.set_open(Slot::Bottom, false, cx));
+            }
+            if self.source_window.is_some() {
+                self.forget_saved_window(cx);
             }
             cx.emit(PanelEvent::Empty);
         }
@@ -1626,7 +1684,9 @@ impl TerminalPanel {
                 return;
             }
             if last {
-                if let Some(ws) = this.workspace() {
+                if this.source_window.is_none()
+                    && let Some(ws) = this.workspace()
+                {
                     ws.update(cx, |ws, cx| ws.focus_center(window, cx));
                 }
             } else {
@@ -1734,6 +1794,17 @@ impl TerminalPanel {
             .flat_map(|g| g.panes.clone())
             .collect();
         self.kill(ids, "the other terminals", window, cx);
+    }
+
+    /// Kills every pane in this panel, asking first if any command or agent is still running.
+    pub(super) fn kill_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ids: Vec<PaneId> = self.panes.keys().copied().collect();
+        let what = if ids.len() == 1 {
+            "this terminal"
+        } else {
+            "these terminals"
+        };
+        self.kill(ids, what, window, cx);
     }
 
     /// Ends every terminal: the workspace closed.
@@ -2012,6 +2083,9 @@ impl TerminalPanel {
     }
 
     fn set_maximized(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.source_window.is_some() {
+            return;
+        }
         if let Some(ws) = self.workspace() {
             ws.update(cx, |ws, cx| {
                 if ws.terminal_maximized() != on {
@@ -2436,7 +2510,7 @@ impl TerminalPanel {
                 .child(
                     div()
                         .px_0p5()
-                        .text_size(px(11.))
+                        .text_size(gpui::rems(0.6875))
                         .text_color(t.muted_foreground)
                         .child(format!("{at} / {n}")),
                 )
@@ -2467,8 +2541,11 @@ impl TerminalPanel {
                     }),
                 ),
         );
+        let docked = self.source_window.is_none();
+        let app_theme = cx.app_theme().clone();
         h_flex()
-            .h(px(TOOLBAR_HEIGHT))
+            .h(app_theme.scaled(TOOLBAR_HEIGHT))
+            .overflow_hidden()
             .flex_none()
             .items_stretch()
             .bg(t.panel)
@@ -2571,7 +2648,13 @@ impl TerminalPanel {
                             .disabled(!has)
                             .on_click(cx.listener(|this, _, w, cx| this.close_focused(w, cx))),
                     )
-                    .child(div().mx_0p5().h(px(16.)).w(px(1.)).bg(t.border_strong))
+                    .child(
+                        div()
+                            .mx_0p5()
+                            .h(app_theme.scaled(16.))
+                            .w(px(1.))
+                            .bg(t.border_strong),
+                    )
                     .children(pager)
                     .when(split, |d| {
                         d.child(
@@ -2591,80 +2674,88 @@ impl TerminalPanel {
                             .on_click(cx.listener(|this, _, w, cx| this.toggle_zoom(w, cx))),
                         )
                     })
-                    .when_some(self.workspace(), |d, ws| {
-                        let dock = ws.read(cx).terminal_dock();
-                        let ws_dock = ws.downgrade();
-                        let weak_pop = cx.entity().downgrade();
-                        let dock_icon = match dock {
-                            gitviber_ui::state::TerminalDock::Bottom => IconName::PanelBottom,
-                            gitviber_ui::state::TerminalDock::Right => IconName::PanelRight,
-                            gitviber_ui::state::TerminalDock::Left => IconName::PanelLeft,
-                        };
-                        d.child(
-                            Self::icon_button("terminal-dock", dock_icon, "Move terminal dock")
-                                .dropdown_menu(move |menu, _, _| {
-                                    let opt = |label: &'static str,
-                                               target: gitviber_ui::state::TerminalDock| {
-                                        let ws = ws_dock.clone();
-                                        PopupMenuItem::new(label)
-                                            .checked(dock == target)
-                                            .on_click(move |_, _, cx| {
-                                                let _ = ws.update(cx, |ws, cx| {
-                                                    ws.set_terminal_dock(target, cx);
-                                                });
+                    .when(docked, |d| {
+                        d.when_some(self.workspace(), |d, ws| {
+                            let dock = ws.read(cx).terminal_dock();
+                            let ws_dock = ws.downgrade();
+                            let weak_pop = cx.entity().downgrade();
+                            let dock_icon = match dock {
+                                gitviber_ui::state::TerminalDock::Bottom => IconName::PanelBottom,
+                                gitviber_ui::state::TerminalDock::Right => IconName::PanelRight,
+                                gitviber_ui::state::TerminalDock::Left => IconName::PanelLeft,
+                            };
+                            d.child(
+                                Self::icon_button("terminal-dock", dock_icon, "Move terminal dock")
+                                    .dropdown_menu(move |menu, _, _| {
+                                        let opt = |label: &'static str,
+                                                   target: gitviber_ui::state::TerminalDock| {
+                                            let ws = ws_dock.clone();
+                                            PopupMenuItem::new(label)
+                                                .checked(dock == target)
+                                                .on_click(move |_, _, cx| {
+                                                    let _ = ws.update(cx, |ws, cx| {
+                                                        ws.set_terminal_dock(target, cx);
+                                                    });
+                                                })
+                                        };
+                                        let weak_pop = weak_pop.clone();
+                                        menu.label("Dock position")
+                                            .item(opt(
+                                                "Bottom",
+                                                gitviber_ui::state::TerminalDock::Bottom,
+                                            ))
+                                            .item(opt(
+                                                "Right",
+                                                gitviber_ui::state::TerminalDock::Right,
+                                            ))
+                                            .item(opt(
+                                                "Left",
+                                                gitviber_ui::state::TerminalDock::Left,
+                                            ))
+                                            .when(has, |m| {
+                                                m.separator().item(
+                                                    PopupMenuItem::new("Pop Out to Window")
+                                                        .icon(IconName::SquareArrowOutUpRight)
+                                                        .on_click(move |_, window, cx| {
+                                                            let _ =
+                                                                weak_pop.update(cx, |this, cx| {
+                                                                    this.pop_out_active(window, cx);
+                                                                });
+                                                        }),
+                                                )
                                             })
-                                    };
-                                    let weak_pop = weak_pop.clone();
-                                    menu.label("Dock position")
-                                        .item(opt(
-                                            "Bottom",
-                                            gitviber_ui::state::TerminalDock::Bottom,
-                                        ))
-                                        .item(opt("Right", gitviber_ui::state::TerminalDock::Right))
-                                        .item(opt("Left", gitviber_ui::state::TerminalDock::Left))
-                                        .when(has, |m| {
-                                            m.separator().item(
-                                                PopupMenuItem::new("Pop Out to Window")
-                                                    .icon(IconName::SquareArrowOutUpRight)
-                                                    .on_click(move |_, window, cx| {
-                                                        let _ = weak_pop.update(cx, |this, cx| {
-                                                            this.pop_out_active(window, cx);
-                                                        });
-                                                    }),
-                                            )
-                                        })
-                                }),
+                                    }),
+                            )
+                        })
+                        .child(
+                            Self::icon_button(
+                                "maximize",
+                                if self.maximized {
+                                    IconName::Minimize2
+                                } else {
+                                    IconName::Maximize2
+                                },
+                                if self.maximized {
+                                    "Exit maximized terminal"
+                                } else {
+                                    "Maximize terminal"
+                                },
+                            )
+                            .on_click(cx.listener(|this, _, w, cx| this.toggle_maximize(w, cx))),
                         )
-                    })
-                    .child(
-                        Self::icon_button(
-                            "maximize",
-                            if self.maximized {
-                                IconName::Minimize2
-                            } else {
-                                IconName::Maximize2
-                            },
-                            if self.maximized {
-                                "Exit maximized terminal"
-                            } else {
-                                "Maximize terminal"
-                            },
+                        .child(
+                            Self::icon_button("hide", IconName::ChevronDown, "Hide terminal")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    if let Some(ws) = this.workspace() {
+                                        ws.update(cx, |ws, cx| {
+                                            ws.set_open(Slot::Bottom, false, cx);
+                                            ws.focus_center(window, cx);
+                                        });
+                                    }
+                                    cx.emit(PanelEvent::Hide);
+                                })),
                         )
-                        .on_click(cx.listener(|this, _, w, cx| this.toggle_maximize(w, cx))),
-                    )
-                    .child(
-                        Self::icon_button("hide", IconName::ChevronDown, "Hide terminal").on_click(
-                            cx.listener(|this, _, window, cx| {
-                                if let Some(ws) = this.workspace() {
-                                    ws.update(cx, |ws, cx| {
-                                        ws.set_open(Slot::Bottom, false, cx);
-                                        ws.focus_center(window, cx);
-                                    });
-                                }
-                                cx.emit(PanelEvent::Hide);
-                            }),
-                        ),
-                    ),
+                    }),
             )
             .into_any_element()
     }
@@ -2784,14 +2875,15 @@ impl TerminalPanel {
             .flex()
             .flex_none()
             .h_full()
-            .max_w(px(256.))
+            .max_w(cx.app_theme().scaled(256.))
+            .overflow_hidden()
             .items_center()
             .gap_1p5()
             .pl_3()
             .pr_1p5()
             .border_r_1()
             .border_color(t.border)
-            .text_size(px(12.))
+            .text_size(gpui::rems(0.75))
             .cursor_pointer()
             // The open tab is the panes' own surface with no line under it, so it reads as part
             // of them; the others sit back on the strip, over its bottom line.
@@ -2883,19 +2975,22 @@ impl TerminalPanel {
             .child(match renaming {
                 Some(input) => Self::rename_field(&input, 140.),
                 None => div()
+                    .min_w_0()
+                    .whitespace_nowrap()
                     .truncate()
                     .when(active, |d| d.font_weight(medium))
-                    .child(title)
+                    .child(gitviber_ui::widgets::single_line(&title))
                     .into_any_element(),
             })
             .when_some(aside, |d, b| {
                 d.child(
                     div()
                         .min_w_0()
+                        .whitespace_nowrap()
                         .truncate()
-                        .text_size(px(10.5))
+                        .text_size(gpui::rems(0.65625))
                         .text_color(t.subtle)
-                        .child(b),
+                        .child(gitviber_ui::widgets::single_line(&b)),
                 )
             })
             .children(dots)
@@ -3318,11 +3413,12 @@ impl TerminalPanel {
             .collect();
         let can_detach = g.is_some_and(|g| g.panes.len() > 1);
         let weak_menu = weak.clone();
+        let header_h = cx.app_theme().scaled(HEADER_HEIGHT);
         h_flex()
             .id(("pane-header", id))
             .group("pane-header")
             .relative()
-            .h(px(HEADER_HEIGHT))
+            .h(header_h)
             .min_w_0()
             .overflow_hidden()
             .flex_none()
@@ -3333,7 +3429,7 @@ impl TerminalPanel {
             .border_b_1()
             .border_color(t.border)
             .bg(t.panel)
-            .text_size(px(11.5))
+            .text_size(gpui::rems(0.71875))
             .cursor_pointer()
             .when(renaming.is_none(), |d| {
                 d.on_drag(dragged_pane, |p, _, _, cx| cx.new(|_| p.clone()))
@@ -3366,7 +3462,7 @@ impl TerminalPanel {
                     .flex_none()
                     .rounded_sm()
                     .px_1()
-                    .text_size(px(10.))
+                    .text_size(gpui::rems(0.625))
                     .when(focused, |d| {
                         d.bg(t.primary).text_color(t.primary_foreground)
                     })
@@ -3379,13 +3475,14 @@ impl TerminalPanel {
                 Some(input) => Self::rename_field(&input, 180.),
                 None => div()
                     .min_w_0()
+                    .whitespace_nowrap()
                     .truncate()
                     .text_color(if focused {
                         t.foreground
                     } else {
                         t.muted_foreground
                     })
-                    .child(title)
+                    .child(gitviber_ui::widgets::single_line(&title))
                     .into_any_element(),
             })
             .children(self.look_of_pane(id).map(|l| attention::look_dot(l, cx)))
