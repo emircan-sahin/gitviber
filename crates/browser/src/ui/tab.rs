@@ -429,8 +429,10 @@ impl BrowserTab {
         tab
     }
 
-    /// Re-binds window-scoped subscriptions (address bar, page focus/blur, hub, workspace draw)
-    /// when a live BrowserTab moves between windows (Pop-Out / Dock-Back).
+    /// Re-binds window-scoped subscriptions (address bar, page focus/blur, hub, workspace draw,
+    /// the open find box, Ask box and Responsive size fields, Linux's frames) when a live
+    /// BrowserTab moves between windows (Pop-Out / Dock-Back): bound to a window that closed,
+    /// they'd stop firing, and while it's open they'd answer in the wrong one.
     pub(super) fn bind_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let id = window.window_handle().window_id();
         if self.bound_window == id {
@@ -438,6 +440,34 @@ impl BrowserTab {
         }
         self.bound_window = id;
         self.install_window_subs(window, cx);
+        self.rebind_inputs(window, cx);
+        self.rebind_live(window, cx);
+    }
+
+    /// The find box's, the Ask box's and Responsive's fields' events, from `window` on.
+    fn rebind_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(input) = self.find.as_ref().map(|f| f.input.clone()) {
+            let events = cx.subscribe_in(&input, window, Self::on_find_input);
+            if let Some(f) = self.find.as_mut() {
+                f._events = events;
+            }
+        }
+        if let Some(input) = self.ask.as_ref().map(|a| a.input.clone()) {
+            let events = cx.subscribe_in(&input, window, Self::on_ask_input);
+            if let Some(a) = self.ask.as_mut() {
+                a._events = events;
+            }
+        }
+        if let Some((w, h)) = self
+            .size_fields
+            .as_ref()
+            .map(|f| (f.w.clone(), f.h.clone()))
+        {
+            let events = Self::size_field_events(&w, &h, window, cx);
+            if let Some(f) = self.size_fields.as_mut() {
+                f._events = events;
+            }
+        }
     }
 
     fn install_window_subs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -518,6 +548,10 @@ impl BrowserTab {
         self.set_restoring(None, cx);
         self.drop_live(cx);
         let id = self.saved.id.clone();
+        placer::forget(&id, cx);
+        if super::take_explicitly_closed(&id, cx) {
+            return;
+        }
         let key = self.key();
         let agents = self
             .page_info(cx)
@@ -531,7 +565,6 @@ impl BrowserTab {
             // Its window closed: an agent's tab stays with its pane.
             None => !agents,
         };
-        placer::forget(&id, cx);
         if !closed {
             crate::hide(&id, false);
             return;
@@ -709,21 +742,7 @@ impl BrowserTab {
                 cx.new(|cx| InputState::new(window, cx).default_value(text(n)))
             };
             let (w, h) = (field(size.0, cx), field(size.1, cx));
-            let take = |side: usize| {
-                move |this: &mut Self,
-                      _: &Entity<InputState>,
-                      e: &InputEvent,
-                      window: &mut Window,
-                      cx: &mut Context<Self>| {
-                    if matches!(e, InputEvent::PressEnter { .. } | InputEvent::Blur) {
-                        this.take_size(side, window, cx);
-                    }
-                }
-            };
-            let events = [
-                cx.subscribe_in(&w, window, take(0)),
-                cx.subscribe_in(&h, window, take(1)),
-            ];
+            let events = Self::size_field_events(&w, &h, window, cx);
             self.size_fields = Some(SizeFields {
                 w,
                 h,
@@ -741,6 +760,30 @@ impl BrowserTab {
             h.update(cx, |i, cx| i.set_value(text(size.1), window, cx));
         }
         Some((f.w.clone(), f.h.clone()))
+    }
+
+    /// Responsive's Width and Height taken on ↵ or leaving the field, in `window`.
+    fn size_field_events(
+        w: &Entity<InputState>,
+        h: &Entity<InputState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> [Subscription; 2] {
+        let take = |side: usize| {
+            move |this: &mut Self,
+                  _: &Entity<InputState>,
+                  e: &InputEvent,
+                  window: &mut Window,
+                  cx: &mut Context<Self>| {
+                if matches!(e, InputEvent::PressEnter { .. } | InputEvent::Blur) {
+                    this.take_size(side, window, cx);
+                }
+            }
+        };
+        [
+            cx.subscribe_in(w, window, take(0)),
+            cx.subscribe_in(h, window, take(1)),
+        ]
     }
 
     /// A side typed in, kept within Responsive's bounds; anything else shows the size again.
@@ -1006,8 +1049,15 @@ impl BrowserTab {
         }
     }
 
+    /// The workspace hosting this tab in `window`, or `None` while popped out into its own window.
+    pub(super) fn docked_workspace(&self, window: &Window, cx: &App) -> Option<Entity<Workspace>> {
+        let ws = self.workspace.upgrade()?;
+        let in_window = Workspace::for_window(window, cx)?;
+        (in_window == ws && ws.read(cx).has_tab(&self.key())).then_some(ws)
+    }
+
     fn toast(&self, toast: Toast, window: &mut Window, cx: &mut App) {
-        match self.workspace.upgrade() {
+        match self.docked_workspace(window, cx) {
             Some(ws) => ws.update(cx, |ws, cx| ws.toast(toast, cx)),
             None => toast.show(window, cx),
         }
@@ -1188,12 +1238,7 @@ impl BrowserTab {
         self.page_had_keys = false;
         if self.find.is_none() {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find in page"));
-            let events =
-                cx.subscribe_in(&input, window, |this, _, e: &InputEvent, _, cx| match e {
-                    InputEvent::Change => this.run_find(false, cx),
-                    InputEvent::PressEnter { shift, .. } => this.run_find(*shift, cx),
-                    _ => {}
-                });
+            let events = cx.subscribe_in(&input, window, Self::on_find_input);
             self.find = Some(Find {
                 input,
                 match_case: false,
@@ -1210,6 +1255,20 @@ impl BrowserTab {
             });
         }
         cx.notify();
+    }
+
+    fn on_find_input(
+        &mut self,
+        _: &Entity<InputState>,
+        e: &InputEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match e {
+            InputEvent::Change => self.run_find(false, cx),
+            InputEvent::PressEnter { shift, .. } => self.run_find(*shift, cx),
+            _ => {}
+        }
     }
 
     /// The next match (⌘G), or the one before; with nothing to find yet, the box.
@@ -1394,18 +1453,7 @@ impl BrowserTab {
                 .submit_on_enter(true)
                 .auto_grow(3, 16)
         });
-        let events = cx.subscribe_in(&input, window, |this, input, e: &InputEvent, window, cx| {
-            match e {
-                // ↵ asks a question; without one, Skip is the button.
-                InputEvent::PressEnter { shift: false, .. }
-                    if !input.read(cx).value().trim().is_empty() =>
-                {
-                    this.send_ask(true, window, cx)
-                }
-                InputEvent::Change => cx.notify(),
-                _ => {}
-            }
-        });
+        let events = cx.subscribe_in(&input, window, Self::on_ask_input);
         input.update(cx, |i, cx| i.focus(window, cx));
         let last = super::store::ask_model(cx);
         let model = super::ask::model_choices(last.as_deref(), cx);
@@ -1419,6 +1467,25 @@ impl BrowserTab {
             _events: events,
         });
         cx.notify();
+    }
+
+    fn on_ask_input(
+        &mut self,
+        input: &Entity<TextareaState>,
+        e: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match e {
+            // ↵ asks a question; without one, Skip is the button.
+            InputEvent::PressEnter { shift: false, .. }
+                if !input.read(cx).value().trim().is_empty() =>
+            {
+                self.send_ask(true, window, cx)
+            }
+            InputEvent::Change => cx.notify(),
+            _ => {}
+        }
     }
 
     /// The model picked to ask with, remembered for the next question of a page.
