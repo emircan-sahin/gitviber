@@ -814,7 +814,9 @@ impl TerminalPanel {
             return;
         }
         window.activate_window();
-        if let Some(ws) = self.workspace() {
+        if self.source_window.is_none()
+            && let Some(ws) = self.workspace()
+        {
             ws.update(cx, |ws, cx| ws.set_open(Slot::Bottom, true, cx));
         }
         if let Some(g) = self.tabs.groups.iter_mut().find(|g| g.panes.contains(&id))

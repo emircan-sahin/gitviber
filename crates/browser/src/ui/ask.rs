@@ -3,10 +3,10 @@
 //! them on the clipboard, as the guided review's Ask Agent does.
 
 use gitviber_core::api;
-use gitviber_terminal::{run_in_new_tab, window_panel, TerminalPane};
+use gitviber_terminal::{all_ptys_in, run_in_new_tab};
 use gitviber_ui::settings::AgentPreset;
 use gitviber_ui::workspace::{Toast, Workspace};
-use gpui::{App, AppContext as _, ClipboardItem, Entity, Window};
+use gpui::{App, AppContext as _, ClipboardItem, Window};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -17,17 +17,10 @@ fn toast(toast: Toast, window: &mut Window, cx: &mut App) {
     }
 }
 
-/// The terminals of the window open in `root`, by their pty: what the ports menu reads.
-pub fn ptys_in(root: &str, window: &mut Window, cx: &mut App) -> Vec<u32> {
-    let Some(panel) = window_panel(window, cx, false) else {
-        return Vec::new();
-    };
-    let panes: Vec<Entity<TerminalPane>> = panel.read(cx).panes().cloned().collect();
-    panes
-        .iter()
-        .filter(|p| p.read(cx).cwd().starts_with(root))
-        .filter_map(|p| p.read(cx).pty_id())
-        .collect()
+/// All live terminals open in `root` across docked and popped-out windows: what the ports menu
+/// reads (works in both main and popped-out browser tabs).
+pub fn ptys_in(root: &str, _window: &mut Window, cx: &mut App) -> Vec<u32> {
+    all_ptys_in(root, cx)
 }
 
 /// Claude Code's own names for its newest models of each size; Settings takes any id.

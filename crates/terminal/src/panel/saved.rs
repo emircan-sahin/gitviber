@@ -686,6 +686,16 @@ impl TerminalPanel {
     /// The app quits: agents looked up as they are now (one that exited since the last round
     /// isn't resumed; one whose shell the app already ended keeps what was known), every changed
     /// pane saved, all of it written before the process goes.
+    /// Drops this panel's entry from the session store when all its panes have docked back into
+    /// another window or closed, preventing duplicate tabs on the next launch.
+    pub(super) fn forget_saved_window(&self, cx: &mut App) {
+        if let Some(store) = cx.try_global::<Store>()
+            && store.windows.contains_key(&self.save_key)
+        {
+            cx.global_mut::<Store>().windows.remove(&self.save_key);
+        }
+    }
+
     pub(super) fn save_at_quit(&mut self, cx: &mut Context<Self>) {
         let ids: Vec<(PaneId, u32)> = self
             .panes

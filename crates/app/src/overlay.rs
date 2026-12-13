@@ -94,7 +94,9 @@ fn fixed() -> Vec<Group> {
 /// The focused part's own categories, listed first while it has focus.
 fn first_for(part: Option<Part>) -> &'static [Category] {
     match part {
-        Some(Part::Center) => &[Category::Review, Category::Diff, Category::Editor],
+        Some(Part::Center | Part::Secondary) => {
+            &[Category::Review, Category::Diff, Category::Editor]
+        }
         Some(Part::Slot(Slot::Left)) => &[Category::Git, Category::Review],
         Some(Part::Slot(Slot::Right)) => &[Category::Explorer],
         Some(Part::Slot(Slot::Bottom)) => &[Category::Terminal],

@@ -695,6 +695,73 @@ impl BrowserTab {
             )
             .child(sessions_menu)
             .child(ports_menu)
+            .when_some(self.workspace.upgrade(), |bar, ws| {
+                let key: SharedString = self.key().into();
+                let in_secondary = ws.read(cx).secondary_tabs().get(&key).is_some();
+                let ws_weak = ws.downgrade();
+                bar.child(
+                    icon_button("browser-layout", IconName::Columns2, "Move browser tab")
+                        .dropdown_menu(move |menu, _, _| {
+                            let ws_r = ws_weak.clone();
+                            let ws_b = ws_weak.clone();
+                            let ws_m = ws_weak.clone();
+                            let k_r = key.clone();
+                            let k_b = key.clone();
+                            let k_m = key.clone();
+                            menu.label("Dock & Split")
+                                .item(
+                                    PopupMenuItem::new("Split Right")
+                                        .icon(IconName::Columns2)
+                                        .on_click(move |_, window, cx| {
+                                            let _ = ws_r.update(cx, |ws, cx| {
+                                                ws.move_tab_to_secondary(
+                                                    &k_r,
+                                                    Some(gitviber_ui::state::SplitAxis::Right),
+                                                    window,
+                                                    cx,
+                                                );
+                                            });
+                                        }),
+                                )
+                                .item(
+                                    PopupMenuItem::new("Split Down")
+                                        .icon(IconName::Rows2)
+                                        .on_click(move |_, window, cx| {
+                                            let _ = ws_b.update(cx, |ws, cx| {
+                                                ws.move_tab_to_secondary(
+                                                    &k_b,
+                                                    Some(gitviber_ui::state::SplitAxis::Bottom),
+                                                    window,
+                                                    cx,
+                                                );
+                                            });
+                                        }),
+                                )
+                                .when(in_secondary, |m| {
+                                    m.item(
+                                        PopupMenuItem::new("Move to Main Area")
+                                            .icon(IconName::ArrowLeft)
+                                            .on_click(move |_, window, cx| {
+                                                let _ = ws_m.update(cx, |ws, cx| {
+                                                    ws.move_tab_to_primary(&k_m, window, cx);
+                                                });
+                                            }),
+                                    )
+                                })
+                                .separator()
+                                .item(
+                                    PopupMenuItem::new("Pop Out to Window")
+                                        .icon(IconName::SquareArrowOutUpRight)
+                                        .on_click(|_, window, cx| {
+                                            window.dispatch_action(
+                                                Box::new(gitviber_ui::actions::tab::PopOut),
+                                                cx,
+                                            );
+                                        }),
+                                )
+                        }),
+                )
+            })
             .child(
                 icon_button("external", IconName::ExternalLink, "Open in Browser")
                     .disabled(current == BLANK)
@@ -1720,6 +1787,7 @@ impl BrowserTab {
 
 impl Render for BrowserTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.bind_window(window, cx);
         self.ensure_made(window, cx);
         let t = cx.app_theme().clone();
         let picking = self.picking;

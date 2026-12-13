@@ -11,7 +11,10 @@ use crate::Event;
 use gitviber_core::Event as CoreEvent;
 use gitviber_ui::workspace::{selection_key, Selection, Toast, Workspace};
 use gitviber_ui::{CoreEvents, Settings};
-use gpui::{AnyWindowHandle, App, AppContext as _, Entity, Global, Subscription, Task, Window};
+use gpui::{
+    AnyView, AnyWindowHandle, App, AppContext as _, Entity, Global, Subscription, Task, WeakEntity,
+    Window,
+};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -44,23 +47,104 @@ fn workspace_of(root: &str, cx: &mut App) -> Option<(AnyWindowHandle, Entity<Wor
     })
 }
 
-/// The window and the tab view showing page `id`, when one is built.
-fn tab_of(
-    id: &str,
+/// Popped-out browser tabs tracked weakly so popups, agent commands, handoffs and notification
+/// clicks continue to find them while hosted outside the main Workspace.
+struct PopoutEntry {
+    id: String,
+    window: AnyWindowHandle,
+    main_window: AnyWindowHandle,
+    workspace: WeakEntity<Workspace>,
+    tab: WeakEntity<BrowserTab>,
+}
+
+#[derive(Default)]
+struct PopoutTabs(Vec<PopoutEntry>);
+
+impl Global for PopoutTabs {}
+
+/// Registers a popped-out tab if it is a `BrowserTab` (key `browser::<id>`).
+pub fn register_popout_tab(
+    tab_key: &str,
+    window: AnyWindowHandle,
+    main_window: AnyWindowHandle,
+    workspace: WeakEntity<Workspace>,
+    view: Option<AnyView>,
     cx: &mut App,
-) -> Option<(
-    AnyWindowHandle,
-    Entity<Workspace>,
-    Option<Entity<BrowserTab>>,
-)> {
+) {
+    let Some(id) = tab_key.strip_prefix("browser::") else {
+        return;
+    };
+    let Some(tab) = view.and_then(|v| v.downcast::<BrowserTab>().ok()) else {
+        return;
+    };
+    let list = &mut cx.default_global::<PopoutTabs>().0;
+    list.retain(|e| e.id != id && e.tab.upgrade().is_some());
+    list.push(PopoutEntry {
+        id: id.to_string(),
+        window,
+        main_window,
+        workspace,
+        tab: tab.downgrade(),
+    });
+}
+
+/// Unregisters a popped-out browser tab on dock-back or close.
+pub fn unregister_popout_tab(tab_key: &str, cx: &mut App) {
+    let Some(id) = tab_key.strip_prefix("browser::") else {
+        return;
+    };
+    if let Some(list) = cx.try_global::<PopoutTabs>() {
+        let _ = list;
+        cx.global_mut::<PopoutTabs>()
+            .0
+            .retain(|e| e.id != id && e.tab.upgrade().is_some());
+    }
+}
+
+enum TabHost {
+    Workspace {
+        window: AnyWindowHandle,
+        workspace: Entity<Workspace>,
+        view: Option<Entity<BrowserTab>>,
+    },
+    Popout {
+        window: AnyWindowHandle,
+        main_window: AnyWindowHandle,
+        workspace: Option<Entity<Workspace>>,
+        view: Entity<BrowserTab>,
+    },
+}
+
+/// The host window and tab view showing page `id`, whether docked in a Workspace or popped out.
+fn tab_of(id: &str, cx: &mut App) -> Option<TabHost> {
     let key = key_of(id);
-    workspaces(cx).into_iter().find_map(|(w, ws)| {
-        let entry = ws.read(cx).tabs().get(&key)?;
+    if let Some(found) = workspaces(cx).into_iter().find_map(|(w, ws)| {
+        let entry = ws.read(cx).find_tab(&key)?;
         let view = entry
             .item
             .handle()
             .and_then(|h| h.view().downcast::<BrowserTab>().ok());
-        Some((w, ws.clone(), view))
+        Some(TabHost::Workspace {
+            window: w,
+            workspace: ws,
+            view,
+        })
+    }) {
+        return Some(found);
+    }
+    cx.try_global::<PopoutTabs>().and_then(|tabs| {
+        tabs.0.iter().find_map(|e| {
+            if e.id != id {
+                return None;
+            }
+            let view = e.tab.upgrade()?;
+            Some(TabHost::Popout {
+                window: e.window,
+                main_window: e.main_window,
+                workspace: e.workspace.upgrade(),
+                view,
+            })
+        })
     })
 }
 
@@ -135,9 +219,16 @@ pub(super) fn workspace_event(event: Event, cx: &mut App) {
             let Ok(Id { id }) = serde_json::from_value(event.payload) else {
                 return;
             };
-            if let Some((_, ws, _)) = tab_of(&id, cx) {
-                // Closed for good: its page can't come back as it was.
-                ws.update(cx, |ws, cx| ws.force_close_tabs(&[key_of(&id).into()], cx));
+            match tab_of(&id, cx) {
+                Some(TabHost::Workspace { workspace, .. }) => {
+                    // Closed for good: its page can't come back as it was.
+                    workspace.update(cx, |ws, cx| ws.force_close_tabs(&[key_of(&id).into()], cx));
+                }
+                Some(TabHost::Popout { window, .. }) => {
+                    unregister_popout_tab(&key_of(&id), cx);
+                    let _ = window.update(cx, |_, window, _| window.remove_window());
+                }
+                None => {}
             }
             if let Some(hub) = Hub::global(cx) {
                 hub.update(cx, |hub, _| hub.forget(&id));
@@ -152,7 +243,18 @@ pub(super) fn workspace_event(event: Event, cx: &mut App) {
             let Ok(d) = serde_json::from_value::<Device>(event.payload) else {
                 return;
             };
-            if let Some((w, _, Some(tab))) = tab_of(&d.id, cx) {
+            let found = match tab_of(&d.id, cx) {
+                Some(TabHost::Workspace {
+                    window,
+                    view: Some(tab),
+                    ..
+                })
+                | Some(TabHost::Popout {
+                    window, view: tab, ..
+                }) => Some((window, tab)),
+                _ => None,
+            };
+            if let Some((w, tab)) = found {
                 let _ = w.update(cx, |_, window, cx| {
                     tab.update(cx, |tab, cx| tab.set_device(d.device, window, cx))
                 });
@@ -167,7 +269,18 @@ pub(super) fn workspace_event(event: Event, cx: &mut App) {
             let Ok(s) = serde_json::from_value::<Shown>(event.payload) else {
                 return;
             };
-            if let Some((w, _, Some(tab))) = tab_of(&s.id, cx) {
+            let found = match tab_of(&s.id, cx) {
+                Some(TabHost::Workspace {
+                    window,
+                    view: Some(tab),
+                    ..
+                })
+                | Some(TabHost::Popout {
+                    window, view: tab, ..
+                }) => Some((window, tab)),
+                _ => None,
+            };
+            if let Some((w, tab)) = found {
                 let _ = w.update(cx, |_, window, cx| {
                     tab.update(cx, |tab, cx| tab.set_scheme(s.dark, window, cx))
                 });
@@ -183,14 +296,25 @@ pub(super) fn workspace_event(event: Event, cx: &mut App) {
             let Ok(i) = serde_json::from_value::<Inspector>(event.payload) else {
                 return;
             };
-            match tab_of(&i.id, cx) {
-                Some((w, _, Some(tab))) => {
+            let found = match tab_of(&i.id, cx) {
+                Some(TabHost::Workspace {
+                    window,
+                    view: Some(tab),
+                    ..
+                })
+                | Some(TabHost::Popout {
+                    window, view: tab, ..
+                }) => Some((window, tab)),
+                _ => None,
+            };
+            match found {
+                Some((w, tab)) => {
                     let _ = w.update(cx, |_, window, cx| {
                         tab.update(cx, |tab, cx| tab.set_inspector(i.inspector, window, cx))
                     });
                 }
                 // Its tab went first: nothing would show it.
-                _ => {
+                None => {
                     if let Some(inspector) = i.inspector {
                         crate::close(&inspector);
                     }
@@ -230,16 +354,18 @@ pub(super) fn workspace_event(event: Event, cx: &mut App) {
     }
 }
 
-/// The window whose terminal has pane `pty`.
+/// The workspace whose terminal has pane `pty` (including popped-out terminal windows).
 fn workspace_with_pane(pty: u32, cx: &mut App) -> Option<(AnyWindowHandle, Entity<Workspace>)> {
-    workspaces(cx).into_iter().find(|(w, _)| {
-        w.update(cx, |_, window, cx| {
-            gitviber_terminal::window_panel(window, cx, false).is_some_and(|panel| {
-                let panel = panel.read(cx);
-                panel.panes().any(|p| p.read(cx).pty_id() == Some(pty))
+    gitviber_terminal::workspace_of_pty(pty, cx).or_else(|| {
+        workspaces(cx).into_iter().find(|(w, _)| {
+            w.update(cx, |_, window, cx| {
+                gitviber_terminal::window_panel(window, cx, false).is_some_and(|panel| {
+                    let panel = panel.read(cx);
+                    panel.panes().any(|p| p.read(cx).pty_id() == Some(pty))
+                })
             })
+            .unwrap_or(false)
         })
-        .unwrap_or(false)
     })
 }
 
@@ -303,18 +429,36 @@ fn handoff_agent_tab(
     reason: Option<String>,
     cx: &mut App,
 ) {
-    let target = tab_of(&id, cx).map(|(w, ws, _)| (w, ws, true)).or_else(|| {
-        workspace_of(&root, cx)
+    let toast_body = reason
+        .clone()
+        .unwrap_or_else(|| "An agent handed this browser tab to you.".into());
+    if let Some(TabHost::Popout { window, .. }) = tab_of(&id, cx) {
+        let active = window
+            .update(cx, |_, window, cx| {
+                window.activate_window();
+                Toast::info(toast_body)
+                    .title("Browser tab needs your input")
+                    .show(window, cx);
+                window.is_window_active()
+            })
+            .unwrap_or(false);
+        if !active {
+            notify_desktop(&id, reason.as_deref(), cx);
+        }
+        return;
+    }
+    let target = match tab_of(&id, cx) {
+        Some(TabHost::Workspace {
+            window, workspace, ..
+        }) => Some((window, workspace, true)),
+        _ => workspace_of(&root, cx)
             .or_else(|| workspace_with_pane(pty, cx))
-            .map(|(w, ws)| (w, ws, false))
-    });
+            .map(|(w, ws)| (w, ws, false)),
+    };
     let Some((w, ws, already_in_ws)) = target else {
         notify_desktop(&id, reason.as_deref(), cx);
         return;
     };
-    let toast_body = reason
-        .clone()
-        .unwrap_or_else(|| "An agent handed this browser tab to you.".into());
     let key = key_of(&id);
     let active = w
         .update(cx, |_, window, cx| {
@@ -377,18 +521,29 @@ fn notify_desktop(id: &str, reason: Option<&str>, cx: &mut App) {
 /// A popup of a user's tab joins its opener's workspace beside it and comes forward, as a browser
 /// does; light or dark as the opener shows (a device's user agent would load it again).
 fn open_popup(id: String, opener: String, url: String, cx: &mut App) {
-    let Some((w, ws, _)) = tab_of(&opener, cx) else {
-        // Its opener went before the tab could be made: nothing would ever show or close it.
-        crate::close(&id);
-        return;
+    let (w, ws, scheme, beside) = match tab_of(&opener, cx) {
+        Some(TabHost::Workspace {
+            window, workspace, ..
+        }) => {
+            let scheme = workspace
+                .read(cx)
+                .find_tab(&key_of(&opener))
+                .and_then(|t| t.item.selection())
+                .and_then(Saved::of)
+                .and_then(|s| s.scheme);
+            (window, workspace, scheme, Some(key_of(&opener)))
+        }
+        Some(TabHost::Popout {
+            main_window,
+            workspace: Some(workspace),
+            ..
+        }) => (main_window, workspace, None, None),
+        _ => {
+            // Its opener went before the tab could be made: nothing would ever show or close it.
+            crate::close(&id);
+            return;
+        }
     };
-    let scheme = ws
-        .read(cx)
-        .tabs()
-        .get(&key_of(&opener))
-        .and_then(|t| t.item.selection())
-        .and_then(Saved::of)
-        .and_then(|s| s.scheme);
     let selection = Selection::Browser {
         id,
         url,
@@ -397,9 +552,12 @@ fn open_popup(id: String, opener: String, url: String, cx: &mut App) {
         zoom: None,
         scheme: scheme.map(|s| if s == Scheme::Dark { "dark" } else { "light" }.to_string()),
     };
-    let beside = key_of(&opener).into();
     let _ = w.update(cx, |_, window, cx| {
-        ws.update(cx, |ws, cx| ws.open_beside(selection, beside, window, cx))
+        ws.update(cx, |ws, cx| match beside {
+            Some(key) => ws.open_beside(selection, key.into(), window, cx),
+            None => ws.open(selection, false, window, cx),
+        });
+        window.activate_window();
     });
 }
 
@@ -536,17 +694,25 @@ pub(super) fn watch(cx: &mut App) {
                 }
                 CoreEvent::NotificationClick(Some(target)) => {
                     if let Some(id) = target.strip_prefix("browser:") {
-                        if let Some((w, ws, _)) = tab_of(id, cx) {
-                            let key = key_of(id);
-                            let _ = w.update(cx, |_, window, cx| {
-                                window.activate_window();
-                                ws.update(cx, |ws, cx| {
-                                    if ws.terminal_maximized() {
-                                        ws.set_terminal_maximized(false, cx);
-                                    }
-                                    ws.activate_tab(&key, window, cx);
+                        match tab_of(id, cx) {
+                            Some(TabHost::Workspace {
+                                window, workspace, ..
+                            }) => {
+                                let key = key_of(id);
+                                let _ = window.update(cx, |_, window, cx| {
+                                    window.activate_window();
+                                    workspace.update(cx, |ws, cx| {
+                                        if ws.terminal_maximized() {
+                                            ws.set_terminal_maximized(false, cx);
+                                        }
+                                        ws.activate_tab(&key, window, cx);
+                                    });
                                 });
-                            });
+                            }
+                            Some(TabHost::Popout { window, .. }) => {
+                                let _ = window.update(cx, |_, window, _| window.activate_window());
+                            }
+                            None => {}
                         }
                     }
                 }

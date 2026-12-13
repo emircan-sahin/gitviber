@@ -927,6 +927,9 @@ pub fn page_device(id: &str) -> Option<Emulated> {
     pages().lock().unwrap().get(id).and_then(|p| p.device)
 }
 
+/// Detaches a view before moving its tab between windows (no-op on WPE, which paints into GPUI).
+pub fn detach(_id: &str) {}
+
 /// Out of sight: stops drawing unless it's an awake agent tab, schedules its park timer, and
 /// parks any hidden tabs past the live-hidden cap.
 pub fn hide(id: &str, aside: bool) {

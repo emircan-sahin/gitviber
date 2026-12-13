@@ -133,6 +133,7 @@ fn stayed(cx: &mut App) {
 /// Unsaved edits that wouldn't come back (a draft, a file's typing) are asked about first:
 /// Cancel keeps the app; edits a tab keeps itself (a diff's) are saved by it as it quits.
 fn settle_then_leave(cx: &mut App) {
+    crate::popout_tab::dock_dirty_for_quit(cx);
     let dirty = crate::workspace_view::main_workspace(cx)
         .map(|ws| (ws.downgrade(), ws.read(cx).unkept_dirty_tabs(cx)))
         .filter(|(_, keys)| !keys.is_empty());
@@ -210,6 +211,7 @@ fn ask_about(running: Vec<String>, cx: &mut App) {
 /// child would outlive the app), quits.
 fn leave(cx: &mut App) {
     get(cx).phase = Phase::Leaving;
+    gitviber_ui::windows::mark_quitting(cx);
     state::flush(cx);
     crate::crash::quitting();
     // Before the shells go: the terminals' save reads their sessions and agents' resume commands.

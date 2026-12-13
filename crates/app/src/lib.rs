@@ -17,6 +17,7 @@ mod opened;
 mod overlay;
 mod palette;
 mod placeholders;
+mod popout_tab;
 mod projects;
 mod quit;
 mod settings_window;

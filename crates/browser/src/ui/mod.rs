@@ -14,8 +14,18 @@ pub mod tab;
 mod tests;
 pub mod url;
 
-pub use agents::{open_new_tab, SkillStatus};
+pub use agents::{open_new_tab, register_popout_tab, unregister_popout_tab, SkillStatus};
 pub use tab::{BrowserTab, Saved};
+
+/// Clears the tab's placement record and detaches its native view from the previous window when
+/// moving a live BrowserTab to another window (Pop-Out / Dock-Back), preventing ghost layers and
+/// stale firstResponder focus without reloading or parking the page.
+pub fn detach_from_window(tab_key: &str, cx: &mut App) {
+    if let Some(id) = tab_key.strip_prefix("browser::") {
+        placer::forget(id, cx);
+        crate::detach(id);
+    }
+}
 
 use gitviber_ui::actions::browser as act;
 use gitviber_ui::workspace::{

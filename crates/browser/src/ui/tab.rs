@@ -264,6 +264,8 @@ pub struct BrowserTab {
     area: Rc<Cell<(f32, f32)>>,
     persist: Task<()>,
     picture_task: Task<()>,
+    bound_window: gpui::WindowId,
+    window_subs: Vec<Subscription>,
     _subscriptions: Vec<Subscription>,
     _live: Live,
 }
@@ -372,15 +374,7 @@ impl BrowserTab {
                 })
         });
         let page_focus = cx.focus_handle();
-        let mut subscriptions = vec![
-            cx.subscribe_in(&address, window, Self::on_address),
-            // AppKit sends the keys to the page's view while it's first responder, whatever GPUI
-            // focuses: the page has them exactly while its area does (typing into the terminal or
-            // a field after a click in the page went to the page).
-            cx.on_focus(&page_focus, window, |this, _, cx| this.page_takes_keys(cx)),
-            cx.on_blur(&page_focus, window, |this, _, _| {
-                crate::focus(&this.saved.id, false)
-            }),
+        let subscriptions = vec![
             cx.on_release(|this, cx| this.released(cx)),
             // Show agents' tabs switched: the strip asks `hidden` again. A theme changed: the
             // reader showing takes its colors.
@@ -391,21 +385,10 @@ impl BrowserTab {
                 cx.notify()
             }),
         ];
-        if let Some(hub) = &hub {
-            subscriptions.push(cx.subscribe_in(hub, window, Self::on_hub));
-        }
         // A tab opened on a page (a popup, one restored) gives it the keys, as a browser does.
         let page_had_keys = saved.url != BLANK;
-        // Another tab or a maximized terminal where the page was: no browser tab paints to say so.
-        if let Some(ws) = workspace.upgrade() {
-            subscriptions.push(cx.subscribe_in(
-                &ws,
-                window,
-                |_, _, _: &WorkspaceEvent, window, cx| placer::check_after_draw(window, cx),
-            ));
-        }
         let root = crate::root_key(&root);
-        Self {
+        let mut tab = Self {
             saved,
             home: root.clone(),
             root,
@@ -437,9 +420,51 @@ impl BrowserTab {
             area: Rc::default(),
             persist: Task::ready(()),
             picture_task: Task::ready(()),
+            bound_window: window.window_handle().window_id(),
+            window_subs: Vec::new(),
             _subscriptions: subscriptions,
             _live: Live::new("BrowserTab"),
+        };
+        tab.install_window_subs(window, cx);
+        tab
+    }
+
+    /// Re-binds window-scoped subscriptions (address bar, page focus/blur, hub, workspace draw)
+    /// when a live BrowserTab moves between windows (Pop-Out / Dock-Back).
+    pub(super) fn bind_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let id = window.window_handle().window_id();
+        if self.bound_window == id {
+            return;
         }
+        self.bound_window = id;
+        self.install_window_subs(window, cx);
+    }
+
+    fn install_window_subs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut subs = vec![
+            cx.subscribe_in(&self.address, window, Self::on_address),
+            // AppKit sends the keys to the page's view while it's first responder, whatever GPUI
+            // focuses: the page has them exactly while its area does (typing into the terminal or
+            // a field after a click in the page went to the page).
+            cx.on_focus(&self.page_focus, window, |this, _, cx| {
+                this.page_takes_keys(cx)
+            }),
+            cx.on_blur(&self.page_focus, window, |this, _, _| {
+                crate::focus(&this.saved.id, false)
+            }),
+        ];
+        if let Some(hub) = &self.hub {
+            subs.push(cx.subscribe_in(hub, window, Self::on_hub));
+        }
+        // Another tab or a maximized terminal where the page was: no browser tab paints to say so.
+        if let Some(ws) = self.workspace.upgrade() {
+            subs.push(
+                cx.subscribe_in(&ws, window, |_, _, _: &WorkspaceEvent, window, cx| {
+                    placer::check_after_draw(window, cx)
+                }),
+            );
+        }
+        self.window_subs = subs;
     }
 
     pub fn id(&self) -> &str {
@@ -501,7 +526,7 @@ impl BrowserTab {
             Some(ws) => {
                 let ws = ws.read(cx);
                 let open = ws.project().map(|p| p.read(cx).root().to_string_lossy());
-                closes_with_tab(&self.home, open.as_deref(), ws.tabs().get(&key).is_some())
+                closes_with_tab(&self.home, open.as_deref(), ws.has_tab(&key))
             }
             // Its window closed: an agent's tab stays with its pane.
             None => !agents,

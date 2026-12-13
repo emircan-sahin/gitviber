@@ -41,6 +41,25 @@ pub struct PanelSize {
     pub collapsed: bool,
 }
 
+/// Which side of the center area the terminal panel docks to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TerminalDock {
+    #[default]
+    Bottom,
+    Right,
+    Left,
+}
+
+/// How the center area splits when a secondary tab group is open.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SplitAxis {
+    #[default]
+    Right,
+    Bottom,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PanelSizes {
@@ -50,6 +69,9 @@ pub struct PanelSizes {
     pub right: PanelSize,
     #[serde(deserialize_with = "lenient")]
     pub bottom: PanelSize,
+    /// Width of the terminal panel when docked to the Left or Right.
+    #[serde(deserialize_with = "lenient")]
+    pub terminal_side: PanelSize,
 }
 
 /// A tab as saved: what it shows (a `Selection`, kept as JSON so one this build can't read
@@ -83,6 +105,11 @@ pub struct WorkspaceSnapshot {
     /// The full ref the branch is reviewed against, while Changes shows that review.
     #[serde(deserialize_with = "lenient")]
     pub review: Option<String>,
+    /// Secondary center split tabs (e.g. a Browser tab beside code) and its active key.
+    #[serde(deserialize_with = "lenient_list")]
+    pub secondary_tabs: Vec<TabSnapshot>,
+    #[serde(deserialize_with = "lenient")]
+    pub secondary_active: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -100,6 +127,13 @@ pub struct UiState {
     pub window: Option<WindowGeometry>,
     #[serde(deserialize_with = "lenient")]
     pub panels: PanelSizes,
+    #[serde(deserialize_with = "lenient")]
+    pub terminal_dock: TerminalDock,
+    #[serde(deserialize_with = "lenient")]
+    pub center_split_axis: SplitAxis,
+    /// Share of the center area given to the primary pane when split (0.2..=0.8).
+    #[serde(deserialize_with = "lenient")]
+    pub center_split_ratio: Option<f32>,
     /// Project roots, the latest first.
     #[serde(deserialize_with = "lenient_list")]
     pub recent_projects: Vec<String>,

@@ -50,7 +50,7 @@ pub use toast::{
 pub use viewed::ViewedMarks;
 
 use crate::memory::Live;
-use crate::state::{TabSnapshot, UiState, WorkspaceSnapshot};
+use crate::state::{SplitAxis, TabSnapshot, TerminalDock, UiState, WorkspaceSnapshot};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WorkspaceEvent {
@@ -135,6 +135,11 @@ pub struct Workspace {
     /// switch still on its way or one that failed never saves them under another root.
     tabs_root: Option<String>,
     tabs: Tabs<Tab>,
+    /// Optional secondary center tab group (side-by-side or stacked split in the center area).
+    secondary_tabs: Tabs<Tab>,
+    secondary_focus: FocusHandle,
+    split_axis: SplitAxis,
+    terminal_dock: TerminalDock,
     /// Tab keys, the latest shown first: which views stay built.
     shown: Vec<SharedString>,
     /// What closed tabs showed, for Reopen Closed Tab; never their views.
@@ -161,6 +166,7 @@ pub struct Workspace {
     /// Focus is in the center, as of the last frame: where it goes on when the view it was in
     /// closes (`refocus_lost`).
     center_had_focus: bool,
+    secondary_had_focus: bool,
     _focus_watch: Vec<Subscription>,
     panels: HashMap<&'static str, PanelHandle>,
     toasts: Vec<Toast>,
@@ -176,7 +182,10 @@ impl EventEmitter<WorkspaceEvent> for Workspace {}
 
 impl Workspace {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let sizes = UiState::get(cx).panels.clone();
+        let state = UiState::get(cx);
+        let sizes = state.panels.clone();
+        let terminal_dock = state.terminal_dock;
+        let split_axis = state.center_split_axis;
         let side = |open: bool, cx: &mut Context<Self>| SideState {
             open,
             active: None,
@@ -186,6 +195,10 @@ impl Workspace {
             project: None,
             tabs_root: None,
             tabs: Tabs::default(),
+            secondary_tabs: Tabs::default(),
+            secondary_focus: cx.focus_handle(),
+            split_axis,
+            terminal_dock,
             shown: Vec::new(),
             closed: Vec::new(),
             viewed: ViewedMarks::new(),
@@ -202,6 +215,7 @@ impl Workspace {
             center_focus: cx.focus_handle(),
             focus_trail: Vec::new(),
             center_had_focus: false,
+            secondary_had_focus: false,
             _focus_watch: Vec::new(),
             panels: HashMap::new(),
             toasts: Vec::new(),
@@ -411,6 +425,7 @@ impl Workspace {
         self.tabs
             .tabs()
             .iter()
+            .chain(self.secondary_tabs.tabs().iter())
             .filter(|t| t.item.is_dirty(cx))
             .filter(|t| !t.item.handle.as_ref().is_some_and(|h| h.keeps_edits(cx)))
             .map(|t| t.key.clone())
@@ -496,6 +511,7 @@ impl Workspace {
 
     fn clear_tabs(&mut self) {
         self.tabs = Tabs::default();
+        self.secondary_tabs = Tabs::default();
         self.shown.clear();
         self.closed.clear();
         self.viewed.clear();
@@ -533,16 +549,35 @@ impl Workspace {
             Some(active) if self.tabs.activate(&active) => {}
             _ => self.tabs.go_to(0),
         }
+        let mut sec_active = None;
+        for tab in snapshot.secondary_tabs {
+            let Ok(selection) = serde_json::from_value::<Selection>(tab.sel) else {
+                continue;
+            };
+            let key: SharedString = selection_key(&selection).into();
+            if self.tabs.get(&key).is_some() {
+                continue;
+            }
+            if snapshot.secondary_active.as_deref() == Some(tab.key.as_str()) {
+                sec_active = Some(key.clone());
+            }
+            self.secondary_tabs.open(key, false, || Tab {
+                handle: None,
+                selection: Some(selection),
+            });
+        }
+        match sec_active {
+            Some(active) if self.secondary_tabs.activate(&active) => {}
+            _ => self.secondary_tabs.go_to(0),
+        }
         self.viewed = snapshot.viewed.into_iter().collect();
         self.review = snapshot.review;
     }
 
     /// This workspace as it would be restored: the tabs that have a selection.
     pub fn snapshot(&self) -> WorkspaceSnapshot {
-        WorkspaceSnapshot {
-            tabs: self
-                .tabs
-                .tabs()
+        let snap = |tabs: &Tabs<Tab>| -> Vec<TabSnapshot> {
+            tabs.tabs()
                 .iter()
                 .filter_map(|t| {
                     let sel = serde_json::to_value(t.item.selection.as_ref()?).ok()?;
@@ -552,7 +587,10 @@ impl Workspace {
                         preview: t.preview,
                     })
                 })
-                .collect(),
+                .collect()
+        };
+        WorkspaceSnapshot {
+            tabs: snap(&self.tabs),
             active: self.tabs.active_key().map(|k| k.to_string()),
             list_tab: self.left.active.map(str::to_string),
             right_panel: self.right.active.map(str::to_string),
@@ -562,6 +600,8 @@ impl Workspace {
                 .map(|(k, v)| (k.to_string(), v.to_string()))
                 .collect(),
             review: self.review.clone(),
+            secondary_tabs: snap(&self.secondary_tabs),
+            secondary_active: self.secondary_tabs.active_key().map(|k| k.to_string()),
         }
     }
 
@@ -581,12 +621,16 @@ impl Workspace {
     /// not with the tabs, which wait for a repo to be open.
     fn save_layout(&self, cx: &mut App) {
         let closed = (!self.left.open, !self.right.open, !self.bottom.open);
+        let dock = self.terminal_dock;
+        let axis = self.split_axis;
         UiState::update_later(cx, move |s| {
             (
                 s.panels.left.collapsed,
                 s.panels.right.collapsed,
                 s.panels.bottom.collapsed,
             ) = closed;
+            s.terminal_dock = dock;
+            s.center_split_axis = axis;
         });
     }
 
@@ -653,6 +697,61 @@ impl Workspace {
         &self.tabs
     }
 
+    pub fn secondary_tabs(&self) -> &Tabs<Tab> {
+        &self.secondary_tabs
+    }
+
+    /// Finds a tab in either Primary or Secondary.
+    pub fn find_tab(&self, key: &str) -> Option<&TabEntry<Tab>> {
+        self.tabs.get(key).or_else(|| self.secondary_tabs.get(key))
+    }
+
+    /// True if `key` is open in either Primary or Secondary.
+    pub fn has_tab(&self, key: &str) -> bool {
+        self.find_tab(key).is_some()
+    }
+
+    /// Every open tab across Primary and Secondary.
+    pub fn all_tabs(&self) -> impl Iterator<Item = &TabEntry<Tab>> {
+        self.tabs
+            .tabs()
+            .iter()
+            .chain(self.secondary_tabs.tabs().iter())
+    }
+
+    pub fn has_secondary(&self) -> bool {
+        !self.secondary_tabs.is_empty()
+    }
+
+    pub fn secondary_focus(&self) -> &FocusHandle {
+        &self.secondary_focus
+    }
+
+    pub fn split_axis(&self) -> SplitAxis {
+        self.split_axis
+    }
+
+    pub fn set_split_axis(&mut self, axis: SplitAxis, cx: &mut Context<Self>) {
+        if self.split_axis != axis {
+            self.split_axis = axis;
+            self.changed(WorkspaceEvent::LayoutChanged, cx);
+        }
+    }
+
+    pub fn terminal_dock(&self) -> TerminalDock {
+        self.terminal_dock
+    }
+
+    pub fn set_terminal_dock(&mut self, dock: TerminalDock, cx: &mut Context<Self>) {
+        let was_open = self.bottom.open;
+        let was_dock = self.terminal_dock;
+        self.terminal_dock = dock;
+        self.bottom.open = true;
+        if was_dock != dock || !was_open {
+            self.changed(WorkspaceEvent::LayoutChanged, cx);
+        }
+    }
+
     /// Opens what `selection` shows, by its key: an open tab is shown (and kept when `preview`
     /// is false) and takes the fresher selection; else the opener registered for its kind builds
     /// the view. False when no opener knows the kind or it couldn't build one.
@@ -687,6 +786,19 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> bool {
         let key: SharedString = selection_key(&selection).into();
+        if self.secondary_tabs.get(&key).is_some() {
+            self.secondary_tabs
+                .open(key.clone(), false, || unreachable!());
+            self.secondary_tabs
+                .set(&key, |tab| tab.selection = Some(selection));
+            if self.leave_maximized() {
+                self.changed(WorkspaceEvent::LayoutChanged, cx);
+            }
+            self.ensure_secondary_built(&key, window, cx);
+            self.focus_secondary_active(window, cx);
+            self.changed(WorkspaceEvent::TabsChanged, cx);
+            return true;
+        }
         if self.tabs.get(&key).is_some() {
             self.tabs.open(key.clone(), preview, || unreachable!());
             self.tabs.set(&key, |tab| tab.selection = Some(selection));
@@ -950,13 +1062,228 @@ impl Workspace {
         self.tabs.get(&key)?.item.view()
     }
 
+    fn ensure_secondary_built(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.secondary_tabs.get(key) else {
+            return;
+        };
+        if tab.item.handle.is_some() {
+            return;
+        }
+        let Some(selection) = tab.item.selection.clone() else {
+            return;
+        };
+        let Some(open) = opener(selection.opener_kind(), cx) else {
+            return;
+        };
+        if let Some(handle) = open(&selection, window, cx) {
+            self.secondary_tabs
+                .set(key, |tab| tab.handle = Some(handle));
+        }
+    }
+
+    /// The secondary split pane's active view, built lazily if restored.
+    pub fn secondary_active_view(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyView> {
+        let key = self.secondary_tabs.active_key()?.clone();
+        self.ensure_secondary_built(&key, window, cx);
+        self.secondary_tabs.get(&key)?.item.view()
+    }
+
+    fn focus_secondary_active(&self, window: &mut Window, cx: &mut App) {
+        let handle = self
+            .secondary_tabs
+            .active()
+            .and_then(|t| t.item.focus_handle(cx));
+        handle
+            .unwrap_or_else(|| self.secondary_focus.clone())
+            .focus(window, cx);
+    }
+
+    /// Extracts a live tab from either Primary or Secondary without dropping its view (used for
+    /// moving between split panes and popping out to a separate window).
+    pub fn take_tab(&mut self, key: &str, cx: &mut Context<Self>) -> Option<(SharedString, Tab)> {
+        let app: &App = cx;
+        let hidden = |t: &Tab| t.hidden(app);
+        let entry = self
+            .tabs
+            .take(key, hidden)
+            .or_else(|| self.secondary_tabs.take(key, hidden))?;
+        self.shown.retain(|k| k != &entry.key);
+        self.changed(WorkspaceEvent::TabsChanged, cx);
+        Some((entry.key, entry.item))
+    }
+
+    /// Docks a live tab (from a pop-out window or another split) into Primary or Secondary
+    /// without reloading or rebuilding its view.
+    pub fn dock_tab(
+        &mut self,
+        key: SharedString,
+        tab: Tab,
+        to_secondary: Option<SplitAxis>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let entry = TabEntry {
+            key: key.clone(),
+            preview: false,
+            opener: None,
+            item: tab,
+        };
+        if self.leave_maximized() {
+            self.changed(WorkspaceEvent::LayoutChanged, cx);
+        }
+        if let Some(axis) = to_secondary {
+            self.split_axis = axis;
+            self.secondary_tabs.push_entry(entry);
+            self.ensure_secondary_built(&key, window, cx);
+            self.focus_secondary_active(window, cx);
+            self.changed(WorkspaceEvent::LayoutChanged, cx);
+        } else {
+            self.tabs.push_entry(entry);
+            self.ensure_built(&key, window, cx);
+            self.note_shown(&key, cx);
+            self.focus_active_tab(window, cx);
+        }
+        self.changed(WorkspaceEvent::TabsChanged, cx);
+    }
+
+    /// Moves the live tab under `key` into the secondary split pane (preserving its view & state).
+    pub fn move_tab_to_secondary(
+        &mut self,
+        key: &str,
+        axis: Option<SplitAxis>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if let Some(axis) = axis {
+            self.split_axis = axis;
+        }
+        if self.secondary_tabs.get(key).is_some() {
+            self.secondary_tabs.activate(key);
+            self.ensure_secondary_built(key, window, cx);
+            self.focus_secondary_active(window, cx);
+            self.changed(WorkspaceEvent::LayoutChanged, cx);
+            self.changed(WorkspaceEvent::TabsChanged, cx);
+            return true;
+        }
+        let app: &App = cx;
+        let Some(entry) = self.tabs.take(key, |t| t.hidden(app)) else {
+            return false;
+        };
+        let moved_key = entry.key.clone();
+        self.shown.retain(|k| k != &moved_key);
+        if self.leave_maximized() {
+            self.changed(WorkspaceEvent::LayoutChanged, cx);
+        }
+        self.secondary_tabs.push_entry(entry);
+        self.ensure_secondary_built(&moved_key, window, cx);
+        self.focus_secondary_active(window, cx);
+        self.changed(WorkspaceEvent::LayoutChanged, cx);
+        self.changed(WorkspaceEvent::TabsChanged, cx);
+        true
+    }
+
+    /// Moves the live tab under `key` from Secondary back into Primary (collapsing the split if
+    /// Secondary becomes empty).
+    pub fn move_tab_to_primary(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.tabs.get(key).is_some() {
+            self.activate_tab(key, window, cx);
+            return true;
+        }
+        let app: &App = cx;
+        let Some(entry) = self.secondary_tabs.take(key, |t| t.hidden(app)) else {
+            return false;
+        };
+        let moved_key = entry.key.clone();
+        self.tabs.push_entry(entry);
+        self.ensure_built(&moved_key, window, cx);
+        self.note_shown(&moved_key, cx);
+        self.focus_active_tab(window, cx);
+        self.changed(WorkspaceEvent::LayoutChanged, cx);
+        self.changed(WorkspaceEvent::TabsChanged, cx);
+        true
+    }
+
+    /// Swaps the Primary and Secondary tab sets (and active tabs) in place without reloading.
+    pub fn swap_center_panes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.has_secondary() {
+            return;
+        }
+        std::mem::swap(&mut self.tabs, &mut self.secondary_tabs);
+        if let Some(key) = self.tabs.active_key().cloned() {
+            self.ensure_built(&key, window, cx);
+            self.note_shown(&key, cx);
+        }
+        if let Some(key) = self.secondary_tabs.active_key().cloned() {
+            self.ensure_secondary_built(&key, window, cx);
+        }
+        self.focus_active_tab(window, cx);
+        self.changed(WorkspaceEvent::LayoutChanged, cx);
+        self.changed(WorkspaceEvent::TabsChanged, cx);
+    }
+
+    /// Moves every tab in Secondary back into Primary and collapses the split.
+    pub fn move_all_secondary_to_primary(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let keys: Vec<SharedString> = self
+            .secondary_tabs
+            .tabs()
+            .iter()
+            .map(|t| t.key.clone())
+            .collect();
+        let active = self.secondary_tabs.active_key().cloned();
+        for key in keys {
+            let app: &App = cx;
+            if let Some(entry) = self.secondary_tabs.take(&key, |t| t.hidden(app)) {
+                self.tabs.push_entry(entry);
+            }
+        }
+        if let Some(active) = active {
+            self.tabs.activate(&active);
+            self.ensure_built(&active, window, cx);
+            self.note_shown(&active, cx);
+            self.focus_active_tab(window, cx);
+        }
+        self.changed(WorkspaceEvent::LayoutChanged, cx);
+        self.changed(WorkspaceEvent::TabsChanged, cx);
+    }
+
+    pub fn activate_secondary_tab(
+        &mut self,
+        key: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.secondary_tabs.activate(key) {
+            self.ensure_secondary_built(key, window, cx);
+            self.focus_secondary_active(window, cx);
+            self.changed(WorkspaceEvent::TabsChanged, cx);
+        }
+    }
+
+    pub fn move_secondary_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        self.secondary_tabs.move_tab(from, to);
+        self.changed(WorkspaceEvent::TabsChanged, cx);
+    }
+
+    pub fn close_secondary_tab(&mut self, key: &str, cx: &mut Context<Self>) {
+        self.close_tabs(&[SharedString::from(key.to_string())], cx);
+    }
+
     /// Closes `keys`. Non-closable tabs are skipped; tabs with unsaved edits stay open when a
     /// close guard is set: it's handed them to ask about, and closes them with `force_close_tabs`.
     pub fn close_tabs(&mut self, keys: &[SharedString], cx: &mut Context<Self>) {
         let app: &App = cx;
         let keys: Vec<SharedString> = keys
             .iter()
-            .filter(|k| self.tabs.get(k).is_some_and(|t| t.item.closable(app)))
+            .filter(|k| self.find_tab(k).is_some_and(|t| t.item.closable(app)))
             .cloned()
             .collect();
         if keys.is_empty() {
@@ -969,7 +1296,7 @@ impl Workspace {
             let app: &App = cx;
             let dirty: Vec<SharedString> = keys
                 .iter()
-                .filter(|k| self.tabs.get(k).is_some_and(|t| t.item.is_dirty(app)))
+                .filter(|k| self.find_tab(k).is_some_and(|t| t.item.is_dirty(app)))
                 .cloned()
                 .collect();
             if !dirty.is_empty() {
@@ -994,6 +1321,7 @@ impl Workspace {
         self.tabs
             .tabs()
             .iter()
+            .chain(self.secondary_tabs.tabs().iter())
             .filter(|t| t.item.is_dirty(cx))
             .map(|t| t.key.clone())
             .collect()
@@ -1004,7 +1332,13 @@ impl Workspace {
         let app: &App = cx;
         let mut again = Vec::new();
         let mut once = Vec::new();
-        for t in self.tabs.tabs().iter().filter(|t| keys.contains(&t.key)) {
+        for t in self
+            .tabs
+            .tabs()
+            .iter()
+            .chain(self.secondary_tabs.tabs().iter())
+            .filter(|t| keys.contains(&t.key))
+        {
             let reopenable = t.item.selection.is_some()
                 && t.item.handle.as_ref().is_none_or(|h| h.reopenable(app));
             if reopenable {
@@ -1015,12 +1349,17 @@ impl Workspace {
         }
         let kept: Vec<(SharedString, Selection)> = again
             .iter()
-            .filter_map(|k| Some((k.clone(), self.tabs.get(k)?.item.selection.clone()?)))
+            .filter_map(|k| {
+                let tab = self.tabs.get(k).or_else(|| self.secondary_tabs.get(k))?;
+                Some((k.clone(), tab.item.selection.clone()?))
+            })
             .collect();
         // The views go here: nothing keeps a closed tab's entity.
         let hidden = |t: &Tab| t.hidden(app);
         drop(self.tabs.close(&again, true, hidden));
         drop(self.tabs.close(&once, false, hidden));
+        drop(self.secondary_tabs.close(&again, false, hidden));
+        drop(self.secondary_tabs.close(&once, false, hidden));
         self.closed.retain(|(k, _)| !keys.contains(k));
         self.closed.extend(kept);
         let overflow = self.closed.len().saturating_sub(CLOSED_KEPT);
@@ -1356,10 +1695,25 @@ impl Workspace {
             .focus(window, cx);
     }
 
+    /// Focuses the active tab in the Secondary split (or the secondary region itself).
+    pub fn focus_secondary(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(key) = self.secondary_tabs.active_key().cloned() {
+            self.ensure_secondary_built(&key, window, cx);
+        }
+        let handle = self
+            .secondary_tabs
+            .active()
+            .and_then(|t| t.item.focus_handle(cx));
+        handle
+            .unwrap_or_else(|| self.secondary_focus.clone())
+            .focus(window, cx);
+    }
+
     /// Which part holds focus now, in F6 order.
     pub fn focused_part(&self, window: &Window, cx: &App) -> Option<Part> {
         Part::ORDER.into_iter().find(|part| match part {
             Part::Center => self.center_focus.contains_focused(window, cx),
+            Part::Secondary => self.secondary_focus.contains_focused(window, cx),
             Part::Slot(slot) => self.side(*slot).focus.contains_focused(window, cx),
         })
     }
@@ -1369,6 +1723,7 @@ impl Workspace {
     pub fn watch_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let parts = [
             self.center_focus.clone(),
+            self.secondary_focus.clone(),
             self.left.focus.clone(),
             self.right.focus.clone(),
             self.bottom.focus.clone(),
@@ -1377,6 +1732,7 @@ impl Workspace {
             .into_iter()
             .zip([
                 Part::Center,
+                Part::Secondary,
                 Part::Slot(Slot::Left),
                 Part::Slot(Slot::Right),
                 Part::Slot(Slot::Bottom),
@@ -1385,14 +1741,18 @@ impl Workspace {
                 cx.on_focus_out(&handle, window, move |ws, e, _, _| {
                     if part == Part::Center {
                         ws.center_had_focus = false;
+                    } else if part == Part::Secondary {
+                        ws.secondary_had_focus = false;
                     }
                     ws.note_focus(e.blurred, Some(part))
                 })
             })
             .collect();
         let center = self.center_focus.clone();
+        let secondary = self.secondary_focus.clone();
         self._focus_watch.extend([
             cx.on_focus_in(&center, window, |ws, _, _| ws.center_had_focus = true),
+            cx.on_focus_in(&secondary, window, |ws, _, _| ws.secondary_had_focus = true),
             // WorkspaceView's render calls it too and, running first, normally acts; this covers
             // a frame where that view doesn't render. Both are needed.
             cx.on_focus_lost(window, |ws, window, cx| {
@@ -1401,11 +1761,23 @@ impl Workspace {
         ]);
     }
 
-    /// Nothing has focus as the view that had it closed (⌘W on the focused tab): from the center,
-    /// it goes on to the tab shown now, or the center, so the keys still reach it. False when
-    /// it was elsewhere.
+    /// Nothing has focus as the view that had it closed (⌘W on the focused tab): from the center
+    /// or secondary split, it goes on to the tab shown now so keys still reach it. False when it
+    /// was elsewhere.
     pub fn refocus_lost(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if !self.center_had_focus || self.terminal_maximized() {
+        if self.terminal_maximized() {
+            return false;
+        }
+        if self.secondary_had_focus {
+            if self.has_secondary() {
+                self.focus_secondary(window, cx);
+                return true;
+            }
+            self.secondary_had_focus = false;
+            self.focus_center(window, cx);
+            return true;
+        }
+        if !self.center_had_focus {
             return false;
         }
         if let Some(key) = self.tabs.active_key().cloned() {
@@ -1468,6 +1840,11 @@ impl Workspace {
         Part::ORDER.into_iter().find(|part| match part {
             Part::Center => {
                 !self.terminal_maximized() && self.center_focus.contains(handle, window)
+            }
+            Part::Secondary => {
+                !self.terminal_maximized()
+                    && self.has_secondary()
+                    && self.secondary_focus.contains(handle, window)
             }
             Part::Slot(slot) => {
                 self.is_shown(*slot) && self.side(*slot).focus.contains(handle, window)
@@ -1548,6 +1925,9 @@ impl Workspace {
             let next = order[(at as isize + dir * step).rem_euclid(order.len() as isize) as usize];
             match next {
                 Part::Center if !self.terminal_maximized() => return self.focus_center(window, cx),
+                Part::Secondary if !self.terminal_maximized() && self.has_secondary() => {
+                    return self.focus_secondary(window, cx);
+                }
                 Part::Slot(slot) if self.is_shown(slot) => {
                     return self.focus_slot(slot, window, cx);
                 }
@@ -1635,14 +2015,16 @@ impl Workspace {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
     Center,
+    Secondary,
     Slot(Slot),
 }
 
 impl Part {
-    /// F6 order: git, code, explorer, terminal.
-    pub const ORDER: [Part; 4] = [
+    /// F6 order: git, primary center, secondary split (when open), explorer, terminal.
+    pub const ORDER: [Part; 5] = [
         Part::Slot(Slot::Left),
         Part::Center,
+        Part::Secondary,
         Part::Slot(Slot::Right),
         Part::Slot(Slot::Bottom),
     ];
@@ -2159,6 +2541,73 @@ mod tests {
                 ws.close_active_tab(cx);
                 ws.close_tab("pinned", cx);
                 assert!(ws.tabs().get("pinned").is_some());
+            })
+        });
+    }
+
+    #[gpui_kit::test]
+    fn secondary_split_and_terminal_dock_preserve_live_tabs_and_snapshot(cx: &mut TestAppContext) {
+        setup(cx);
+        let (host, cx) = cx.add_window_view(|_, cx| Host(cx.new(Workspace::new)));
+        let ws = host.read_with(cx, |h, _| h.0.clone());
+        let builds = std::rc::Rc::new(std::cell::Cell::new(0));
+        register_file_opener(cx, builds.clone());
+        let key = |path: &str| SharedString::from(selection_key(&file_tab(path)));
+        cx.update(|window, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.open_project(PathBuf::from("/tmp/gitviber-project-split"), window, cx);
+                ws.open(file_tab("a"), false, window, cx);
+                ws.open(file_tab("b"), false, window, cx);
+                let built_before = builds.get();
+                // Move "b" into right secondary split — zero rebuilds!
+                assert!(ws.move_tab_to_secondary(&key("b"), Some(SplitAxis::Right), window, cx));
+                assert_eq!(builds.get(), built_before);
+                assert!(ws.has_secondary());
+                assert_eq!(ws.split_axis(), SplitAxis::Right);
+                assert_eq!(ws.tabs().tabs().len(), 1);
+                assert_eq!(ws.secondary_tabs().tabs().len(), 1);
+                assert!(ws.has_tab(&key("b")));
+
+                // Opening "b" again activates it in Secondary instead of duplicating in Primary.
+                assert!(ws.open(file_tab("b"), false, window, cx));
+                assert_eq!(ws.tabs().tabs().len(), 1);
+                assert_eq!(ws.secondary_tabs().tabs().len(), 1);
+
+                // Snapshot captures both Primary and Secondary tabs.
+                let snap = ws.snapshot();
+                assert_eq!(snap.tabs.len(), 1);
+                assert_eq!(snap.secondary_tabs.len(), 1);
+                assert_eq!(snap.secondary_active.as_deref(), Some(key("b").as_ref()));
+
+                // Terminal dock changes cleanly.
+                ws.set_terminal_dock(TerminalDock::Right, cx);
+                assert_eq!(ws.terminal_dock(), TerminalDock::Right);
+                ws.set_terminal_dock(TerminalDock::Left, cx);
+                assert_eq!(ws.terminal_dock(), TerminalDock::Left);
+
+                // Take live tab out (for pop-out) and dock back into bottom split — zero rebuilds!
+                let (taken_key, taken_tab) = ws.take_tab(&key("b"), cx).unwrap();
+                assert!(!ws.has_secondary());
+                ws.dock_tab(taken_key, taken_tab, Some(SplitAxis::Bottom), window, cx);
+                assert_eq!(builds.get(), built_before);
+                assert_eq!(ws.split_axis(), SplitAxis::Bottom);
+                assert!(ws.has_secondary());
+
+                // Swap Primary <-> Secondary without rebuilding entities.
+                ws.swap_center_panes(window, cx);
+                assert_eq!(builds.get(), built_before);
+                assert_eq!(ws.tabs().active_key(), Some(&key("b")));
+                assert_eq!(ws.secondary_tabs().active_key(), Some(&key("a")));
+                // Swap back so "b" is in Secondary again.
+                ws.swap_center_panes(window, cx);
+                assert_eq!(ws.tabs().active_key(), Some(&key("a")));
+                assert_eq!(ws.secondary_tabs().active_key(), Some(&key("b")));
+
+                // Move back to Primary collapses the split.
+                assert!(ws.move_tab_to_primary(&key("b"), window, cx));
+                assert!(!ws.has_secondary());
+                assert_eq!(ws.tabs().tabs().len(), 2);
+                assert_eq!(builds.get(), built_before);
             })
         });
     }

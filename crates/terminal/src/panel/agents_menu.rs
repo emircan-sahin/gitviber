@@ -147,7 +147,14 @@ fn pick(
 ) {
     let _ = button.update(cx, |b, cx| b.close(cx));
     if let Some(p) = panel.and_then(|p| p.upgrade()) {
-        p.update(cx, |p, cx| p.reveal_pane(pane, window, cx));
+        let target_window = p.read(cx).own_window;
+        if target_window == window.window_handle() {
+            p.update(cx, |p, cx| p.reveal_pane(pane, window, cx));
+        } else {
+            let _ = target_window.update(cx, |_, target_win, cx| {
+                p.update(cx, |p, cx| p.reveal_pane(pane, target_win, cx));
+            });
+        }
     }
 }
 

@@ -14,7 +14,9 @@ pub fn command_icon(c: &Command) -> IconName {
         "file.cloneRepo" => IconName::FolderDown,
         "file.switchProject" => IconName::FolderGit2,
         "file.reveal" | "file.revealInExplorer" => IconName::FolderSearch,
-        "file.openIn" | "editor.openOnGitHub" => IconName::SquareArrowOutUpRight,
+        "file.openIn" | "editor.openOnGitHub" | "terminal.popOut" | "tab.popOut" => {
+            IconName::SquareArrowOutUpRight
+        }
         "file.save" => IconName::FileDown,
         "project.forget" => IconName::CircleMinus,
         "repo.refresh" | "browser.reload" => IconName::RotateCw,
@@ -29,8 +31,9 @@ pub fn command_icon(c: &Command) -> IconName {
         "view.history" => IconName::GitGraph,
         "view.pulls" => IconName::GitPullRequest,
         "view.issues" => IconName::CircleDot,
-        "view.toggleExplorer" | "view.showExplorer" => IconName::PanelLeft,
-        "view.toggleGitPanel" | "view.focusGitPanel" => IconName::PanelRight,
+        "view.toggleExplorer" | "view.showExplorer" | "terminal.dockLeft" => IconName::PanelLeft,
+        "view.toggleGitPanel" | "view.focusGitPanel" | "terminal.dockRight" => IconName::PanelRight,
+        "terminal.dockBottom" => IconName::PanelBottom,
         "view.focusCode" => IconName::Code,
         "changes.focusMessage" | "github.postComment" => IconName::MessageSquare,
         "view.zoomIn"
@@ -55,7 +58,9 @@ pub fn command_icon(c: &Command) -> IconName {
         "tab.close" | "tab.closeOthers" | "tab.closeLeft" | "tab.closeRight" | "tab.closeAll"
         | "terminal.close" => IconName::Close,
         "tab.reopenClosed" => IconName::RotateCcwSquare,
+        "tab.swapSplits" => IconName::ArrowLeftRight,
         "tab.moveLeft"
+        | "tab.moveToPrimary"
         | "tab.prev"
         | "browser.back"
         | "view.focusPrevPanel"
@@ -90,8 +95,8 @@ pub fn command_icon(c: &Command) -> IconName {
         "diff.unstageChange" => IconName::Minus,
         "diff.discardChange" | "git.undo" => IconName::Undo2,
         "git.redo" => IconName::Redo2,
-        "diff.toggleSplit" | "terminal.split" => IconName::Columns2,
-        "terminal.splitDown" => IconName::Rows2,
+        "diff.toggleSplit" | "terminal.split" | "tab.splitRight" => IconName::Columns2,
+        "terminal.splitDown" | "tab.splitDown" => IconName::Rows2,
         "diff.toggleCollapse" => IconName::ChevronsDownUp,
         "diff.toggleWhitespace" => IconName::Space,
 
