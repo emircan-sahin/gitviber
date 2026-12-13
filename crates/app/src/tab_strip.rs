@@ -214,6 +214,7 @@ fn tab_menu(
     };
     if let Selection::Browser { url, .. } = selection {
         let ws = workspace.clone();
+        let reload_key = key.clone();
         let url = url.clone();
         let has_host = !page_host(&url).is_empty();
         return menu
@@ -224,8 +225,7 @@ fn tab_menu(
                     .on_click(move |_, window, cx| {
                         let tab = ws.upgrade().and_then(|ws| {
                             ws.read(cx)
-                                .tabs()
-                                .active()
+                                .find_tab(&reload_key)
                                 .and_then(|t| t.item.focus_handle(cx))
                         });
                         if let Some(tab) = tab {
@@ -341,7 +341,7 @@ pub fn tab_strip(
                 .h_full()
                 .pl_3()
                 .pr(px(6.))
-                .max_w(px(260.))
+                .max_w(t.scaled(260.))
                 .border_r_1()
                 .border_color(t.border)
                 .cursor_pointer()
@@ -377,7 +377,8 @@ pub fn tab_strip(
                 .child(
                     div()
                         .flex_shrink_0()
-                        .max_w(px(TITLE_MAX))
+                        .max_w(t.scaled(TITLE_MAX))
+                        .whitespace_nowrap()
                         .truncate()
                         .text_size(rems(0.8125))
                         .when(is_active, |d| d.font_weight(t.medium()))
@@ -388,6 +389,7 @@ pub fn tab_strip(
                     d.child(
                         div()
                             .min_w_0()
+                            .whitespace_nowrap()
                             .truncate()
                             .text_size(rems(0.6875))
                             .text_color(t.subtle)
@@ -398,6 +400,7 @@ pub fn tab_strip(
                     d.child(
                         div()
                             .min_w_0()
+                            .whitespace_nowrap()
                             .truncate()
                             .font_family(t.fonts.code.clone())
                             .text_size(rems(0.6875))
@@ -410,7 +413,7 @@ pub fn tab_strip(
                         div()
                             .id(("tab-close", i))
                             .flex_none()
-                            .size(px(18.))
+                            .size(t.scaled(18.))
                             .cursor_pointer()
                             .flex()
                             .items_center()
@@ -600,6 +603,17 @@ pub fn tab_strip(
         .into_any_element()
 }
 
+/// Indices into `ws.secondary_tabs().tabs()` of the tabs the secondary strip shows.
+pub fn visible_secondary_tabs(ws: &Workspace, cx: &App) -> Vec<usize> {
+    ws.secondary_tabs()
+        .tabs()
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| !e.item.hidden(cx))
+        .map(|(i, _)| i)
+        .collect()
+}
+
 /// The secondary split pane's tab strip: shows split tabs, accepts drops from Primary, and offers
 /// one-click axis flip and merge-back-to-main controls.
 pub fn secondary_tab_strip(
@@ -659,7 +673,7 @@ pub fn secondary_tab_strip(
                 .h_full()
                 .pl_3()
                 .pr(px(6.))
-                .max_w(px(240.))
+                .max_w(t.scaled(240.))
                 .border_r_1()
                 .border_color(t.border)
                 .cursor_pointer()
@@ -688,7 +702,8 @@ pub fn secondary_tab_strip(
                 .child(
                     div()
                         .flex_shrink_0()
-                        .max_w(px(TITLE_MAX))
+                        .max_w(t.scaled(TITLE_MAX))
+                        .whitespace_nowrap()
                         .truncate()
                         .text_size(rems(0.8125))
                         .when(is_active, |d| d.font_weight(t.medium()))
@@ -699,7 +714,7 @@ pub fn secondary_tab_strip(
                         div()
                             .id(("sec-tab-close", i))
                             .flex_none()
-                            .size(px(18.))
+                            .size(t.scaled(18.))
                             .cursor_pointer()
                             .flex()
                             .items_center()

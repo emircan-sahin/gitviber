@@ -405,7 +405,8 @@ impl Page {
             .flex_col()
             .child(
                 drags_window("page-header", window, cx)
-                    .h(px(44.))
+                    .h(t.scaled(44.))
+                    .overflow_hidden()
                     .flex_none()
                     .flex()
                     .items_center()

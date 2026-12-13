@@ -435,7 +435,7 @@ pub fn list(
             .flex()
             .items_center()
             .gap(px(if compact { 8. } else { 10. }))
-            .h(t.scaled(if compact { 28. } else { 36. }))
+            .h(t.scaled(if compact { 28. } else { 42. }))
             .overflow_hidden()
             .px_2()
             .rounded(px(3.))
@@ -462,6 +462,7 @@ pub fn list(
                     .flex_col()
                     .child(
                         div()
+                            .whitespace_nowrap()
                             .truncate()
                             .text_size(rems(0.78125))
                             .font_weight(t.medium())

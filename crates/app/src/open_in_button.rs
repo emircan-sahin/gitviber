@@ -191,12 +191,19 @@ impl Render for OpenInButton {
                                 .flex()
                                 .items_center()
                                 .gap_2()
-                                .h(px(26.))
+                                .h(t.scaled(26.))
                                 .px_2()
                                 .rounded(px(3.))
                                 .cursor_pointer()
                                 .hover(|s| s.bg(t.hover))
-                                .child(div().flex_1().child(name))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .whitespace_nowrap()
+                                        .truncate()
+                                        .child(name),
+                                )
                                 .when(chosen, |d| d.child(Icon::new(IconName::Check).xsmall()))
                                 .on_click(move |_, _, cx| {
                                     let _ = this.update(cx, |b, cx| b.pick(&app, cx));
@@ -226,13 +233,13 @@ impl Render for OpenInButton {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .h(px(26.))
+                        .h(t.scaled(26.))
                         .px_2()
                         .rounded(px(3.))
                         .cursor_pointer()
                         .hover(|s| s.bg(t.hover))
                         .child(Icon::new(IconName::Settings2).xsmall())
-                        .child("Add Your Own App…")
+                        .child(div().whitespace_nowrap().child("Add Your Own App…"))
                         .on_click(move |_, _, cx| {
                             let _ = close.update(cx, |b, cx| b.add_own(cx));
                         }),

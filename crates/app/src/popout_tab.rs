@@ -1,19 +1,20 @@
 //! Pop-out tab window: moves any live tab (Browser, File, Diff, Markdown, Review…) into its own
 //! native GPUI window without reloading it, and docks it back on demand or safe close.
 
-use gitviber_ui::actions::tab as tab_act;
+use gitviber_ui::actions::{tab as tab_act, view};
+use gitviber_ui::keymap;
 use gitviber_ui::memory::Live;
 use gitviber_ui::state::SplitAxis;
 use gitviber_ui::workspace::{Tab, TabIcon, Workspace};
-use gitviber_ui::{ActiveAppTheme, theme, windows};
+use gitviber_ui::{ActiveAppTheme, Settings, theme, windows};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Icon, Sizable as _};
+use gpui_kit::component::{Icon, Sizable as _, TitleBar};
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Context, Entity, Global, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, Render, SharedString,
-    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, WeakEntity,
-    Window, div, prelude::*, px, size,
+    AnyWindowHandle, App, AppContext as _, Context, Entity, FocusHandle, Global,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
+    StyleRefinement, Styled as _, Subscription, WeakEntity, Window, div, prelude::*, px, rems,
+    size,
 };
 
 const DEFAULT_SIZE: (f32, f32) = (1080., 740.);
@@ -24,8 +25,10 @@ struct OpenPopouts(Vec<(AnyWindowHandle, WeakEntity<PopoutTabWindow>)>);
 
 impl Global for OpenPopouts {}
 
-/// Docks back any popped-out tab carrying unsaved edits that aren't self-kept, so the standard
-/// quit Save/Discard/Cancel prompt covers it before leaving.
+/// Docks back any popped-out tab carrying unsaved edits that aren't self-kept when the main
+/// window still shows its project, so the standard quit Save/Discard/Cancel prompt covers it.
+/// Dirty tabs that cannot dock back (e.g. main window switched project) stay open for
+/// [`settle_undockable_dirty_for_quit`].
 pub fn dock_dirty_for_quit(cx: &mut App) {
     let Some(entries) = cx.try_global::<OpenPopouts>().map(|g| g.0.clone()) else {
         return;
@@ -34,15 +37,61 @@ pub fn dock_dirty_for_quit(cx: &mut App) {
         let Some(entity) = weak.upgrade() else {
             continue;
         };
-        let needs_settle = entity.read(cx).tab.as_ref().is_some_and(|(_, tab)| {
-            tab.is_dirty(cx) && !tab.handle().is_some_and(|h| h.keeps_edits(cx))
-        });
-        if needs_settle {
+        let should_dock = {
+            let pop = entity.read(cx);
+            pop.is_dirty_unkept(cx) && pop.can_dock_to_workspace(cx)
+        };
+        if should_dock {
             let _ = win.update(cx, |_, window, cx| {
                 entity.update(cx, |this, cx| this.dock_back_and_close(None, window, cx));
             });
         }
     }
+}
+
+/// If any popped-out tab still holds unsaved unkept edits and cannot dock back to the main
+/// workspace, asks Save / Don't Save / Cancel on its own pop-out window and returns `true`.
+/// Calls `then(true, cx)` once settled (after closing that pop-out) or `then(false, cx)` on Cancel.
+pub fn settle_undockable_dirty_for_quit(
+    then: impl FnOnce(bool, &mut App) + 'static,
+    cx: &mut App,
+) -> bool {
+    let Some(entries) = cx.try_global::<OpenPopouts>().map(|g| g.0.clone()) else {
+        return false;
+    };
+    for (win, weak) in entries {
+        let Some(entity) = weak.upgrade() else {
+            continue;
+        };
+        let handles = {
+            let pop = entity.read(cx);
+            if !pop.is_dirty_unkept(cx) {
+                continue;
+            }
+            pop.dirty_handles(cx)
+        };
+        if handles.is_empty() {
+            continue;
+        }
+        let weak_close = weak.clone();
+        crate::dialogs::unsaved::ask_in_window(
+            handles,
+            win,
+            move |go, cx| {
+                if go {
+                    let _ = win.update(cx, |_, window, cx| {
+                        let _ = weak_close.update(cx, |this, cx| {
+                            this.finish_close_without_dock(window, cx);
+                        });
+                    });
+                }
+                then(go, cx);
+            },
+            cx,
+        );
+        return true;
+    }
+    false
 }
 
 pub struct PopoutTabWindow {
@@ -52,7 +101,9 @@ pub struct PopoutTabWindow {
     /// Project root when this tab was popped out: repo-bound tabs (files, diffs) only dock back
     /// while the main window still shows the same project. Browser tabs can always dock back.
     origin_project: Option<std::path::PathBuf>,
+    focus: FocusHandle,
     close_without_dock: bool,
+    settling: bool,
     title: String,
     _live: Live,
     _subs: Vec<Subscription>,
@@ -73,7 +124,10 @@ impl PopoutTabWindow {
                 .map(|p| p.read(cx).root().to_path_buf())
         });
         let subs = theme::attach(window, cx);
-        if let Some(focus) = tab.focus_handle(cx) {
+        let focus = cx.focus_handle();
+        if let Some(tab_focus) = tab.focus_handle(cx) {
+            tab_focus.focus(window, cx);
+        } else {
             focus.focus(window, cx);
         }
         gitviber_browser::ui::register_popout_tab(
@@ -90,27 +144,60 @@ impl PopoutTabWindow {
             list.retain(|(_, w)| w.upgrade().is_some());
             list.push((window.window_handle(), weak.clone()));
         }
-        window.on_window_should_close(cx, move |_window, cx| {
+        window.on_window_should_close(cx, move |window, cx| {
             if windows::is_quitting(cx) {
                 return true;
             }
-            let _ = weak.update(cx, |this, cx| {
-                if !this.close_without_dock {
-                    this.dock_back_only(None, cx);
+            weak.update(cx, |this, cx| {
+                if this.close_without_dock {
+                    return true;
                 }
-            });
-            true
+                if !this.can_dock_to_workspace(cx) && this.is_dirty(cx) {
+                    this.settle_and_close(window, cx);
+                    return false;
+                }
+                this.dock_back_only(None, cx);
+                true
+            })
+            .unwrap_or(true)
         });
         Self {
             tab: Some((key, tab)),
             workspace,
             main_window,
             origin_project,
+            focus,
             close_without_dock: false,
+            settling: false,
             title: String::new(),
             _live: Live::new("PopoutTabWindow"),
             _subs: subs,
         }
+    }
+
+    fn is_dirty(&self, cx: &App) -> bool {
+        self.tab.as_ref().is_some_and(|(_, tab)| tab.is_dirty(cx))
+    }
+
+    fn is_dirty_unkept(&self, cx: &App) -> bool {
+        self.tab.as_ref().is_some_and(|(_, tab)| {
+            tab.is_dirty(cx) && !tab.handle().is_some_and(|h| h.keeps_edits(cx))
+        })
+    }
+
+    fn dirty_handles(
+        &self,
+        cx: &App,
+    ) -> Vec<(
+        SharedString,
+        SharedString,
+        gitviber_ui::workspace::TabHandle,
+    )> {
+        self.tab
+            .as_ref()
+            .and_then(|(key, tab)| Some((key.clone(), tab.title(cx), tab.handle()?.clone())))
+            .into_iter()
+            .collect()
     }
 
     fn can_dock_to_workspace(&self, cx: &App) -> bool {
@@ -164,11 +251,64 @@ impl PopoutTabWindow {
         window.remove_window();
     }
 
+    /// Window close (macOS red traffic light, Linux CSD close, Cmd/Ctrl+W): docks back when
+    /// possible; if the tab cannot dock back and has unsaved edits, asks Save / Don't Save /
+    /// Cancel before closing.
+    fn request_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_dock_to_workspace(cx) && self.is_dirty(cx) {
+            self.settle_and_close(window, cx);
+        } else {
+            self.dock_back_and_close(None, window, cx);
+        }
+    }
+
     fn close_tab_and_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_dirty(cx) {
+            self.settle_and_close(window, cx);
+            return;
+        }
+        self.finish_close_without_dock(window, cx);
+    }
+
+    fn settle_and_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settling {
+            return;
+        }
+        let handles = self.dirty_handles(cx);
+        if handles.is_empty() {
+            self.finish_close_without_dock(window, cx);
+            return;
+        }
+        self.settling = true;
+        let win = window.window_handle();
+        let weak = cx.weak_entity();
+        cx.defer(move |cx| {
+            crate::dialogs::unsaved::ask_in_window(
+                handles,
+                win,
+                move |go, cx| {
+                    let _ = weak.update(cx, |this, _| this.settling = false);
+                    if go {
+                        let _ = win.update(cx, |_, window, cx| {
+                            let _ = weak.update(cx, |this, cx| {
+                                this.finish_close_without_dock(window, cx);
+                            });
+                        });
+                    }
+                },
+                cx,
+            );
+        });
+    }
+
+    fn finish_close_without_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_without_dock = true;
         if let Some((key, tab)) = self.tab.take() {
             gitviber_browser::ui::unregister_popout_tab(&key, cx);
             gitviber_browser::ui::detach_from_window(&key, cx);
+            // TODO(fix-browser): call `gitviber_browser::ui::close_page(&key, cx)` here once
+            // `fix-browser` lands it so a popped-out browser tab closed after a project switch
+            // closes its native page instead of hiding it.
             drop(tab);
         }
         window.remove_window();
@@ -187,8 +327,11 @@ impl Render for PopoutTabWindow {
             self.title = title.to_string();
         }
         let can_dock = self.can_dock_to_workspace(cx);
-        let pressed = window.use_keyed_state("popout-tab-drag", cx, |_, _| false);
-        let (down, moved) = (pressed.clone(), pressed);
+        let left_pad = if window.is_fullscreen() || !cfg!(target_os = "macos") {
+            px(12.)
+        } else {
+            px(80.)
+        };
         let icon_el = match icon {
             TabIcon::None => None,
             TabIcon::File(path) => {
@@ -201,93 +344,90 @@ impl Render for PopoutTabWindow {
                     .into_any_element(),
             ),
         };
-        let titlebar = div()
-            .id("popout-tab-titlebar")
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap_2()
-            .h(windows::TOP_BAR_HEIGHT)
-            .w_full()
-            .when(cfg!(target_os = "macos"), |d| d.pl(px(80.)))
-            .when(!cfg!(target_os = "macos"), |d| d.pl_3())
-            .pr_2()
+        let weak_close = cx.weak_entity();
+        let titlebar = TitleBar::new()
+            .h(t.scaled(40.).max(windows::TOP_BAR_HEIGHT))
+            .pl(left_pad)
             .bg(t.chrome(t.panel))
-            .border_b_1()
             .border_color(t.border)
-            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                down.update(cx, |p, _| *p = true);
+            .on_close_window(move |_, window, cx| {
+                let _ = weak_close.update(cx, |this, cx| this.request_window_close(window, cx));
             })
-            .on_mouse_move(move |e, window, cx| {
-                if *moved.read(cx) {
-                    moved.update(cx, |p, _| *p = false);
-                    if e.dragging() {
-                        window.start_window_move();
-                    }
-                }
-            })
-            .on_click(|e, window, _| {
-                if e.click_count() == 2 {
-                    window.titlebar_double_click();
-                }
-            })
-            .children(icon_el)
             .child(
                 div()
+                    .flex()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .text_size(px(12.5))
-                    .font_weight(t.medium())
-                    .text_color(t.foreground)
-                    .child(title),
+                    .items_center()
+                    .gap_2()
+                    .overflow_hidden()
+                    .children(icon_el)
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_nowrap()
+                            .truncate()
+                            .text_size(rems(0.78125))
+                            .font_weight(t.medium())
+                            .text_color(t.foreground)
+                            .child(title),
+                    ),
             )
-            .when(can_dock, |d| {
-                d.child(
-                    Button::new("popout-tab-dock-main")
-                        .ghost()
-                        .xsmall()
-                        .icon(Icon::new(IconName::ArrowLeft))
-                        .label("Dock Back")
-                        .tooltip("Return this tab to the main window")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.dock_back_and_close(None, window, cx);
-                        })),
-                )
-                .child(
-                    Button::new("popout-tab-dock-right")
-                        .ghost()
-                        .xsmall()
-                        .icon(Icon::new(IconName::Columns2))
-                        .tooltip("Dock into right split of the main window")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.dock_back_and_close(Some(SplitAxis::Right), window, cx);
-                        })),
-                )
-                .child(
-                    Button::new("popout-tab-dock-bottom")
-                        .ghost()
-                        .xsmall()
-                        .icon(Icon::new(IconName::Rows2))
-                        .tooltip("Dock into bottom split of the main window")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.dock_back_and_close(Some(SplitAxis::Bottom), window, cx);
-                        })),
-                )
-            })
             .child(
-                Button::new("popout-tab-close")
-                    .ghost()
-                    .xsmall()
-                    .icon(Icon::new(IconName::X))
-                    .tooltip("Close tab without docking back")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.close_tab_and_window(window, cx);
-                    })),
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_1()
+                    .pr_2()
+                    .when(can_dock, |d| {
+                        d.child(
+                            Button::new("popout-tab-dock-main")
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(IconName::ArrowLeft))
+                                .label("Dock Back")
+                                .tooltip("Return this tab to the main window")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.dock_back_and_close(None, window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("popout-tab-dock-right")
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(IconName::Columns2))
+                                .tooltip("Dock into right split of the main window")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.dock_back_and_close(Some(SplitAxis::Right), window, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("popout-tab-dock-bottom")
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(IconName::Rows2))
+                                .tooltip("Dock into bottom split of the main window")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.dock_back_and_close(Some(SplitAxis::Bottom), window, cx);
+                                })),
+                        )
+                    })
+                    .child(
+                        Button::new("popout-tab-close")
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(IconName::X))
+                            .tooltip("Close tab without docking back")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.close_tab_and_window(window, cx);
+                            })),
+                    ),
             );
 
         let content = match view {
@@ -300,13 +440,18 @@ impl Render for PopoutTabWindow {
 
         div()
             .id("popout-tab-window")
+            .key_context(keymap::ROOT_CONTEXT)
+            .track_focus(&self.focus)
             .size_full()
             .flex()
             .flex_col()
             .bg(t.code(t.background))
             .text_color(t.foreground)
+            .on_action(|_: &view::ZoomIn, _, cx| Settings::step_ui_scale(cx, 1))
+            .on_action(|_: &view::ZoomOut, _, cx| Settings::step_ui_scale(cx, -1))
+            .on_action(|_: &view::ZoomReset, _, cx| Settings::step_ui_scale(cx, 0))
             .on_action(cx.listener(|this, _: &tab_act::Close, window, cx| {
-                this.dock_back_and_close(None, window, cx);
+                this.request_window_close(window, cx);
             }))
             .child(titlebar)
             .child(div().flex_1().min_w_0().min_h_0().child(content))
@@ -325,14 +470,17 @@ pub fn open(
         return false;
     };
     let ws_weak = workspace.downgrade();
-    let default_size = size(px(DEFAULT_SIZE.0), px(DEFAULT_SIZE.1));
-    let min_size = size(px(MIN_SIZE.0), px(MIN_SIZE.1));
-    let bounds = windows::popout_bounds(main_window, default_size, min_size, cx);
-    let options = windows::options(Some(bounds), default_size, min_size, cx);
-    gpui_kit::open_window(options, cx, move |window, cx| {
-        cx.new(|cx| PopoutTabWindow::new(key, tab, ws_weak, main_window, window, cx))
-    })
-    .is_ok()
+    // Deferred so `main_window` is no longer borrowed when `popout_bounds` reads its display.
+    cx.defer(move |cx| {
+        let default_size = size(px(DEFAULT_SIZE.0), px(DEFAULT_SIZE.1));
+        let min_size = size(px(MIN_SIZE.0), px(MIN_SIZE.1));
+        let bounds = windows::popout_bounds(main_window, default_size, min_size, cx);
+        let options = windows::options(Some(bounds), default_size, min_size, cx);
+        let _ = gpui_kit::open_window(options, cx, move |window, cx| {
+            cx.new(|cx| PopoutTabWindow::new(key, tab, ws_weak, main_window, window, cx))
+        });
+    });
+    true
 }
 
 #[cfg(test)]
@@ -463,5 +611,74 @@ mod tests {
 
         let dirty = cx.update(|cx| ws.read(cx).unkept_dirty_tabs(cx));
         assert_eq!(dirty, vec![SharedString::from("file::unsaved")]);
+    }
+
+    #[gpui_kit::test]
+    fn closing_dirty_popout_tab_asks_instead_of_dropping(cx: &mut TestAppContext) {
+        use gpui_kit::component::WindowExt as _;
+
+        gitviber_ui::test_support::config_dir("popout-dirty-close-test");
+        cx.update(gitviber_ui::init);
+        let (host, main_cx) = cx.add_window_view(|_, cx| Host(cx.new(Workspace::new)));
+        let main_handle: AnyWindowHandle = main_cx.window_handle();
+        let ws = host.read_with(main_cx, |h, _| h.0.clone());
+        main_cx.update(|window, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.open_project("/tmp/gitviber-popout-a".into(), window, cx);
+                let tab = cx.new(|_| DirtyTab);
+                ws.add_tab("file::unsaved", tab, None, cx);
+            });
+        });
+        let (key, tab) = cx
+            .update(|cx| ws.update(cx, |ws, cx| ws.take_tab("file::unsaved", cx)))
+            .unwrap();
+        let ws_weak = ws.downgrade();
+        let mut pop_view = None;
+        let pop_win = cx.add_window(|window, cx| {
+            let v = cx.new(|cx| PopoutTabWindow::new(key, tab, ws_weak, main_handle, window, cx));
+            pop_view = Some(v.clone());
+            gpui_kit::base::Root::new(v, window, cx)
+        });
+        let pop_handle: AnyWindowHandle = pop_win.into();
+        let pop_view = pop_view.unwrap();
+        cx.run_until_parked();
+
+        // Clicking X on a dirty pop-out tab opens the Unsaved dialog and keeps the tab alive.
+        let _ = pop_handle.update(cx, |_, window, cx| {
+            pop_view.update(cx, |v, cx| v.close_tab_and_window(window, cx));
+        });
+        cx.run_until_parked();
+        let asking = pop_handle
+            .update(cx, |_, window, cx| window.has_active_dialog(cx))
+            .unwrap();
+        assert!(asking, "closing dirty pop-out tab via X must ask first");
+        assert!(cx.update(|cx| pop_view.read(cx).tab.is_some()));
+
+        // Close dialog and switch the main window to a different project so it cannot dock back.
+        let _ = pop_handle.update(cx, |_, window, cx| window.close_dialog(cx));
+        cx.run_until_parked();
+        let _ = main_handle.update(cx, |_, window, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.open_project("/tmp/gitviber-popout-b".into(), window, cx);
+            });
+        });
+        assert!(!cx.update(|cx| pop_view.read(cx).can_dock_to_workspace(cx)));
+
+        // dock_dirty_for_quit leaves an undockable dirty pop-out intact rather than dropping it;
+        // settle_undockable_dirty_for_quit opens the dialog on the pop-out window.
+        cx.update(dock_dirty_for_quit);
+        cx.run_until_parked();
+        assert!(
+            cx.update(|cx| pop_view.read(cx).tab.is_some()),
+            "dock_dirty_for_quit must not drop an undockable dirty tab"
+        );
+        let prompted = cx.update(|cx| settle_undockable_dirty_for_quit(|_, _| {}, cx));
+        cx.run_until_parked();
+        assert!(prompted);
+        let asking_quit = pop_handle
+            .update(cx, |_, window, cx| window.has_active_dialog(cx))
+            .unwrap();
+        assert!(asking_quit, "undockable dirty pop-out must prompt on quit");
+        assert!(cx.update(|cx| pop_view.read(cx).tab.is_some()));
     }
 }

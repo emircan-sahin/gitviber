@@ -497,11 +497,13 @@ impl WorkspaceView {
                 .id(spec.id)
                 .pressable(cx)
                 .flex()
+                .flex_none()
                 .items_center()
                 .gap(px(6.))
                 .h(t.scaled(24.))
                 .px_2()
                 .rounded(px(4.))
+                .whitespace_nowrap()
                 .text_size(t.ui_text())
                 .font_weight(t.medium())
                 .text_color(if is_active { t.foreground } else { t.subtle })
@@ -1414,7 +1416,7 @@ impl Render for WorkspaceView {
                 Self::toggle_setting(cx, |s| s.blame = !s.blame)
             }))
             .when(ws_has_project, |d| {
-                self.panel_actions(self.tab_actions(d, cx), cx)
+                self.panel_actions(self.tab_actions(d, window, cx), cx)
             })
             .map(|d| {
                 let op = repo.as_deref().and_then(|s| s.operation.as_ref());
@@ -1589,9 +1591,24 @@ impl WorkspaceView {
             }))
     }
 
-    /// ⌘1–⌘8 by the tabs the strip shows; None: the last of them.
+    /// ⌘1–⌘8 by the tabs the strip shows; None: the last of them. Acts on Secondary when focused.
     fn go_to_shown(&mut self, nth: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
-        let shown = crate::tab_strip::visible_tabs(self.workspace.read(cx), cx);
+        let ws = self.workspace.read(cx);
+        if ws.has_secondary() && ws.secondary_focus().contains_focused(window, cx) {
+            let shown = crate::tab_strip::visible_secondary_tabs(ws, cx);
+            let target = match nth {
+                Some(n) => shown.get(n).copied(),
+                None => shown.last().copied(),
+            };
+            if let Some(key) =
+                target.and_then(|i| ws.secondary_tabs().tabs().get(i).map(|t| t.key.clone()))
+            {
+                self.workspace
+                    .update(cx, |ws, cx| ws.activate_secondary_tab(&key, window, cx));
+            }
+            return;
+        }
+        let shown = crate::tab_strip::visible_tabs(ws, cx);
         let target = match nth {
             Some(n) => shown.get(n).copied(),
             None => shown.last().copied(),
@@ -1604,6 +1621,17 @@ impl WorkspaceView {
 
     fn step_shown(&mut self, dir: isize, window: &mut Window, cx: &mut Context<Self>) {
         let ws = self.workspace.read(cx);
+        if ws.has_secondary() && ws.secondary_focus().contains_focused(window, cx) {
+            let shown = crate::tab_strip::visible_secondary_tabs(ws, cx);
+            if let Some(i) =
+                crate::tab_strip::stepped(&shown, ws.secondary_tabs().active_index(), dir)
+                && let Some(key) = ws.secondary_tabs().tabs().get(i).map(|t| t.key.clone())
+            {
+                self.workspace
+                    .update(cx, |ws, cx| ws.activate_secondary_tab(&key, window, cx));
+            }
+            return;
+        }
         let shown = crate::tab_strip::visible_tabs(ws, cx);
         if let Some(i) = crate::tab_strip::stepped(&shown, ws.tabs().active_index(), dir) {
             self.workspace
@@ -1622,11 +1650,18 @@ impl WorkspaceView {
     fn tab_actions(
         &self,
         d: gpui_kit::Stateful<gpui_kit::Div>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui_kit::Stateful<gpui_kit::Div> {
         let (has_tabs, can_reopen, shown) = {
             let ws = self.workspace.read(cx);
-            let shown = ws.tabs().active().and_then(|t| t.item.selection().cloned());
+            let shown = if ws.has_secondary() && ws.secondary_focus().contains_focused(window, cx) {
+                ws.secondary_tabs()
+                    .active()
+                    .and_then(|t| t.item.selection().cloned())
+            } else {
+                ws.tabs().active().and_then(|t| t.item.selection().cloned())
+            };
             (
                 !ws.tabs().is_empty() || ws.has_secondary(),
                 ws.can_reopen_tab(),
@@ -1704,20 +1739,70 @@ impl WorkspaceView {
                     this.workspace
                         .update(cx, |ws, cx| ws.close_group(TabGroup::Right, cx))
                 }))
-                .on_action(cx.listener(|this, _: &tab::CloseAll, _, cx| {
-                    this.workspace
-                        .update(cx, |ws, cx| ws.close_group(TabGroup::All, cx))
+                .on_action(cx.listener(|this, _: &tab::CloseAll, w, cx| {
+                    let sec_keys: Option<Vec<gpui_kit::SharedString>> = {
+                        let ws = this.workspace.read(cx);
+                        (ws.has_secondary() && ws.secondary_focus().contains_focused(w, cx)).then(
+                            || {
+                                ws.secondary_tabs()
+                                    .tabs()
+                                    .iter()
+                                    .filter(|t| !t.item.hidden(cx) && t.item.closable(cx))
+                                    .map(|t| t.key.clone())
+                                    .collect()
+                            },
+                        )
+                    };
+                    if let Some(keys) = sec_keys {
+                        this.workspace.update(cx, |ws, cx| ws.close_tabs(&keys, cx));
+                    } else {
+                        this.workspace
+                            .update(cx, |ws, cx| ws.close_group(TabGroup::All, cx));
+                    }
                 }))
                 .on_action(cx.listener(|this, _: &tab::Last, w, cx| this.go_to_shown(None, w, cx)))
                 .on_action(cx.listener(|this, _: &tab::Next, w, cx| this.step_shown(1, w, cx)))
                 .on_action(cx.listener(|this, _: &tab::Prev, w, cx| this.step_shown(-1, w, cx)))
-                .on_action(cx.listener(|this, _: &tab::MoveLeft, _, cx| {
-                    this.workspace
-                        .update(cx, |ws, cx| ws.move_active_tab(-1, cx))
+                .on_action(cx.listener(|this, _: &tab::MoveLeft, w, cx| {
+                    let sec_move = {
+                        let ws = this.workspace.read(cx);
+                        if ws.has_secondary() && ws.secondary_focus().contains_focused(w, cx) {
+                            ws.secondary_tabs()
+                                .active_index()
+                                .filter(|&at| at > 0)
+                                .map(|at| (at, at - 1))
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some((from, to)) = sec_move {
+                        this.workspace
+                            .update(cx, |ws, cx| ws.move_secondary_tab(from, to, cx));
+                    } else {
+                        this.workspace
+                            .update(cx, |ws, cx| ws.move_active_tab(-1, cx));
+                    }
                 }))
-                .on_action(cx.listener(|this, _: &tab::MoveRight, _, cx| {
-                    this.workspace
-                        .update(cx, |ws, cx| ws.move_active_tab(1, cx))
+                .on_action(cx.listener(|this, _: &tab::MoveRight, w, cx| {
+                    let sec_move = {
+                        let ws = this.workspace.read(cx);
+                        if ws.has_secondary() && ws.secondary_focus().contains_focused(w, cx) {
+                            let len = ws.secondary_tabs().tabs().len();
+                            ws.secondary_tabs()
+                                .active_index()
+                                .filter(|&at| at + 1 < len)
+                                .map(|at| (at, at + 1))
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some((from, to)) = sec_move {
+                        this.workspace
+                            .update(cx, |ws, cx| ws.move_secondary_tab(from, to, cx));
+                    } else {
+                        this.workspace
+                            .update(cx, |ws, cx| ws.move_active_tab(1, cx));
+                    }
                 }))
                 .on_action(cx.listener(|this, _: &tab::SplitRight, w, cx| {
                     let (sec_focused, key) = {
@@ -3357,6 +3442,68 @@ mod tests {
             pinch(-0.1, cx);
             assert_eq!(scale(cx), 1.0, "stepped back down");
             cx.update(|_, cx| Settings::step_ui_scale(cx, 0));
+        }
+
+        /// When the Secondary split has focus, tab navigation (Next/Prev/Goto/Last) and CloseAll
+        /// act on Secondary rather than Primary.
+        #[gpui_kit::test]
+        fn secondary_focused_tab_actions_target_secondary_pane(cx: &mut TestAppContext) {
+            let project = gitviber_ui::test_support::temp_dir("app-sec-actions");
+            let cx = &mut launch("sec-actions", Some(project), cx);
+            let ws = cx.update(|window, cx| Workspace::for_window(window, cx).unwrap());
+            cx.update(|window, cx| {
+                ws.update(cx, |ws, cx| {
+                    for k in ["p1", "p2", "s1", "s2", "s3"] {
+                        let tab = cx.new(|cx| super::Tab {
+                            focus: cx.focus_handle(),
+                            finds: false,
+                            found: Rc::default(),
+                        });
+                        ws.open_tab(k, false, move |_, _| tab, window, cx);
+                    }
+                    ws.move_tab_to_secondary("s1", Some(SplitAxis::Right), window, cx);
+                    ws.move_tab_to_secondary("s2", None, window, cx);
+                    ws.move_tab_to_secondary("s3", None, window, cx);
+                    ws.focus_secondary(window, cx);
+                });
+            });
+            cx.run_until_parked();
+
+            // Active in Secondary is "s3". Goto1 -> "s1", Next -> "s2", Last -> "s3", Prev -> "s2".
+            cx.dispatch_action(tab::Goto1);
+            assert_eq!(
+                cx.update(|_, cx| ws.read(cx).secondary_tabs().active_key().cloned()),
+                Some(gpui_kit::SharedString::from("s1"))
+            );
+            assert_eq!(
+                cx.update(|_, cx| ws.read(cx).tabs().active_key().cloned()),
+                Some(gpui_kit::SharedString::from("p2")),
+                "Primary active tab must stay untouched"
+            );
+
+            cx.dispatch_action(tab::Next);
+            assert_eq!(
+                cx.update(|_, cx| ws.read(cx).secondary_tabs().active_key().cloned()),
+                Some(gpui_kit::SharedString::from("s2"))
+            );
+
+            cx.dispatch_action(tab::Last);
+            assert_eq!(
+                cx.update(|_, cx| ws.read(cx).secondary_tabs().active_key().cloned()),
+                Some(gpui_kit::SharedString::from("s3"))
+            );
+
+            cx.dispatch_action(tab::Prev);
+            assert_eq!(
+                cx.update(|_, cx| ws.read(cx).secondary_tabs().active_key().cloned()),
+                Some(gpui_kit::SharedString::from("s2"))
+            );
+
+            // CloseAll while Secondary is focused closes all Secondary tabs, keeping Primary.
+            cx.dispatch_action(tab::CloseAll);
+            cx.run_until_parked();
+            assert!(!cx.update(|_, cx| ws.read(cx).has_secondary()));
+            assert_eq!(cx.update(|_, cx| ws.read(cx).tabs().len()), 2);
         }
     }
 }
