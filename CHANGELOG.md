@@ -6,6 +6,23 @@ on GitHub are its section below.
 
 ## [Unreleased]
 
+## [0.1.32] - 2026-12-13
+
+### Added
+
+- **Inline terminal images (Kitty Graphics Protocol & iTerm2 OSC 1337).** Built-in terminal panes now decode and paint inline raster graphics (PNG, RGB, RGBA, chunked transfer, zlib compression, local/temp file transmission, z-index layering, scrollback and alternate-screen lifecycle, with bounded memory and GPU atlas cleanup), report real cell/window pixel dimensions (`TIOCGWINSZ`, `CSI 14 t`, `CSI 16 t`), and advertise Kitty graphics support (`KITTY_WINDOW_ID`) so image previews work out of the box across Codex CLI, Claude Code, `kitten icat`, `viu`, `yazi`, and `chafa`.
+- **Global browser sessions shared across all projects and worktrees.** Promote any saved login to global (or move it back to project-only) in one click from the browser toolbar's lock (**Sessions**) menu, via `gitviber browser session scope <name> global|project`, or save/import directly with `--global` (`session save`, `session import`, and **Import Global Cookies JSON…**). `tab new --session` and `session load` resolve project sessions first and fall back to global sessions automatically, keeping refreshed cookies in the same shelf on `tab close`. Added `Settings → Browser → Share auto-saved logins across all projects` (off by default) to store handoff auto-saves globally automatically.
+- **Configurable default browser for terminal links.** Added `Settings → Browser → Open terminal links in` (`Local in app`, `Built-in`, or `External`) to choose whether links clicked in the terminal open inside GitViber's built-in browser or your system browser.
+- **Opt-in notification sounds.** Added `Settings → Notifications → Play sound` (off by default, keeping desktop notifications silent unless opted in) with a macOS system chime picker (`Glass`, `Pop`, `Hero`, `Ping`, `Purr`, `Submarine`, `System`) featuring instant click-to-preview and a 1.5 s cooldown when multiple agents finish together, plus freedesktop `sound-name` / `suppress-sound` hints on Linux.
+
+### Fixed
+
+- **Streaming TUI agents no longer scramble terminal rows after a resize.** Fixed a resize debounce starvation bug where frequent repaints (such as Claude Code's spinner shimmer, streaming output, or dragging a selection) cancelled and restarted the 50 ms `SIGWINCH` timer on every frame, leaving the PTY stuck at the old dimensions while the terminal grid had already resized.
+- **Clicking terminal `localhost:<port>` links opens the URL instead of a blank browser tab.** Bare origin URLs without a trailing slash (like `http://localhost:5173`) are now canonicalized before validating and opening a browser tab instead of falling back to `about:blank`.
+- **Saved browser sessions preserve `SameSite=None` cookies and open with their session loaded.** Cookie import, save, and restore now retain `SameSite=None` across macOS and Linux (preventing cross-site OAuth/SSO/ad-platform logins from breaking), and clicking **Open … (with session)** in the browser toolbar's Sessions menu opens an isolated tab loaded with that saved session instead of navigating the shared tab.
+- **Tab strip actions no longer touch hidden agent browser tabs or non-closable tabs.** `Close Others`, `Close to the Left`, `Close to the Right`, `Close All`, middle-click, and `Move Left` / `Move Right` now operate strictly on visible tabs and honor `closable()`, leaving background agent tabs intact and disabling no-op context menu entries.
+- **Non-Claude Ask Agent preserves binary paths and flags, and Codex / Antigravity CLI Guided Reviews can read large diffs.** Ask Agent now launches configured non-Claude presets (`codex`, `agy`, `opencode`, `pi`) with their full executable path, model, and effort flags instead of stripping to the bare binary name, and large-diff Guided Review / Find Risks runs pass `--add-dir` for `codex exec` and `agy -p` so sandboxed runs can read `changes.patch`.
+
 ## [0.1.31] - 2026-12-10
 
 ### Added
@@ -963,7 +980,8 @@ with `.deb`, `.rpm` and AppImage builds for Linux.
   repository from the welcome screen.
 - Help → Show Logs and Copy Diagnostics for bug reports. No telemetry.
 
-[Unreleased]: https://github.com/emircan-sahin/gitviber/compare/v0.1.31...HEAD
+[Unreleased]: https://github.com/emircan-sahin/gitviber/compare/v0.1.32...HEAD
+[0.1.32]: https://github.com/emircan-sahin/gitviber/compare/v0.1.31...v0.1.32
 [0.1.31]: https://github.com/emircan-sahin/gitviber/compare/v0.1.30...v0.1.31
 [0.1.30]: https://github.com/emircan-sahin/gitviber/compare/v0.1.29...v0.1.30
 [0.1.29]: https://github.com/emircan-sahin/gitviber/compare/v0.1.28...v0.1.29
