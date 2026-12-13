@@ -11,7 +11,9 @@ use gitviber_terminal::{TerminalPane, TerminalPanel, run_in_new_tab, window_pane
 use gitviber_ui::workspace::{Toast, Workspace};
 use gpui_kit::{App, AppContext as _, ClipboardItem, Entity, WeakEntity, Window};
 
-use crate::model::agent::{ReviewAgent, effort_of, model_of, preset_of, program_of};
+use crate::model::agent::{
+    PRESETS, ReviewAgent, effort_of, executable_of, model_of, preset_of, program_of,
+};
 use crate::model::handoff::{
     About, HandoffInput, as_prompt, handoff_context, handoff_name, placed_in, risk_prompt,
 };
@@ -93,10 +95,11 @@ pub fn start_agent_with(
     let preset = preset_of(&agent.command);
     if !program.eq_ignore_ascii_case("claude") {
         cx.write_to_clipboard(ClipboardItem::new_string(text));
-        // A preset's own session; llm and a custom command have none known.
-        let session = preset.is_some_and(|p| p.session);
-        let detail = if session {
-            format!("Paste it into {program}, starting in the terminal.")
+        // A preset's own interactive session; llm and unknown custom commands have none known.
+        let started = session_command(&agent, model)
+            .filter(|(_, line)| run_in_new_tab(root, line, window, cx));
+        let detail = if let Some((name, _)) = started {
+            format!("Paste it into {name}, starting in the terminal.")
         } else {
             "Paste it into your agent.".to_string()
         };
@@ -105,9 +108,6 @@ pub fn start_agent_with(
             window,
             cx,
         );
-        if session {
-            run_in_new_tab(root, &program, window, cx);
-        }
         return;
     }
     let (model, effort) = handoff_model(preset, &agent, model);
@@ -157,6 +157,97 @@ fn handoff_model(
         .map(|p| effort_of(p, &agent.efforts))
         .filter(|e| !e.is_empty());
     (model, effort)
+}
+
+/// Model and effort flags written directly into a custom command line (e.g. `-m o3`, `--effort low`).
+fn custom_model_effort(command: &str) -> (Option<String>, Option<String>) {
+    let words = gitviber_core::process::split_command(command)
+        .unwrap_or_else(|_| command.split_whitespace().map(str::to_string).collect());
+    let find = |flags: &[&str]| -> Option<String> {
+        for (i, w) in words.iter().enumerate() {
+            if flags.contains(&w.as_str())
+                && let Some(next) = words.get(i + 1)
+                && !next.starts_with('-')
+            {
+                return Some(next.clone());
+            }
+            if let Some(f) = flags
+                .iter()
+                .find(|f| f.starts_with("--") && w.starts_with(&format!("{f}=")))
+            {
+                let v = &w[f.len() + 1..];
+                if !v.is_empty() {
+                    return Some(v.to_string());
+                }
+            }
+            if let Some(level) = w.strip_prefix("model_reasoning_effort=")
+                && flags.contains(&"--effort")
+                && !level.is_empty()
+            {
+                return Some(level.to_string());
+            }
+        }
+        None
+    };
+    (
+        find(&["--model", "-m"]),
+        find(&["--effort", "--thinking", "--variant"]),
+    )
+}
+
+/// Interactive session command for a non-Claude CLI: preserves the configured executable path
+/// (expanded and shell-quoted) plus the model and effort flags, returning `(display_name, line)`.
+fn session_command(agent: &ReviewAgent, picked: Option<String>) -> Option<(String, String)> {
+    let exe = executable_of(&agent.command);
+    if exe.is_empty() {
+        return None;
+    }
+    let program = program_of(&agent.command);
+    let exact = preset_of(&agent.command);
+    let preset = exact.or_else(|| {
+        PRESETS
+            .iter()
+            .find(|p| p.session && p.key.eq_ignore_ascii_case(&program))
+    })?;
+    if !preset.session {
+        return None;
+    }
+    let (model, effort) = if exact.is_some() {
+        handoff_model(Some(preset), agent, picked)
+    } else {
+        let (cmd_model, cmd_effort) = custom_model_effort(&agent.command);
+        if cmd_model.is_some() || cmd_effort.is_some() {
+            let m = picked.or(cmd_model).filter(|m| !m.is_empty());
+            (m, cmd_effort)
+        } else {
+            handoff_model(Some(preset), agent, picked)
+        }
+    };
+    let mut words = vec![exe];
+    if let Some(m) = model {
+        words.push(preset.model_flag.into());
+        words.push(m);
+    }
+    if let Some(e) = effort
+        && let Some((flag, _, _)) = preset.effort
+    {
+        if flag.ends_with('=') {
+            let mut parts: Vec<String> = flag.split_whitespace().map(str::to_string).collect();
+            if let Some(last) = parts.last_mut() {
+                last.push_str(&e);
+            }
+            words.extend(parts);
+        } else {
+            words.push(flag.into());
+            words.push(e);
+        }
+    }
+    let line = words
+        .iter()
+        .map(|w| gitviber_core::agents::quote(w))
+        .collect::<Vec<_>>()
+        .join(" ");
+    Some((program, line))
 }
 
 /// Into the agent already running in the change's worktree, Enter left to the user: its session
@@ -338,5 +429,70 @@ mod tests {
         assert_eq!(pick_pane(&panes, |id| id == 2), Some(&"claude"));
         assert_eq!(pick_pane(&panes, |_| false), Some(&"zsh in front"));
         assert_eq!(pick_pane::<&str>(&[], |_| true), None);
+    }
+
+    #[test]
+    fn non_claude_session_preserves_executable_path_model_and_effort() {
+        let mut s = gitviber_ui::Settings {
+            review_command: Some("codex exec".into()),
+            ..Default::default()
+        };
+        s.review_models.insert("codex".into(), "gpt-6-luna".into());
+        s.review_efforts.insert("codex".into(), "high".into());
+        assert_eq!(
+            session_command(&ReviewAgent::from_settings(&s), None),
+            Some((
+                "codex".into(),
+                "codex -m gpt-6-luna -c model_reasoning_effort=high".into()
+            ))
+        );
+
+        // Custom executable path with spaces keeps the quoted path and preset flags.
+        s.review_command = Some("'/opt/my tools/codex' exec".into());
+        assert_eq!(
+            session_command(&ReviewAgent::from_settings(&s), None),
+            Some((
+                "codex".into(),
+                "'/opt/my tools/codex' -m gpt-6-luna -c model_reasoning_effort=high".into()
+            ))
+        );
+
+        // Custom command with explicit flags keeps its own model and effort.
+        s.review_command = Some("/opt/bin/codex exec -m o3 -c model_reasoning_effort=low".into());
+        assert_eq!(
+            session_command(&ReviewAgent::from_settings(&s), None),
+            Some((
+                "codex".into(),
+                "/opt/bin/codex -m o3 -c model_reasoning_effort=low".into()
+            ))
+        );
+
+        // Antigravity CLI interactive session carries --model and --effort.
+        let agy = gitviber_ui::Settings {
+            review_command: Some("agy -p".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            session_command(&ReviewAgent::from_settings(&agy), None),
+            Some(("agy".into(), "agy --model pro --effort medium".into()))
+        );
+
+        // Non-interactive presets and unknown commands don't launch a session.
+        let llm = gitviber_ui::Settings {
+            review_command: Some("llm".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            session_command(&ReviewAgent::from_settings(&llm), None),
+            None
+        );
+        let custom = gitviber_ui::Settings {
+            review_command: Some("my-custom-tool --run".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            session_command(&ReviewAgent::from_settings(&custom), None),
+            None
+        );
     }
 }

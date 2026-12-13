@@ -327,12 +327,14 @@ pub struct Agent {
     pub reads: Option<Reads>,
 }
 
-/// CLIs that read only inside the repository until told of another folder: Claude Code (its
-/// working directories) and opencode (`external_directory`, which `opencode run` rejects).
-#[derive(Deserialize, Clone, Copy)]
+/// CLIs that read only inside the repository until told of another folder: Claude Code, Codex and
+/// Antigravity CLI (`--add-dir`) and opencode (`external_directory`, which `opencode run` rejects).
+#[derive(Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Reads {
     Claude,
+    Codex,
+    Agy,
     Opencode,
 }
 
@@ -585,7 +587,7 @@ fn prepare(template: &str, prompt: &str, diff: &str) -> Result<(Vec<String>, Str
 }
 
 /// `~/bin/claude` as typed in Settings; no shell expands it for us.
-pub(crate) fn expand_home(program: &str) -> String {
+pub fn expand_home(program: &str) -> String {
     match (program.strip_prefix("~/"), std::env::var("HOME")) {
         (Some(rest), Ok(home)) => format!("{home}/{rest}"),
         _ => program.to_string(),
@@ -707,17 +709,7 @@ fn guide_with(
             .map_err(|e| format!("Couldn't write the patch for the agent: {e}"))?;
         let shown = file.to_string_lossy();
         note = note.replace(PATCH, &format!("`{shown}`"));
-        match agent.reads {
-            Some(Reads::Claude) => options
-                .args
-                .push(format!("--add-dir={}", path.to_string_lossy())),
-            Some(Reads::Opencode) => {
-                let own = std::env::var("OPENCODE_PERMISSION").ok();
-                let rules = opencode_reads(own.as_deref(), &path.to_string_lossy());
-                options.env.push(("OPENCODE_PERMISSION", rules));
-            }
-            None => {}
-        }
+        apply_reads(agent.reads, &path, &mut options);
         scratch = Some(dir);
     }
     let prompt = format!("{prompt}\n\n{note}");
@@ -729,6 +721,24 @@ fn guide_with(
         head: input.head,
         stamp: input.stamp,
     })
+}
+
+/// Grants the agent CLI read access to the temporary directory holding `changes.patch`.
+fn apply_reads(reads: Option<Reads>, dir: &Path, options: &mut Options) {
+    let dir_str = dir.to_string_lossy();
+    match reads {
+        Some(Reads::Claude) => options.args.push(format!("--add-dir={dir_str}")),
+        Some(Reads::Codex | Reads::Agy) => {
+            options.args.push("--add-dir".into());
+            options.args.push(dir_str.into_owned());
+        }
+        Some(Reads::Opencode) => {
+            let own = std::env::var("OPENCODE_PERMISSION").ok();
+            let rules = opencode_reads(own.as_deref(), &dir_str);
+            options.env.push(("OPENCODE_PERMISSION", rules));
+        }
+        None => {}
+    }
 }
 
 /// opencode's permission rules (`own`: the user's OPENCODE_PERMISSION, which ours would replace)
@@ -1002,5 +1012,28 @@ mod tests {
             prepare("llm -s '{prompt} Be terse.' {prompt}", "Write it.", "DIFF").unwrap();
         assert_eq!(argv, ["llm", "-s", "Write it. Be terse.", "Write it."]);
         assert_eq!(input, "DIFF");
+    }
+
+    #[test]
+    fn reads_permission_flags_cover_claude_codex_agy_and_opencode() {
+        let dir = Path::new("/tmp/guide-patch dir");
+        let mut claude = Options::new(Duration::from_secs(1), None);
+        apply_reads(Some(Reads::Claude), dir, &mut claude);
+        assert_eq!(claude.args, ["--add-dir=/tmp/guide-patch dir"]);
+
+        let mut codex = Options::new(Duration::from_secs(1), None);
+        apply_reads(Some(Reads::Codex), dir, &mut codex);
+        assert_eq!(codex.args, ["--add-dir", "/tmp/guide-patch dir"]);
+
+        let mut agy = Options::new(Duration::from_secs(1), None);
+        apply_reads(Some(Reads::Agy), dir, &mut agy);
+        assert_eq!(agy.args, ["--add-dir", "/tmp/guide-patch dir"]);
+
+        let mut opencode = Options::new(Duration::from_secs(1), None);
+        apply_reads(Some(Reads::Opencode), dir, &mut opencode);
+        assert!(opencode.args.is_empty());
+        assert_eq!(opencode.env.len(), 1);
+        assert_eq!(opencode.env[0].0, "OPENCODE_PERMISSION");
+        assert!(opencode.env[0].1.contains("/tmp/guide-patch dir/*"));
     }
 }

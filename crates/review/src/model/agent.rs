@@ -77,19 +77,36 @@ impl ReviewAgent {
         preset_of(&self.command).is_some_and(|p| p.key == "claude")
     }
 
-    /// Claude Code checks its answer against the run's schema; it and opencode are let read the
-    /// patch file. Others get the shape in the prompt: codex exec's --output-schema takes a file
-    /// and OpenAI's strict mode, which wants every field required, so it isn't used.
+    /// Claude Code checks its answer against the run's schema; Claude Code, Codex, Antigravity CLI
+    /// and opencode are let read the patch file. Others get the shape in the prompt: codex exec's
+    /// --output-schema takes a file and OpenAI's strict mode, which wants every field required, so
+    /// it isn't used.
     pub fn agent(&self, lean: bool, schema: &serde_json::Value) -> Agent {
-        match preset_of(&self.command).map(|p| p.key) {
+        let exact = preset_of(&self.command);
+        let key = exact.map(|p| p.key).or_else(|| {
+            let prog = program_of(&self.command);
+            PRESETS
+                .iter()
+                .find(|p| p.key.eq_ignore_ascii_case(&prog))
+                .map(|p| p.key)
+        });
+        match key {
             // --json-schema is as new as the lean flags: an older Claude Code goes without both.
             Some("claude") => Agent {
-                args: if lean {
+                args: if lean && exact.is_some() {
                     vec!["--json-schema".into(), schema.to_string()]
                 } else {
                     vec![]
                 },
                 reads: Some(Reads::Claude),
+            },
+            Some("codex") => Agent {
+                args: vec![],
+                reads: Some(Reads::Codex),
+            },
+            Some("agy") => Agent {
+                args: vec![],
+                reads: Some(Reads::Agy),
             },
             Some("opencode") => Agent {
                 args: vec![],
@@ -120,14 +137,23 @@ pub fn is_unknown_option(error: &str) -> bool {
     error.contains("unknown option '--")
 }
 
+/// The command's executable path as configured (`~/` expanded, shell quotes unwrapped).
+pub fn executable_of(command: &str) -> String {
+    let first = gitviber_core::process::split_command(command)
+        .ok()
+        .and_then(|argv| argv.into_iter().next())
+        .or_else(|| command.split_whitespace().next().map(str::to_string))
+        .unwrap_or_default();
+    gitviber_core::suggest::expand_home(&first)
+}
+
 /// The program a template runs, by name ("claude" from "~/.local/bin/claude -p").
 pub fn program_of(command: &str) -> String {
-    command
-        .split_whitespace()
-        .next()
-        .and_then(|w| w.rsplit('/').next())
-        .unwrap_or_default()
-        .to_string()
+    let exe = executable_of(command);
+    std::path::Path::new(&exe)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or(exe)
 }
 
 /// The agent CLI's name for the user: Claude Code, or the program the command runs.
@@ -364,5 +390,22 @@ mod tests {
         let schema = serde_json::json!({"type": "object"});
         assert_eq!(a.agent(true, &schema).args[0], "--json-schema");
         assert!(a.agent(false, &schema).args.is_empty());
+
+        for (cmd, expected) in [
+            ("codex exec", Some(Reads::Codex)),
+            ("'/opt/my tools/codex' exec", Some(Reads::Codex)),
+            ("agy -p", Some(Reads::Agy)),
+            ("opencode run --agent plan", Some(Reads::Opencode)),
+        ] {
+            let s = gitviber_ui::Settings {
+                review_command: Some(cmd.into()),
+                ..Default::default()
+            };
+            assert_eq!(
+                ReviewAgent::from_settings(&s).agent(true, &schema).reads,
+                expected,
+                "reads for {cmd}"
+            );
+        }
     }
 }

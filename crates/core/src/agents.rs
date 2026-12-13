@@ -209,7 +209,7 @@ fn detect(leader: Process) -> Option<Found> {
 
 /// `word` as zsh, bash and fish all read it back: bare when it's plain, else in single quotes,
 /// with `'` and `\` outside them (fish reads `\'` and `\\` inside quotes as escapes).
-pub(crate) fn quote(word: &str) -> String {
+pub fn quote(word: &str) -> String {
     let plain = |c: char| c.is_ascii_alphanumeric() || "_-.,/:@%+=".contains(c);
     // zsh expands a word that starts with `=` to a command's path.
     if !word.is_empty() && !word.starts_with('=') && word.chars().all(plain) {
