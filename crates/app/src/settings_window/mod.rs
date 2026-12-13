@@ -1211,7 +1211,8 @@ impl SettingsWindow {
                     let active = section == self.section;
                     div()
                         .id(section.id())
-                        .h(px(28.))
+                        .h(t.scaled(28.))
+                        .overflow_hidden()
                         .flex()
                         .items_center()
                         .gap_2()
@@ -1225,7 +1226,13 @@ impl SettingsWindow {
                                 .hover(|s| s.bg(t.hover).text_color(t.foreground))
                         })
                         .child(Icon::new(section.icon()).small())
-                        .child(section.title())
+                        .child(
+                            div()
+                                .min_w_0()
+                                .whitespace_nowrap()
+                                .truncate()
+                                .child(section.title()),
+                        )
                         .on_click(cx.listener(move |this, _, _, cx| this.show(section, cx)))
                 })
                 .collect();
@@ -1239,7 +1246,7 @@ impl SettingsWindow {
             })
         });
         div()
-            .w(px(208.))
+            .w(t.scaled(208.))
             .flex_none()
             .h_full()
             .flex()
@@ -1287,7 +1294,8 @@ impl SettingsWindow {
                         div()
                             .id("reset-all-settings")
                             .pressable(cx)
-                            .h(px(28.))
+                            .h(t.scaled(28.))
+                            .overflow_hidden()
                             .flex()
                             .items_center()
                             .gap_2()
@@ -1296,7 +1304,13 @@ impl SettingsWindow {
                             .text_color(t.muted_foreground)
                             .hover(|s| s.bg(t.hover).text_color(t.foreground))
                             .child(Icon::new(IconName::RotateCcw).xsmall())
-                            .child("Reset All Settings…")
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .whitespace_nowrap()
+                                    .truncate()
+                                    .child("Reset All Settings…"),
+                            )
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.reset_all(window, cx)),
                             ),

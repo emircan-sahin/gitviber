@@ -202,7 +202,7 @@ pub fn top_bar(
             workbench::OpenSettings,
         ));
     TitleBar::new()
-        .h(windows::TOP_BAR_HEIGHT)
+        .h(t.scaled(40.).max(windows::TOP_BAR_HEIGHT))
         .pl(left_pad)
         .bg(t.chrome(t.sidebar))
         .border_color(t.border)

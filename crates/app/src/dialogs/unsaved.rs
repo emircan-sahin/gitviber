@@ -5,11 +5,11 @@
 use std::rc::Rc;
 
 use gitviber_ui::Workspace;
-use gitviber_ui::workspace::{Toast, set_close_guard, set_settle_edits};
+use gitviber_ui::workspace::{TabHandle, Toast, set_close_guard, set_settle_edits};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::{App, ParentElement as _, SharedString, WeakEntity, Window, px};
+use gpui_kit::{AnyWindowHandle, App, ParentElement as _, SharedString, WeakEntity, Window, px};
 
 use crate::help::toast;
 
@@ -78,7 +78,8 @@ fn ask_now(keys: Vec<SharedString>, ws: WeakEntity<Workspace>, then: Then, cx: &
     let handles: Vec<_> = keys
         .iter()
         .filter_map(|k| {
-            let entry = workspace.read(cx).tabs().get(k)?;
+            // Either pane: a tab in the split asked about too, or its typing went unasked.
+            let entry = workspace.read(cx).find_tab(k)?;
             Some((
                 k.clone(),
                 entry.item.title(cx),
@@ -89,9 +90,6 @@ fn ask_now(keys: Vec<SharedString>, ws: WeakEntity<Workspace>, then: Then, cx: &
     if handles.is_empty() {
         return then(true, cx);
     }
-    let names: Vec<SharedString> = handles.iter().map(|(_, n, _)| n.clone()).collect();
-    let savable = handles.iter().filter(|(_, _, h)| h.can_save(cx)).count();
-    let (message, offer_save) = wording(&names, savable);
     // The workspace's own window: the ask is about its tabs.
     let own = cx.windows().into_iter().find(|h| {
         h.update(cx, |_, window, cx| {
@@ -105,6 +103,34 @@ fn ask_now(keys: Vec<SharedString>, ws: WeakEntity<Workspace>, then: Then, cx: &
     else {
         return then(false, cx);
     };
+    open_ask_dialog(handles, Some(ws), window, then, cx);
+}
+
+/// Asks about standalone dirty tab handles (e.g. a popped-out tab that cannot dock back) directly
+/// on `window`, without requiring them to live in a `Workspace`.
+pub(crate) fn ask_in_window(
+    handles: Vec<(SharedString, SharedString, TabHandle)>,
+    window: AnyWindowHandle,
+    then: impl FnOnce(bool, &mut App) + 'static,
+    cx: &mut App,
+) {
+    let then: Then = Box::new(then);
+    if handles.is_empty() {
+        return then(true, cx);
+    }
+    open_ask_dialog(handles, None, window, then, cx);
+}
+
+fn open_ask_dialog(
+    handles: Vec<(SharedString, SharedString, TabHandle)>,
+    ws: Option<WeakEntity<Workspace>>,
+    window: AnyWindowHandle,
+    then: Then,
+    cx: &mut App,
+) {
+    let names: Vec<SharedString> = handles.iter().map(|(_, n, _)| n.clone()).collect();
+    let savable = handles.iter().filter(|(_, _, h)| h.can_save(cx)).count();
+    let (message, offer_save) = wording(&names, savable);
     let answer = Answer::new(then);
     // A button's choice: the dialog's own close (Escape, the overlay) is Cancel only without one.
     let decided = Rc::new(std::cell::Cell::new(false));
@@ -119,7 +145,7 @@ fn ask_now(keys: Vec<SharedString>, ws: WeakEntity<Workspace>, then: Then, cx: &
                 Button::new(id).label(label).on_click(move |_, window, cx| {
                     decided.set(true);
                     window.close_dialog(cx);
-                    choose(choice, &handles, &ws, answer.clone(), window, cx);
+                    choose_opt(choice, &handles, ws.as_ref(), answer.clone(), window, cx);
                 })
             };
             let mut footer = DialogFooter::new()
@@ -171,10 +197,22 @@ pub enum Choice {
 
 /// What a button does: Save writes them all and closes them, Don't Save drops and closes them,
 /// Cancel keeps everything as it is.
+#[cfg(test)]
 pub fn choose(
     choice: Choice,
     handles: &Handles,
     ws: &WeakEntity<Workspace>,
+    answer: Answer,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    choose_opt(choice, handles, Some(ws), answer, window, cx);
+}
+
+fn choose_opt(
+    choice: Choice,
+    handles: &Handles,
+    ws: Option<&WeakEntity<Workspace>>,
     answer: Answer,
     window: &mut Window,
     cx: &mut App,
@@ -185,10 +223,12 @@ pub fn choose(
             for (_, _, h) in handles {
                 h.discard(cx);
             }
-            close(ws, handles, cx);
+            if let Some(ws) = ws {
+                close(ws, handles, cx);
+            }
             answer.give(true, cx);
         }
-        Choice::Save => save_all(handles, ws, answer, window, cx),
+        Choice::Save => save_all(handles, ws.cloned(), answer, window, cx),
     }
 }
 
@@ -210,7 +250,7 @@ fn close(ws: &WeakEntity<Workspace>, handles: &Handles, cx: &mut App) {
 /// where it is (its own error says why).
 fn save_all(
     handles: &Handles,
-    ws: &WeakEntity<Workspace>,
+    ws: Option<WeakEntity<Workspace>>,
     answer: Answer,
     window: &mut Window,
     cx: &mut App,
@@ -219,7 +259,7 @@ fn save_all(
         .iter()
         .map(|(_, name, h)| (name.clone(), h.save(window, cx)))
         .collect();
-    let (ws, handles) = (ws.clone(), handles.to_vec());
+    let handles = handles.to_vec();
     cx.spawn(async move |cx| {
         let mut failed: Vec<SharedString> = Vec::new();
         for (name, save) in saves {
@@ -233,7 +273,9 @@ fn save_all(
         }
         cx.update(|cx| {
             if failed.is_empty() {
-                close(&ws, &handles, cx);
+                if let Some(ws) = &ws {
+                    close(ws, &handles, cx);
+                }
                 answer.give(true, cx);
             } else {
                 let names: Vec<&str> = failed.iter().map(|n| n.as_ref()).collect();
@@ -394,6 +436,27 @@ mod tests {
             .unwrap();
         assert!(asking);
         assert_eq!(cx.update(|cx| ws.read(cx).tabs().len()), 1);
+    }
+
+    #[gpui_kit::test]
+    fn closing_a_split_tab_with_typing_asks_and_keeps_it(cx: &mut TestAppContext) {
+        let s = setup(true, cx);
+        let ws = s.ws.clone();
+        let _ = s.window.update(cx, |_, window, cx| {
+            ws.update(cx, |ws, cx| {
+                assert!(ws.move_tab_to_secondary("typed", None, window, cx));
+                ws.close_secondary_tab("typed", cx);
+            })
+        });
+        cx.run_until_parked();
+        let asking = s
+            .window
+            .update(cx, |_, window, cx| window.has_active_dialog(cx))
+            .unwrap();
+        assert!(asking, "a split tab's typing is asked about, not dropped");
+        assert!(cx.update(|cx| ws.read(cx).secondary_tabs().get("typed").is_some()));
+        assert!(s.dirty.get());
+        assert!(!s.dropped.get());
     }
 
     #[gpui_kit::test]

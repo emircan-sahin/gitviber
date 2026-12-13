@@ -170,18 +170,22 @@ pub fn status_bar(
         .child(
             div()
                 .flex()
+                .flex_1()
                 .items_center()
                 .h_full()
                 .gap_1()
                 .min_w_0()
+                .overflow_hidden()
                 .children(left),
         )
         .child(
             div()
                 .flex()
+                .flex_none()
                 .items_center()
                 .h_full()
                 .gap_px()
+                .whitespace_nowrap()
                 .when(repo, |d| {
                     // Both are set in Settings → Editor, which a click opens.
                     let editor_settings =

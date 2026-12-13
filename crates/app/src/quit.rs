@@ -134,6 +134,19 @@ fn stayed(cx: &mut App) {
 /// Cancel keeps the app; edits a tab keeps itself (a diff's) are saved by it as it quits.
 fn settle_then_leave(cx: &mut App) {
     crate::popout_tab::dock_dirty_for_quit(cx);
+    if crate::popout_tab::settle_undockable_dirty_for_quit(
+        |go, cx| match (go, get(cx).phase) {
+            (true, Phase::Asking) => settle_then_leave(cx),
+            (false, Phase::Asking) => stayed(cx),
+            _ => {}
+        },
+        cx,
+    ) {
+        let q = get(cx);
+        q.phase = Phase::Asking;
+        q.at = Some(Instant::now());
+        return;
+    }
     let dirty = crate::workspace_view::main_workspace(cx)
         .map(|ws| (ws.downgrade(), ws.read(cx).unkept_dirty_tabs(cx)))
         .filter(|(_, keys)| !keys.is_empty());
