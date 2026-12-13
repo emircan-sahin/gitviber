@@ -23,7 +23,9 @@ impl PanelSkeleton {
 
 impl RenderOnce for PanelSkeleton {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let grey = cx.app_theme().elevated;
+        let t = cx.app_theme();
+        let grey = t.elevated;
+        let row_h = t.scaled(26.);
         div()
             .id("panel-skeleton")
             .debug_selector(|| "panel-skeleton".into())
@@ -36,7 +38,7 @@ impl RenderOnce for PanelSkeleton {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .h(px(26.))
+                    .h(row_h)
                     .px(px(10.))
                     .child(div().flex_none().size(px(12.)).rounded(px(3.)).bg(grey))
                     .child(div().h(px(8.)).w(relative(w)).rounded(px(4.)).bg(grey))
