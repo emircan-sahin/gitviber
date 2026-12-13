@@ -2319,11 +2319,12 @@ impl ChangesPanel {
         let base = || {
             h_flex()
                 .id(("changes-row", ix))
-                .h(px(ROW))
+                .h(t.scaled(ROW))
                 .w_full()
+                .overflow_hidden()
                 .gap_1p5()
                 .pr_2()
-                .text_size(px(12.))
+                .text_size(t.ui_text())
                 .group("row")
         };
         match row {
@@ -2374,17 +2375,25 @@ impl ChangesPanel {
                         .text_color(t.subtle),
                     )
                     .child(FileIcon::folder(&label, open))
-                    .child(div().min_w_0().truncate().child(label.clone()))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_nowrap()
+                            .truncate()
+                            .child(gitviber_ui::widgets::single_line(&label)),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
                             .text_color(t.subtle)
-                            .text_size(px(11.))
+                            .text_size(gpui_kit::rems(0.6875))
                             .child(inside.len().to_string()),
                     )
-                    .child(div().flex_1())
                     // On the hovered row, and on the keys' row.
                     .child(
                         h_flex()
+                            .flex_none()
                             .when(!at_cursor, |el| el.invisible())
                             .group_hover("row", |s| s.visible())
                             .children(self.actions_for(kind, rows.clone(), true, cx)),
@@ -2641,14 +2650,15 @@ impl ChangesPanel {
         };
         h_flex()
             .id(("changes-row", ix))
-            .h(px(ROW))
+            .h(t.scaled(ROW))
             .w_full()
+            .overflow_hidden()
             .gap_1()
             .pl_1p5()
             .pr_1()
             .border_t_1()
             .border_color(t.border)
-            .text_size(px(11.))
+            .text_size(gpui_kit::rems(0.6875))
             .cursor_pointer()
             .child(
                 Icon::new(if collapsed {
@@ -2661,13 +2671,21 @@ impl ChangesPanel {
             )
             .child(
                 div()
+                    .min_w_0()
+                    .whitespace_nowrap()
+                    .truncate()
                     .text_color(tone)
                     .font_weight(gpui_kit::FontWeight::SEMIBOLD)
                     .child(section.title().to_uppercase()),
             )
-            .child(div().text_color(t.subtle).child(count.to_string()))
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(t.subtle)
+                    .child(count.to_string()),
+            )
             .child(div().flex_1())
-            .children(buttons)
+            .child(h_flex().flex_none().gap_1().children(buttons))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_section(section, cx)))
             .into_any_element()
     }
@@ -2937,12 +2955,13 @@ impl ChangesPanel {
         h_flex()
             .id(("changes-row", ix))
             .relative()
-            .h(px(ROW))
+            .h(t.scaled(ROW))
             .w_full()
+            .overflow_hidden()
             .gap_1p5()
             .pl(px(8. + depth as f32 * 12.))
             .pr_2()
-            .text_size(px(12.))
+            .text_size(t.ui_text())
             .group("row")
             .cursor_pointer()
             .when(active, |el| el.bg(t.primary.opacity(0.15)))
@@ -2993,26 +3012,43 @@ impl ChangesPanel {
                         })),
                 )
             })
-            .child(FileIcon::file(&file.path))
-            .child(div().min_w_0().child(match &name {
-                Some(n) => div().truncate().child(n.clone()).into_any_element(),
-                None => PathLabel(file.path.clone().into()).into_any_element(),
-            }))
-            .when_some(file.old_path.clone(), |el, old| {
-                el.child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(11.))
-                        .text_color(t.subtle)
-                        .child(format!("← {old}")),
-                )
-            })
-            .child(div().flex_1())
+            .child(div().flex_none().child(FileIcon::file(&file.path)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .child(match &name {
+                        Some(n) => div()
+                            .min_w_0()
+                            .flex_shrink(1.)
+                            .whitespace_nowrap()
+                            .truncate()
+                            .child(gitviber_ui::widgets::single_line(n))
+                            .into_any_element(),
+                        None => PathLabel(file.path.clone().into()).into_any_element(),
+                    })
+                    .when_some(file.old_path.clone(), |el, old| {
+                        el.child(
+                            div()
+                                .min_w_0()
+                                .flex_shrink(1.)
+                                .whitespace_nowrap()
+                                .truncate()
+                                .text_size(gpui_kit::rems(0.6875))
+                                .text_color(t.subtle)
+                                .child(format!("← {}", gitviber_ui::widgets::single_line(&old))),
+                        )
+                    }),
+            )
             // The actions show on the hovered row, the keys' row and the open file's, in place
             // of the line counts.
             .child(
                 div()
+                    .flex_none()
                     .when(shown && !is_review, |el| el.invisible())
                     .group_hover("row", |s| s.invisible())
                     .child(LineCounts::new(file.additions, file.deletions)),
@@ -3020,6 +3056,7 @@ impl ChangesPanel {
             .when(!is_review, |el| {
                 el.child(
                     h_flex()
+                        .flex_none()
                         .absolute()
                         .right(px(22.))
                         .when(!shown, |el| el.invisible())
@@ -3027,7 +3064,11 @@ impl ChangesPanel {
                         .children(self.actions_for(kind, targets.clone(), false, cx)),
                 )
             })
-            .child(StatusLetter(change_kind(&file.status)))
+            .child(
+                div()
+                    .flex_none()
+                    .child(StatusLetter(change_kind(&file.status))),
+            )
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                 this.cursor = Some(row_key.clone());
                 this.click_file(
@@ -3064,12 +3105,13 @@ impl ChangesPanel {
         let (menu_sha, menu_text) = (sha.clone(), text.clone());
         h_flex()
             .id(("changes-row", ix))
-            .h(px(ROW))
+            .h(t.scaled(ROW))
             .w_full()
+            .overflow_hidden()
             .gap_1p5()
             .pl_2()
             .pr_2()
-            .text_size(px(12.))
+            .text_size(t.ui_text())
             .group("row")
             .cursor_pointer()
             .when(expanded, |el| el.bg(t.active))
@@ -3085,15 +3127,34 @@ impl ChangesPanel {
                 .text_color(t.subtle),
             )
             .child(Icon::new(Lucide::Archive).xsmall().text_color(t.subtle))
-            .child(div().flex_1().min_w_0().truncate().child(text.clone()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .whitespace_nowrap()
+                    .truncate()
+                    .child(gitviber_ui::widgets::single_line(&text)),
+            )
             .child(
                 h_flex()
+                    .flex_none()
+                    .min_w_0()
                     .gap_1()
                     .when(at_cursor, |el| el.invisible())
                     .group_hover("row", |s| s.invisible())
-                    .text_size(px(10.5))
+                    .text_size(gpui_kit::rems(0.65625))
                     .text_color(t.subtle)
-                    .when_some(s.branch.clone(), |el, b| el.child(b).child("·"))
+                    .when_some(s.branch.clone(), |el, b| {
+                        el.child(
+                            div()
+                                .max_w(t.scaled(110.))
+                                .min_w_0()
+                                .whitespace_nowrap()
+                                .truncate()
+                                .child(gitviber_ui::widgets::single_line(&b)),
+                        )
+                        .child("·")
+                    })
                     // Kept current: "just now" turns into "5m ago" while the window sits idle.
                     .child(RelativeTime::new(s.timestamp)),
             )
@@ -3250,12 +3311,13 @@ impl ChangesPanel {
         h_flex()
             .id(("changes-row", ix))
             .relative()
-            .h(px(ROW))
+            .h(t.scaled(ROW))
             .w_full()
+            .overflow_hidden()
             .gap_1p5()
             .pl_8()
             .pr_2()
-            .text_size(px(12.))
+            .text_size(t.ui_text())
             .group("row")
             .cursor_pointer()
             .when(active, |el| {
@@ -3446,12 +3508,13 @@ impl ChangesPanel {
         Some(
             h_flex()
                 .flex_none()
-                .h(px(28.))
+                .h(t.scaled(28.))
+                .overflow_hidden()
                 .gap_1p5()
                 .px_2p5()
                 .border_b_1()
                 .border_color(t.border)
-                .text_size(px(11.))
+                .text_size(gpui_kit::rems(0.6875))
                 .text_color(t.muted_foreground)
                 .child(
                     Icon::new(Lucide::GitCompareArrows)

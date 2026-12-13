@@ -1514,6 +1514,19 @@ pub fn page_device(id: &str) -> Option<crate::Emulated> {
     view(id)?.delegate.ivars().device.get()
 }
 
+/// Detaches the native view from its current window without parking or suspending WebKit,
+/// clearing firstResponder and removing the subview so moving a live tab between windows leaves
+/// no ghost layer or stale focus.
+pub fn detach(id: &str) {
+    let (Ok(_), Some(v)) = (main_thread(), view(id)) else {
+        return;
+    };
+    release_focus(&v);
+    panel::release(&v);
+    v.host.setHidden(true);
+    v.host.removeFromSuperview();
+}
+
 /// Hidden, WebKit slows its timers and animation frames. Out of its tab's sight (not just
 /// `aside` for something drawn over it), it parks past the cap or once its timer is up; an
 /// agent's awake tab is drawn in its panel instead (panel.rs).

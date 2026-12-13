@@ -255,15 +255,27 @@ pub fn paste_to_agent(worktree: &Path, text: &str, window: &mut Window, cx: &mut
     }) else {
         return false;
     };
-    panel.update(cx, |p, cx| {
-        if let Some(view) = p.panes.get(&id).map(|s| s.view.clone()) {
-            view.update(cx, |v, cx| {
-                v.paste_text(text.to_string(), window, cx);
-                v.session.write("\r");
+    let target_window = panel.read(cx).own_window;
+    let send =
+        |panel: Entity<TerminalPanel>, id: PaneId, text: String, win: &mut Window, cx: &mut App| {
+            panel.update(cx, |p, cx| {
+                if let Some(view) = p.panes.get(&id).map(|s| s.view.clone()) {
+                    view.update(cx, |v, cx| {
+                        v.paste_text(text, win, cx);
+                        v.session.write("\r");
+                    });
+                }
+                p.reveal_pane(id, win, cx);
             });
-        }
-        p.reveal_pane(id, window, cx);
-    });
+        };
+    if target_window == window.window_handle() {
+        send(panel, id, text.to_string(), window, cx);
+    } else {
+        let text = text.to_string();
+        let _ = target_window.update(cx, |_, target_win, cx| {
+            send(panel, id, text, target_win, cx);
+        });
+    }
     true
 }
 
@@ -814,7 +826,9 @@ impl TerminalPanel {
             return;
         }
         window.activate_window();
-        if let Some(ws) = self.workspace() {
+        if self.source_window.is_none()
+            && let Some(ws) = self.workspace()
+        {
             ws.update(cx, |ws, cx| ws.set_open(Slot::Bottom, true, cx));
         }
         if let Some(g) = self.tabs.groups.iter_mut().find(|g| g.panes.contains(&id))

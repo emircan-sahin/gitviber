@@ -781,12 +781,17 @@ fn pull_row(
     let hover = t.hover;
     let item = p.clone();
     let (menu_item, menu_panel, menu_target) = (p.clone(), panel.clone(), target);
+    // Each line has its height set: the font's own line (1.6em) made the row taller than ROW.
     let meta = div()
         .mt(px(2.))
         .flex()
+        .min_w_0()
+        .overflow_hidden()
         .items_center()
         .gap(px(6.))
         .text_size(rems(0.656))
+        .line_height(rems(1.))
+        .whitespace_nowrap()
         .text_color(t.subtle)
         .child(
             div()
@@ -802,7 +807,7 @@ fn pull_row(
                 .flex_none()
                 .cursor_pointer()
                 .hover(move |s| s.text_color(underline).underline())
-                .child(p.author.clone())
+                .child(gitviber_ui::widgets::single_line(&p.author))
                 .on_click(move |ev, window, cx| {
                     let m = ev.modifiers();
                     if m.platform || m.control || m.shift || m.alt {
@@ -823,9 +828,10 @@ fn pull_row(
         .child(
             div()
                 .min_w_0()
+                .whitespace_nowrap()
                 .truncate()
                 .font_family(t.fonts.code.clone())
-                .child(p.head_ref.clone()),
+                .child(gitviber_ui::widgets::single_line(&p.head_ref)),
         )
         .child(div().flex_1())
         .children(ci_badge(("ci", ix), state, t))
@@ -836,10 +842,11 @@ fn pull_row(
         // A list row is laid out on its own: without the full width it shrinks to its text,
         // and a long title neither truncates nor leaves the hover the list's width.
         .w_full()
-        .h(px(ROW))
+        .h(t.scaled(ROW))
+        .overflow_hidden()
         .flex()
         .gap(px(10.))
-        .py(px(6.))
+        .py(t.scaled(6.))
         .px_3()
         .cursor_pointer()
         .when(on, |d| {
@@ -856,17 +863,25 @@ fn pull_row(
         .when(!on, |d| d.hover(move |s| s.bg(hover)))
         .when(keys_here && !on, |d| d.bg(hover))
         .when(keys_here, |d| d.border_1().border_color(t.ring))
-        .child(div().mt(px(2.)).child(pull_icon(p.state, p.draft, t)))
+        .child(
+            div()
+                .flex_none()
+                .mt(t.scaled(1.))
+                .child(pull_icon(p.state, p.draft, t)),
+        )
         .child(
             div()
                 .flex_1()
                 .min_w_0()
+                .overflow_hidden()
                 .child(
                     div()
+                        .whitespace_nowrap()
                         .truncate()
                         .text_size(rems(0.75))
+                        .line_height(rems(1.))
                         .text_color(t.foreground.opacity(0.9))
-                        .child(p.title.clone()),
+                        .child(gitviber_ui::widgets::single_line(&p.title)),
                 )
                 .child(meta),
         )
@@ -960,13 +975,15 @@ fn pane_header(
         .flex_none()
         .items_center()
         .gap(px(6.))
-        .h(px(28.))
+        .h(t.scaled(28.))
+        .overflow_hidden()
         .px(px(10.))
         .bg(t.panel)
         .border_b_1()
         .border_color(t.border)
         .text_size(rems(0.72))
-        .child(div().font_weight(t.semibold()).child(title))
+        .whitespace_nowrap()
+        .child(div().flex_none().font_weight(t.semibold()).child(title))
         .child(
             div()
                 .min_w_0()
@@ -976,7 +993,7 @@ fn pane_header(
         )
         .when_some(count, |d, n| d.child(CountBadge::new(compact_count(n))))
         .child(div().flex_1())
-        .children(new)
+        .child(div().flex().flex_none().items_center().children(new))
         .into_any_element()
 }
 
@@ -1080,47 +1097,63 @@ impl Render for PullsPanel {
             .flex_none()
             .items_center()
             .gap(px(4.))
-            .h(px(32.))
+            .h(t.scaled(36.))
+            .overflow_hidden()
             .px(px(8.))
             .border_b_1()
             .border_color(t.border)
-            .child(filter_tabs(&self.controls, header_counts, cx))
-            .child(div().flex_1())
             .child(
-                Button::new("pick-labels")
-                    .ghost()
-                    .xsmall()
-                    .icon(IconName::Tag)
-                    .label(if self.controls.labels.is_empty() {
-                        "Label".to_string()
-                    } else {
-                        format!("Label {}", self.controls.labels.len())
-                    })
-                    .tooltip("Filter by label")
-                    .on_click(cx.listener(|this, _, window, cx| this.pick_labels(window, cx))),
+                div()
+                    .id("pulls-filter-scroll")
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_x_scroll()
+                    .child(filter_tabs(&self.controls, header_counts, cx)),
             )
             .child(
-                Button::new("refresh")
-                    .ghost()
-                    .xsmall()
-                    .icon(IconName::RefreshCw)
-                    .loading(loading)
-                    .tooltip("Refresh")
-                    .on_click(cx.listener(|this, _, _, cx| this.ask(true, cx))),
-            )
-            .when(!fork, |d| {
-                d.child(
-                    Button::new("new-pull")
-                        .small()
-                        .icon(IconName::Plus)
-                        .label("New")
-                        .tooltip(new_label.clone())
-                        .disabled(!can_create)
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.create(false, window, cx)),
-                        ),
-                )
-            });
+                div()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(2.))
+                    .child(
+                        Button::new("pick-labels")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Tag)
+                            .label(if self.controls.labels.is_empty() {
+                                "Label".to_string()
+                            } else {
+                                format!("Label {}", self.controls.labels.len())
+                            })
+                            .tooltip("Filter by label")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.pick_labels(window, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("refresh")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::RefreshCw)
+                            .loading(loading)
+                            .tooltip("Refresh")
+                            .on_click(cx.listener(|this, _, _, cx| this.ask(true, cx))),
+                    )
+                    .when(!fork, |d| {
+                        d.child(
+                            Button::new("new-pull")
+                                .small()
+                                .icon(IconName::Plus)
+                                .label("New")
+                                .tooltip(new_label.clone())
+                                .disabled(!can_create)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.create(false, window, cx)
+                                })),
+                        )
+                    }),
+            );
 
         let body: AnyElement = if fork {
             let (up_rows, up_pages, up_loading, up_error) =

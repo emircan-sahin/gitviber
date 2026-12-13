@@ -571,13 +571,14 @@ impl VaultSection {
             // The list lays a row out at its content's width otherwise: the hover and the
             // click would end at a short name.
             .w_full()
-            .h(px(ROW_HEIGHT))
+            .h(t.scaled(ROW_HEIGHT))
+            .overflow_hidden()
             .flex()
             .items_center()
             .gap_1()
             .pl(px(8. + row.depth as f32 * INDENT))
             .pr_2()
-            .text_size(px(12.5))
+            .text_size(gpui_kit::rems(0.78125))
             .cursor_pointer()
             .when(is_active, |d| d.bg(t.primary.opacity(0.15)))
             .when(!is_active, |d| d.hover(|s| s.bg(t.hover)))
@@ -808,7 +809,8 @@ impl Render for VaultSection {
         // Its rows' height (a notice's as laid out) up to its size; more only from room the files
         // leave. Too short a window takes the files down to MIN_FILES first, then this.
         let notice_shown = self.error.is_some() || empty;
-        let rows = HEADER_HEIGHT + LIST_TOP + (count + 1) as f32 * ROW_HEIGHT;
+        let row_h = cx.app_theme().scaled(ROW_HEIGHT);
+        let rows = HEADER_HEIGHT + LIST_TOP + (count + 1) as f32 * f32::from(row_h);
         let fit = if notice_shown { size } else { size.min(rows) };
         base.relative()
             .when(!notice_shown, |d| d.h(px(fit)))
@@ -839,7 +841,7 @@ impl Render for VaultSection {
                 .flex_1()
                 .pt(px(LIST_TOP))
                 // A row's room past the last row for the vault's menu, scrolled to like a row.
-                .pb(px(ROW_HEIGHT)),
+                .pb(row_h),
             )
             .child(handle)
             // Anywhere off a row: the vault's own menu.

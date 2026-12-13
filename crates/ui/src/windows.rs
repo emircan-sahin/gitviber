@@ -2,7 +2,10 @@
 //! the background launch, and the app commands that work from any window.
 
 use gpui_kit::component::TitleBar;
-use gpui_kit::{App, Bounds, Pixels, Size, WindowBounds, WindowOptions, point, px, size};
+use gpui_kit::{
+    AnyWindowHandle, App, Bounds, Global, Pixels, Size, WindowBounds, WindowOptions, point, px,
+    size,
+};
 
 use crate::actions::{app, window as win};
 use crate::state::WindowGeometry;
@@ -43,6 +46,66 @@ pub fn options(
         app_id: Some(crate::store::APP_ID.into()),
         ..Default::default()
     }
+}
+
+/// Marks the app as shutting down so pop-out windows skip auto-dock-back on close.
+#[derive(Default)]
+struct Quitting(bool);
+
+impl Global for Quitting {}
+
+pub fn mark_quitting(cx: &mut App) {
+    cx.default_global::<Quitting>().0 = true;
+}
+
+pub fn is_quitting(cx: &App) -> bool {
+    cx.try_global::<Quitting>().is_some_and(|q| q.0)
+}
+
+#[derive(Default)]
+struct PopoutCascade(u32);
+
+impl Global for PopoutCascade {}
+
+/// Bounds for a new pop-out window: opens on the same display as `source` (not always the primary
+/// display on multi-monitor setups) and cascades successive windows so they don't stack invisibly.
+pub fn popout_bounds(
+    source: AnyWindowHandle,
+    default_size: Size<Pixels>,
+    min_size: Size<Pixels>,
+    cx: &mut App,
+) -> WindowBounds {
+    let display = source
+        .update(cx, |_, window, cx| window.display(cx))
+        .ok()
+        .flatten()
+        .or_else(|| cx.primary_display());
+    let step = {
+        let c = cx.default_global::<PopoutCascade>();
+        let s = c.0 % 6;
+        c.0 = c.0.wrapping_add(1);
+        s
+    };
+    let offset = px(step as f32 * 28.);
+    if let Some(display) = display {
+        let area = display.visible_bounds();
+        let w = default_size.width.min(area.size.width).max(min_size.width);
+        let h = default_size
+            .height
+            .min(area.size.height)
+            .max(min_size.height);
+        let cx_x = area.left() + (area.size.width - w) / 2. + offset;
+        let cx_y = area.top() + (area.size.height - h) / 2. + offset;
+        return WindowBounds::Windowed(fit(
+            Bounds::new(point(cx_x, cx_y), size(w, h)),
+            area,
+            min_size,
+        ));
+    }
+    let mut centered = Bounds::centered(None, default_size, cx);
+    centered.origin.x += offset;
+    centered.origin.y += offset;
+    WindowBounds::Windowed(centered)
 }
 
 /// Saved geometry as window bounds, when it still lands on a connected display: fitted to the

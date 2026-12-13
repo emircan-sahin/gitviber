@@ -30,6 +30,54 @@ pub enum Direction {
     Down,
 }
 
+/// Which edge of a pane a dragged pane lands on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DropSide {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+impl DropSide {
+    pub fn dir(self) -> Dir {
+        match self {
+            DropSide::Left | DropSide::Right => Dir::Row,
+            DropSide::Top | DropSide::Bottom => Dir::Col,
+        }
+    }
+
+    pub fn before(self) -> bool {
+        matches!(self, DropSide::Left | DropSide::Top)
+    }
+}
+
+/// Picks the closest edge of a `width × height` box for local pointer coordinates `(x, y)`.
+pub fn drop_side(x: f32, y: f32, width: f32, height: f32) -> DropSide {
+    if width <= 0. || height <= 0. {
+        return DropSide::Right;
+    }
+    let nx = (x / width).clamp(0., 1.);
+    let ny = (y / height).clamp(0., 1.);
+    let left = nx;
+    let right = 1. - nx;
+    let top = ny;
+    let bottom = 1. - ny;
+    let min_h = left.min(right);
+    let min_v = top.min(bottom);
+    if min_h <= min_v {
+        if left <= right {
+            DropSide::Left
+        } else {
+            DropSide::Right
+        }
+    } else if top <= bottom {
+        DropSide::Top
+    } else {
+        DropSide::Bottom
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct Rect {
     pub x: f64,
@@ -139,14 +187,19 @@ pub fn row(ids: &[PaneId]) -> Layout {
     })
 }
 
-/// `pane` right after `at` along `dir`. A split already going that way takes it as one more
-/// child, scaling existing siblings proportionally so the new pane takes an equal `1/(n+1)` share
-/// rather than halving an already-narrow pane.
-pub fn split_pane(l: &Layout, at: PaneId, pane: PaneId, dir: Dir) -> Layout {
+/// `pane` placed on `side` of `at`. A split already running along `side.dir()` takes it as a
+/// sibling with an equal `1/(n+1)` share; otherwise `at` and `pane` form a 50/50 split.
+pub fn insert_pane(l: &Layout, at: PaneId, pane: PaneId, side: DropSide) -> Layout {
+    let dir = side.dir();
+    let before = side.before();
     match l {
         Layout::Pane(id) if *id == at => Layout::Split(Split {
             dir,
-            children: vec![Layout::Pane(at), Layout::Pane(pane)],
+            children: if before {
+                vec![Layout::Pane(pane), Layout::Pane(at)]
+            } else {
+                vec![Layout::Pane(at), Layout::Pane(pane)]
+            },
             sizes: vec![50., 50.],
         }),
         Layout::Pane(_) => l.clone(),
@@ -158,14 +211,15 @@ pub fn split_pane(l: &Layout, at: PaneId, pane: PaneId, dir: Dir) -> Layout {
                 let rest = 100. - share;
                 let valid = s.sizes.len() == n && s.sizes.iter().all(|&x| x.is_finite() && x > 0.);
                 let total: f64 = if valid { s.sizes.iter().sum() } else { 0. };
+                let insert_at = if before { i } else { i + 1 };
                 let mut children = s.children.clone();
-                children.insert(i + 1, Layout::Pane(pane));
+                children.insert(insert_at, Layout::Pane(pane));
                 let mut sizes: Vec<f64> = if total > 0. && total.is_finite() {
                     s.sizes.iter().map(|&sz| sz / total * rest).collect()
                 } else {
                     vec![share; n]
                 };
-                sizes.insert(i + 1, share);
+                sizes.insert(insert_at, share);
                 return Layout::Split(Split {
                     dir,
                     children,
@@ -176,12 +230,79 @@ pub fn split_pane(l: &Layout, at: PaneId, pane: PaneId, dir: Dir) -> Layout {
                 children: s
                     .children
                     .iter()
-                    .map(|c| split_pane(c, at, pane, dir))
+                    .map(|c| insert_pane(c, at, pane, side))
                     .collect(),
                 ..s.clone()
             })
         }
     }
+}
+
+/// Moves `pane` inside the same layout tree to `side` of `target`. None if `pane == target` or
+/// either pane is absent.
+pub fn move_pane_within(
+    l: &Layout,
+    pane: PaneId,
+    target: PaneId,
+    side: DropSide,
+) -> Option<Layout> {
+    if pane == target {
+        return None;
+    }
+    let all = leaves(l);
+    if !all.contains(&pane) || !all.contains(&target) {
+        return None;
+    }
+    let without = remove_pane(l, pane)?;
+    Some(insert_pane(&without, target, pane, side))
+}
+
+/// Appends an entire layout tree `other` beside `into` along `dir` (used when merging two tabs).
+pub fn merge_layouts(into: &Layout, other: Layout, dir: Dir) -> Layout {
+    match into {
+        Layout::Split(s) if s.dir == dir => {
+            let n = s.children.len();
+            let incoming = match other {
+                Layout::Split(o) if o.dir == dir => o.children,
+                node => vec![node],
+            };
+            let m = incoming.len();
+            let total_n = n + m;
+            let share_each = 100. / total_n as f64;
+            let keep_share = share_each * n as f64;
+            let valid = s.sizes.len() == n && s.sizes.iter().all(|&x| x.is_finite() && x > 0.);
+            let total: f64 = if valid { s.sizes.iter().sum() } else { 0. };
+            let mut children = s.children.clone();
+            children.extend(incoming);
+            let mut sizes: Vec<f64> = if total > 0. && total.is_finite() {
+                s.sizes.iter().map(|&sz| sz / total * keep_share).collect()
+            } else {
+                vec![share_each; n]
+            };
+            sizes.extend(std::iter::repeat_n(share_each, m));
+            Layout::Split(Split {
+                dir,
+                children,
+                sizes,
+            })
+        }
+        _ => Layout::Split(Split {
+            dir,
+            children: vec![into.clone(), other],
+            sizes: vec![50., 50.],
+        }),
+    }
+}
+
+/// `pane` right after `at` along `dir`. A split already going that way takes it as one more
+/// child, scaling existing siblings proportionally so the new pane takes an equal `1/(n+1)` share
+/// rather than halving an already-narrow pane.
+pub fn split_pane(l: &Layout, at: PaneId, pane: PaneId, dir: Dir) -> Layout {
+    let side = match dir {
+        Dir::Row => DropSide::Right,
+        Dir::Col => DropSide::Bottom,
+    };
+    insert_pane(l, at, pane, side)
 }
 
 /// Without `pane`; a split left with one child gives way to it. None once nothing is left.
@@ -838,5 +959,35 @@ mod tests {
         let mapped = map_panes(&l, &|id| id + 100);
         assert_eq!(leaves(&mapped), [107, 109, 108]);
         assert_eq!(shape(&l), "Col(7,Row(9,8))");
+    }
+
+    #[test]
+    fn insert_move_and_merge_layouts_handle_all_four_sides() {
+        let base = row(&[1, 2]);
+        assert_eq!(
+            shape(&insert_pane(&base, 1, 3, DropSide::Left)),
+            "Row(3,1,2)"
+        );
+        assert_eq!(
+            shape(&insert_pane(&base, 2, 3, DropSide::Top)),
+            "Row(1,Col(3,2))"
+        );
+        // Moving pane 2 to the left of pane 1 swaps them.
+        let swapped = move_pane_within(&base, 2, 1, DropSide::Left).unwrap();
+        assert_eq!(shape(&swapped), "Row(2,1)");
+        // Moving pane 1 below pane 2 turns Row(1,2) into Col(2,1).
+        let stacked = move_pane_within(&base, 1, 2, DropSide::Bottom).unwrap();
+        assert_eq!(shape(&stacked), "Col(2,1)");
+        // Self-drop or unknown id returns None.
+        assert_eq!(move_pane_within(&base, 1, 1, DropSide::Right), None);
+        assert_eq!(move_pane_within(&base, 9, 1, DropSide::Right), None);
+        // Merging two row splits flattens into one proportional row.
+        let merged = merge_layouts(&row(&[1, 2]), row(&[3, 4]), Dir::Row);
+        assert_eq!(shape(&merged), "Row(1,2,3,4)");
+        // drop_side picks closest edge in a rectangle.
+        assert_eq!(drop_side(5., 50., 200., 100.), DropSide::Left);
+        assert_eq!(drop_side(195., 50., 200., 100.), DropSide::Right);
+        assert_eq!(drop_side(100., 5., 200., 100.), DropSide::Top);
+        assert_eq!(drop_side(100., 95., 200., 100.), DropSide::Bottom);
     }
 }

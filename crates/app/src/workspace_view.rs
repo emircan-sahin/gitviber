@@ -10,7 +10,7 @@ use gitviber_ui::actions::{diff, editor, file, repo, review, tab, terminal, view
 use gitviber_ui::keymap::{CODE_AREA_CONTEXT, ROOT_CONTEXT};
 use gitviber_ui::memory::{self, Live};
 use gitviber_ui::settings::PinchZoom;
-use gitviber_ui::state::PanelSizes;
+use gitviber_ui::state::{PanelSizes, SplitAxis, TerminalDock};
 use gitviber_ui::widgets::{CountBadge, PanelSkeleton, Pressable as _};
 use gitviber_ui::workspace::{
     ChangesOf, PanelContext, ProjectEvent, Registry, Selection, Slot, TabGroup, Toast, Workspace,
@@ -37,7 +37,7 @@ use crate::open_repo::{self, Found, Request};
 use crate::overlay::ShortcutOverlay;
 use crate::palette::{Mode, Palette};
 use crate::status_bar::{STATUS_BAR_HEIGHT, status_bar};
-use crate::tab_strip::{self, StripKeys, tab_strip};
+use crate::tab_strip::{self, DraggedTab, StripKeys, secondary_tab_strip, tab_strip};
 use crate::top_bar::top_bar;
 use crate::wake::Wake;
 use crate::welcome;
@@ -59,6 +59,10 @@ struct ResizeRight {
 }
 #[derive(Clone)]
 struct ResizeBottom;
+#[derive(Clone)]
+struct ResizeTerminalSide;
+#[derive(Clone)]
+struct ResizeCenterSplit;
 
 macro_rules! drag_preview {
     ($($t:ty),*) => {
@@ -69,7 +73,13 @@ macro_rules! drag_preview {
         })*
     };
 }
-drag_preview!(ResizeLeft, ResizeRight, ResizeBottom);
+drag_preview!(
+    ResizeLeft,
+    ResizeRight,
+    ResizeBottom,
+    ResizeTerminalSide,
+    ResizeCenterSplit
+);
 
 pub struct WorkspaceView {
     workspace: Entity<Workspace>,
@@ -84,6 +94,8 @@ pub struct WorkspaceView {
     header_drawn: [Option<&'static str>; 2],
     /// As the user left them; what a window too small for them draws is `drawn_sides`.
     sizes: PanelSizes,
+    /// Primary share when Center is split (0.2..=0.8).
+    center_split_ratio: f32,
     /// The sidebars' widths in the last frame (None: not drawn), for the drags and double
     /// clicks, which never take room from the other side.
     drawn_sides: (Option<f32>, Option<f32>),
@@ -246,6 +258,7 @@ impl WorkspaceView {
             header_tabs: [ScrollHandle::new(), ScrollHandle::new()],
             header_drawn: [None; 2],
             sizes: layout::saved(UiState::get(cx).panels.clone()),
+            center_split_ratio: layout::fit_split_ratio(UiState::get(cx).center_split_ratio),
             drawn_sides: (None, None),
             drawn: false,
             title: String::new(),
@@ -359,10 +372,13 @@ impl WorkspaceView {
 
     fn save_sizes(&self, cx: &mut App) {
         let sizes = self.sizes.clone();
+        let ratio = self.center_split_ratio;
         UiState::update_later(cx, move |s| {
             s.panels.left.size = sizes.left.size;
             s.panels.right.size = sizes.right.size;
             s.panels.bottom.size = sizes.bottom.size;
+            s.panels.terminal_side.size = sizes.terminal_side.size;
+            s.center_split_ratio = Some(ratio);
         });
     }
 
@@ -481,11 +497,13 @@ impl WorkspaceView {
                 .id(spec.id)
                 .pressable(cx)
                 .flex()
+                .flex_none()
                 .items_center()
                 .gap(px(6.))
-                .h(px(24.))
+                .h(t.scaled(24.))
                 .px_2()
                 .rounded(px(4.))
+                .whitespace_nowrap()
                 .text_size(t.ui_text())
                 .font_weight(t.medium())
                 .text_color(if is_active { t.foreground } else { t.subtle })
@@ -523,7 +541,8 @@ impl WorkspaceView {
             .flex_none()
             .items_center()
             .justify_between()
-            .h(px(40.))
+            .h(t.scaled(40.))
+            .overflow_hidden()
             .px_2()
             .border_b_1()
             .border_color(t.border)
@@ -750,7 +769,8 @@ impl WorkspaceView {
 
     fn bottom(
         &self,
-        height: Option<f32>,
+        dock: TerminalDock,
+        size: Option<f32>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -762,6 +782,7 @@ impl WorkspaceView {
         reachable(panel.as_ref().and_then(|p| p.focus_handle(cx)));
         let t = cx.app_theme().clone();
         let focus = self.workspace.read(cx).slot_focus(Slot::Bottom).clone();
+        let side_dock = dock != TerminalDock::Bottom;
         div()
             .id("bottom-panel")
             .debug_selector(|| "Bottom-panel".into())
@@ -770,20 +791,30 @@ impl WorkspaceView {
             .relative()
             .flex()
             .flex_col()
-            .w_full()
-            .map(|d| match height {
-                Some(h) => d.flex_none().h(px(h)).border_t_1().border_color(t.border),
-                None => d.flex_1().min_h_0(),
+            .when(!side_dock, |d| d.w_full())
+            .when(side_dock, |d| d.h_full())
+            .map(|d| match (dock, size) {
+                (TerminalDock::Bottom, Some(h)) => {
+                    d.flex_none().h(px(h)).border_t_1().border_color(t.border)
+                }
+                (TerminalDock::Right, Some(w)) => {
+                    d.flex_none().w(px(w)).border_l_1().border_color(t.border)
+                }
+                (TerminalDock::Left, Some(w)) => {
+                    d.flex_none().w(px(w)).border_r_1().border_color(t.border)
+                }
+                (_, None) => d.flex_1().min_w_0().min_h_0(),
             })
             .bg(t.terminal_background())
             .child(
                 div()
                     .flex_1()
+                    .min_w_0()
                     .min_h_0()
                     .children(panel.map(|p| cached(p.view()))),
             )
             .children(focus_line(&focus, window, cx))
-            .when(height.is_some(), |d| {
+            .when(size.is_some() && !side_dock, |d| {
                 // A double click puts it back to its share of the column (the next frame sizes it).
                 let view = cx.entity().downgrade();
                 d.child(
@@ -799,6 +830,29 @@ impl WorkspaceView {
                         .on_drag(ResizeBottom, |d, _, _, cx| cx.new(|_| d.clone())),
                 )
             })
+            .when(size.is_some() && side_dock, |d| {
+                let edge = if dock == TerminalDock::Right {
+                    HandleEdge::Leading
+                } else {
+                    HandleEdge::Trailing
+                };
+                let view = cx.entity().downgrade();
+                d.child(
+                    resize_handle::<ResizeTerminalSide, ResizeTerminalSide>(
+                        "resize-terminal-side",
+                        Axis::Horizontal,
+                    )
+                    .inside(edge)
+                    .on_double_click(move |_, _, cx| {
+                        let _ = view.update(cx, |this, cx| {
+                            this.sizes.terminal_side.size = None;
+                            this.save_sizes(cx);
+                            cx.notify();
+                        });
+                    })
+                    .on_drag(ResizeTerminalSide, |d, _, _, cx| cx.new(|_| d.clone())),
+                )
+            })
             .into_any_element()
     }
 
@@ -806,6 +860,8 @@ impl WorkspaceView {
         let ws = self.workspace.read(cx);
         let visible = tab_strip::visible_tabs(ws, cx);
         let shows = center_shows(&visible, ws.tabs().active_index());
+        let has_secondary = ws.has_secondary();
+        let split_axis = ws.split_axis();
         let view = (shows == CenterShows::Active)
             .then(|| {
                 self.workspace
@@ -827,7 +883,10 @@ impl WorkspaceView {
             (_, None) => div().into_any_element(),
         };
         let line = focus_line(&focus, window, cx);
-        div()
+        let dragging_tab = crate::tab_strip::is_dragging_tab(cx);
+        let ws_drop_r = self.workspace.clone();
+        let ws_drop_b = self.workspace.clone();
+        let primary = div()
             .id("center")
             .debug_selector(|| "center".into())
             .key_context(CODE_AREA_CONTEXT)
@@ -836,13 +895,188 @@ impl WorkspaceView {
             .flex()
             .flex_col()
             .flex_1()
+            .min_w_0()
             .min_h_0()
             .bg(t.code(t.background))
             .when(has_tabs, |d| {
                 d.child(tab_strip(&self.workspace, &mut self.strip, window, cx))
             })
-            .child(div().flex_1().min_h_0().child(content))
-            .children(line)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .child(content)
+                    // Edge drop zones appear only while dragging a tab so you can split Right or Down.
+                    .when(dragging_tab && !has_secondary, |d| {
+                        let accent = t.primary;
+                        d.child(
+                            div()
+                                .id("split-drop-right")
+                                .absolute()
+                                .top_0()
+                                .bottom_0()
+                                .right_0()
+                                .w(px(140.))
+                                .drag_over::<DraggedTab>(move |s, _, _, _| {
+                                    s.bg(accent.opacity(0.16)).border_l_2().border_color(accent)
+                                })
+                                .on_drop(move |dragged: &DraggedTab, window, cx| {
+                                    ws_drop_r.update(cx, |ws, cx| {
+                                        ws.move_tab_to_secondary(
+                                            &dragged.key,
+                                            Some(SplitAxis::Right),
+                                            window,
+                                            cx,
+                                        );
+                                    });
+                                }),
+                        )
+                        .child(
+                            div()
+                                .id("split-drop-bottom")
+                                .absolute()
+                                .left_0()
+                                .right(px(140.))
+                                .bottom_0()
+                                .h(px(110.))
+                                .drag_over::<DraggedTab>(move |s, _, _, _| {
+                                    s.bg(accent.opacity(0.16)).border_t_2().border_color(accent)
+                                })
+                                .on_drop(move |dragged: &DraggedTab, window, cx| {
+                                    ws_drop_b.update(cx, |ws, cx| {
+                                        ws.move_tab_to_secondary(
+                                            &dragged.key,
+                                            Some(SplitAxis::Bottom),
+                                            window,
+                                            cx,
+                                        );
+                                    });
+                                }),
+                        )
+                    }),
+            )
+            .children(line);
+
+        if !has_secondary {
+            return primary.into_any_element();
+        }
+
+        let sec_view = self
+            .workspace
+            .update(cx, |ws, cx| ws.secondary_active_view(window, cx));
+        let ws = self.workspace.read(cx);
+        reachable(
+            ws.secondary_tabs()
+                .active()
+                .and_then(|t| t.item.focus_handle(cx)),
+        );
+        let sec_focus = ws.secondary_focus().clone();
+        let sec_cacheable = ws
+            .secondary_tabs()
+            .active()
+            .is_none_or(|t| t.item.cacheable(cx));
+        let sec_content = match sec_view {
+            Some(view) if sec_cacheable => cached(view).into_any_element(),
+            Some(view) => view.into_any_element(),
+            None => div().into_any_element(),
+        };
+        let sec_line = focus_line(&sec_focus, window, cx);
+        let secondary = div()
+            .id("center-secondary")
+            .debug_selector(|| "center-secondary".into())
+            .key_context(CODE_AREA_CONTEXT)
+            .track_focus(&sec_focus)
+            .relative()
+            .flex()
+            .flex_col()
+            .min_w_0()
+            .min_h_0()
+            .bg(t.code(t.background))
+            .child(secondary_tab_strip(&self.workspace, window, cx))
+            .child(div().flex_1().min_w_0().min_h_0().child(sec_content))
+            .children(sec_line);
+
+        let side_by_side = split_axis == SplitAxis::Right;
+        let ratio = layout::fit_split_ratio(Some(self.center_split_ratio));
+        let view_weak = cx.entity().downgrade();
+        let divider = div()
+            .flex_none()
+            .relative()
+            .bg(t.border)
+            .when(side_by_side, |d| d.w(px(1.)).h_full())
+            .when(!side_by_side, |d| d.h(px(1.)).w_full())
+            .child(
+                resize_handle::<ResizeCenterSplit, ResizeCenterSplit>(
+                    "resize-center-split",
+                    if side_by_side {
+                        Axis::Horizontal
+                    } else {
+                        Axis::Vertical
+                    },
+                )
+                .inside(HandleEdge::Leading)
+                .on_double_click(move |_, _, cx| {
+                    let _ = view_weak.update(cx, |this, cx| {
+                        this.center_split_ratio = 0.5;
+                        this.save_sizes(cx);
+                        cx.notify();
+                    });
+                })
+                .on_drag(ResizeCenterSplit, |d, _, _, cx| cx.new(|_| d.clone())),
+            );
+        div()
+            .id("center-split")
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .when(side_by_side, |d| d.flex_row())
+            .when(!side_by_side, |d| d.flex_col())
+            .on_drag_move(
+                cx.listener(move |this, e: &DragMoveEvent<ResizeCenterSplit>, _, cx| {
+                    let raw = if side_by_side {
+                        let total = f32::from(e.bounds.size.width);
+                        if total > 0. {
+                            f32::from(e.event.position.x - e.bounds.left()) / total
+                        } else {
+                            0.5
+                        }
+                    } else {
+                        let total = f32::from(e.bounds.size.height);
+                        if total > 0. {
+                            f32::from(e.event.position.y - e.bounds.top()) / total
+                        } else {
+                            0.5
+                        }
+                    };
+                    this.center_split_ratio = layout::fit_split_ratio(Some(raw));
+                    this.save_sizes(cx);
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_grow(ratio)
+                    .flex_shrink(1.)
+                    .flex_basis(px(0.))
+                    .min_w_0()
+                    .min_h_0()
+                    .child(primary),
+            )
+            .child(divider)
+            .child(
+                div()
+                    .flex()
+                    .flex_grow(1. - ratio)
+                    .flex_shrink(1.)
+                    .flex_basis(px(0.))
+                    .min_w_0()
+                    .min_h_0()
+                    .child(secondary),
+            )
             .into_any_element()
     }
 }
@@ -942,7 +1176,7 @@ impl Render for WorkspaceView {
         self.drawn = true;
         let status = status_bar(&ctx, &self.open_in, window, cx);
         let viewport = window.viewport_size();
-        let (ws_has_project, left_shown, right_shown, bottom_open, maximized) = {
+        let (ws_has_project, left_shown, right_shown, bottom_open, maximized, terminal_dock) = {
             let ws = self.workspace.read(cx);
             (
                 ws.project().is_some(),
@@ -950,13 +1184,19 @@ impl Render for WorkspaceView {
                 ws.is_shown(Slot::Right),
                 ws.is_open(Slot::Bottom),
                 ws.terminal_maximized(),
+                ws.terminal_dock(),
             )
         };
-        let column =
-            f32::from(viewport.height) - f32::from(windows::TOP_BAR_HEIGHT) - STATUS_BAR_HEIGHT;
+        let column = f32::from(viewport.height)
+            - f32::from(windows::TOP_BAR_HEIGHT)
+            - f32::from(t.scaled(STATUS_BAR_HEIGHT));
         // Its first height, or the one a double click on its edge asked for: from the column
         // now, kept in points from then on.
-        if ws_has_project && bottom_open && self.sizes.bottom.size.is_none() {
+        if ws_has_project
+            && bottom_open
+            && terminal_dock == TerminalDock::Bottom
+            && self.sizes.bottom.size.is_none()
+        {
             self.sizes.bottom.size = Some(layout::bottom_base(column));
             self.save_sizes(cx);
         }
@@ -980,6 +1220,8 @@ impl Render for WorkspaceView {
             self.drawn_sides = (left_w, right_w);
             let left = left_w.map(|w| self.side(Slot::Left, w, window, cx));
             let right = right_w.map(|w| self.side(Slot::Right, w, window, cx));
+            let center_span =
+                (f32::from(viewport.width) - left_w.unwrap_or(0.) - right_w.unwrap_or(0.)).max(0.);
             let center_col = if maximized {
                 div()
                     .id("column")
@@ -988,18 +1230,20 @@ impl Render for WorkspaceView {
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
-                    .child(self.bottom(None, window, cx))
-            } else {
+                    .child(self.bottom(TerminalDock::Bottom, None, window, cx))
+            } else if terminal_dock == TerminalDock::Bottom {
                 let bottom_h = bottom_open
                     .then(|| layout::fit_bottom(column, self.sizes.bottom.size.unwrap_or(0.)));
                 let center = self.center(window, cx);
-                let bottom = bottom_h.map(|h| self.bottom(Some(h), window, cx));
+                let bottom =
+                    bottom_h.map(|h| self.bottom(TerminalDock::Bottom, Some(h), window, cx));
                 div()
                     .id("column")
                     .flex()
                     .flex_col()
                     .flex_1()
                     .min_w_0()
+                    .min_h_0()
                     .on_drag_move(cx.listener(|this, e: &DragMoveEvent<ResizeBottom>, _, cx| {
                         let total = f32::from(e.bounds.size.height);
                         let want = f32::from(e.bounds.bottom() - e.event.position.y);
@@ -1009,6 +1253,40 @@ impl Render for WorkspaceView {
                     }))
                     .child(center)
                     .children(bottom)
+            } else {
+                let term_w = bottom_open
+                    .then(|| layout::fit_terminal_side(center_span, self.sizes.terminal_side.size));
+                let center = self.center(window, cx);
+                let term = term_w.map(|w| self.bottom(terminal_dock, Some(w), window, cx));
+                let on_left = terminal_dock == TerminalDock::Left;
+                div()
+                    .id("column")
+                    .flex()
+                    .flex_row()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .on_drag_move(cx.listener(
+                        move |this, e: &DragMoveEvent<ResizeTerminalSide>, _, cx| {
+                            let total = f32::from(e.bounds.size.width);
+                            let want = if on_left {
+                                f32::from(e.event.position.x - e.bounds.left())
+                            } else {
+                                f32::from(e.bounds.right() - e.event.position.x)
+                            };
+                            this.sizes.terminal_side.size =
+                                Some(layout::fit_terminal_side(total, Some(want.round())));
+                            this.save_sizes(cx);
+                            cx.notify();
+                        },
+                    ))
+                    .map(|d| {
+                        if on_left {
+                            d.children(term).child(center)
+                        } else {
+                            d.child(center).children(term)
+                        }
+                    })
             };
             div()
                 .id("body")
@@ -1138,7 +1416,7 @@ impl Render for WorkspaceView {
                 Self::toggle_setting(cx, |s| s.blame = !s.blame)
             }))
             .when(ws_has_project, |d| {
-                self.panel_actions(self.tab_actions(d, cx), cx)
+                self.panel_actions(self.tab_actions(d, window, cx), cx)
             })
             .map(|d| {
                 let op = repo.as_deref().and_then(|s| s.operation.as_ref());
@@ -1219,7 +1497,13 @@ fn find_in_code_view(
         if ws.terminal_maximized() {
             return None;
         }
-        ws.tabs().active().and_then(|t| t.item.focus_handle(cx))
+        if ws.secondary_focus().contains_focused(window, cx) {
+            ws.secondary_tabs()
+                .active()
+                .and_then(|t| t.item.focus_handle(cx))
+        } else {
+            ws.tabs().active().and_then(|t| t.item.focus_handle(cx))
+        }
     }) else {
         return;
     };
@@ -1262,6 +1546,23 @@ impl WorkspaceView {
                 this.workspace
                     .update(cx, |ws, cx| ws.toggle_shown(Slot::Bottom, w, cx))
             }))
+            .on_action(cx.listener(|this, _: &terminal::DockBottom, _, cx| {
+                this.workspace
+                    .update(cx, |ws, cx| ws.set_terminal_dock(TerminalDock::Bottom, cx))
+            }))
+            .on_action(cx.listener(|this, _: &terminal::DockRight, _, cx| {
+                this.workspace
+                    .update(cx, |ws, cx| ws.set_terminal_dock(TerminalDock::Right, cx))
+            }))
+            .on_action(cx.listener(|this, _: &terminal::DockLeft, _, cx| {
+                this.workspace
+                    .update(cx, |ws, cx| ws.set_terminal_dock(TerminalDock::Left, cx))
+            }))
+            .on_action(cx.listener(|_, _: &terminal::PopOut, w, cx| {
+                if let Some(panel) = gitviber_terminal::window_panel(w, cx, false) {
+                    panel.update(cx, |p, cx| p.pop_out_active(w, cx));
+                }
+            }))
             .on_action(cx.listener(|this, _: &view::FocusGitPanel, w, cx| {
                 this.workspace.update(cx, |ws, cx| {
                     ws.focus_panel(Slot::Left, None, w, cx);
@@ -1290,9 +1591,24 @@ impl WorkspaceView {
             }))
     }
 
-    /// ⌘1–⌘8 by the tabs the strip shows; None: the last of them.
+    /// ⌘1–⌘8 by the tabs the strip shows; None: the last of them. Acts on Secondary when focused.
     fn go_to_shown(&mut self, nth: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
-        let shown = crate::tab_strip::visible_tabs(self.workspace.read(cx), cx);
+        let ws = self.workspace.read(cx);
+        if ws.has_secondary() && ws.secondary_focus().contains_focused(window, cx) {
+            let shown = crate::tab_strip::visible_secondary_tabs(ws, cx);
+            let target = match nth {
+                Some(n) => shown.get(n).copied(),
+                None => shown.last().copied(),
+            };
+            if let Some(key) =
+                target.and_then(|i| ws.secondary_tabs().tabs().get(i).map(|t| t.key.clone()))
+            {
+                self.workspace
+                    .update(cx, |ws, cx| ws.activate_secondary_tab(&key, window, cx));
+            }
+            return;
+        }
+        let shown = crate::tab_strip::visible_tabs(ws, cx);
         let target = match nth {
             Some(n) => shown.get(n).copied(),
             None => shown.last().copied(),
@@ -1305,6 +1621,17 @@ impl WorkspaceView {
 
     fn step_shown(&mut self, dir: isize, window: &mut Window, cx: &mut Context<Self>) {
         let ws = self.workspace.read(cx);
+        if ws.has_secondary() && ws.secondary_focus().contains_focused(window, cx) {
+            let shown = crate::tab_strip::visible_secondary_tabs(ws, cx);
+            if let Some(i) =
+                crate::tab_strip::stepped(&shown, ws.secondary_tabs().active_index(), dir)
+                && let Some(key) = ws.secondary_tabs().tabs().get(i).map(|t| t.key.clone())
+            {
+                self.workspace
+                    .update(cx, |ws, cx| ws.activate_secondary_tab(&key, window, cx));
+            }
+            return;
+        }
         let shown = crate::tab_strip::visible_tabs(ws, cx);
         if let Some(i) = crate::tab_strip::stepped(&shown, ws.tabs().active_index(), dir) {
             self.workspace
@@ -1323,12 +1650,23 @@ impl WorkspaceView {
     fn tab_actions(
         &self,
         d: gpui_kit::Stateful<gpui_kit::Div>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui_kit::Stateful<gpui_kit::Div> {
         let (has_tabs, can_reopen, shown) = {
             let ws = self.workspace.read(cx);
-            let shown = ws.tabs().active().and_then(|t| t.item.selection().cloned());
-            (!ws.tabs().is_empty(), ws.can_reopen_tab(), shown)
+            let shown = if ws.has_secondary() && ws.secondary_focus().contains_focused(window, cx) {
+                ws.secondary_tabs()
+                    .active()
+                    .and_then(|t| t.item.selection().cloned())
+            } else {
+                ws.tabs().active().and_then(|t| t.item.selection().cloned())
+            };
+            (
+                !ws.tabs().is_empty() || ws.has_secondary(),
+                ws.can_reopen_tab(),
+                shown,
+            )
         };
         // From a commit's file or a comparison's: every file of it in one scroll.
         let (of_commit, of_range) = match shown {
@@ -1374,8 +1712,20 @@ impl WorkspaceView {
         })
         .when(has_tabs, |d| {
             goto(d, cx)
-                .on_action(cx.listener(|this, _: &tab::Close, _, cx| {
-                    this.workspace.update(cx, |ws, cx| ws.close_active_tab(cx))
+                .on_action(cx.listener(|this, _: &tab::Close, w, cx| {
+                    let sec_key = {
+                        let ws = this.workspace.read(cx);
+                        ws.secondary_focus()
+                            .contains_focused(w, cx)
+                            .then(|| ws.secondary_tabs().active_key().cloned())
+                            .flatten()
+                    };
+                    if let Some(key) = sec_key {
+                        this.workspace
+                            .update(cx, |ws, cx| ws.close_secondary_tab(&key, cx));
+                    } else {
+                        this.workspace.update(cx, |ws, cx| ws.close_active_tab(cx));
+                    }
                 }))
                 .on_action(cx.listener(|this, _: &tab::CloseOthers, _, cx| {
                     this.workspace
@@ -1389,20 +1739,149 @@ impl WorkspaceView {
                     this.workspace
                         .update(cx, |ws, cx| ws.close_group(TabGroup::Right, cx))
                 }))
-                .on_action(cx.listener(|this, _: &tab::CloseAll, _, cx| {
-                    this.workspace
-                        .update(cx, |ws, cx| ws.close_group(TabGroup::All, cx))
+                .on_action(cx.listener(|this, _: &tab::CloseAll, w, cx| {
+                    let sec_keys: Option<Vec<gpui_kit::SharedString>> = {
+                        let ws = this.workspace.read(cx);
+                        (ws.has_secondary() && ws.secondary_focus().contains_focused(w, cx)).then(
+                            || {
+                                ws.secondary_tabs()
+                                    .tabs()
+                                    .iter()
+                                    .filter(|t| !t.item.hidden(cx) && t.item.closable(cx))
+                                    .map(|t| t.key.clone())
+                                    .collect()
+                            },
+                        )
+                    };
+                    if let Some(keys) = sec_keys {
+                        this.workspace.update(cx, |ws, cx| ws.close_tabs(&keys, cx));
+                    } else {
+                        this.workspace
+                            .update(cx, |ws, cx| ws.close_group(TabGroup::All, cx));
+                    }
                 }))
                 .on_action(cx.listener(|this, _: &tab::Last, w, cx| this.go_to_shown(None, w, cx)))
                 .on_action(cx.listener(|this, _: &tab::Next, w, cx| this.step_shown(1, w, cx)))
                 .on_action(cx.listener(|this, _: &tab::Prev, w, cx| this.step_shown(-1, w, cx)))
-                .on_action(cx.listener(|this, _: &tab::MoveLeft, _, cx| {
-                    this.workspace
-                        .update(cx, |ws, cx| ws.move_active_tab(-1, cx))
+                .on_action(cx.listener(|this, _: &tab::MoveLeft, w, cx| {
+                    let (sec_focused, sec_move) = {
+                        let ws = this.workspace.read(cx);
+                        let focused =
+                            ws.has_secondary() && ws.secondary_focus().contains_focused(w, cx);
+                        let mv = focused
+                            .then(|| {
+                                ws.secondary_tabs()
+                                    .active_index()
+                                    .filter(|&at| at > 0)
+                                    .map(|at| (at, at - 1))
+                            })
+                            .flatten();
+                        (focused, mv)
+                    };
+                    if sec_focused {
+                        if let Some((from, to)) = sec_move {
+                            this.workspace
+                                .update(cx, |ws, cx| ws.move_secondary_tab(from, to, cx));
+                        }
+                    } else {
+                        this.workspace
+                            .update(cx, |ws, cx| ws.move_active_tab(-1, cx));
+                    }
                 }))
-                .on_action(cx.listener(|this, _: &tab::MoveRight, _, cx| {
+                .on_action(cx.listener(|this, _: &tab::MoveRight, w, cx| {
+                    let (sec_focused, sec_move) = {
+                        let ws = this.workspace.read(cx);
+                        let focused =
+                            ws.has_secondary() && ws.secondary_focus().contains_focused(w, cx);
+                        let mv = focused
+                            .then(|| {
+                                let len = ws.secondary_tabs().tabs().len();
+                                ws.secondary_tabs()
+                                    .active_index()
+                                    .filter(|&at| at + 1 < len)
+                                    .map(|at| (at, at + 1))
+                            })
+                            .flatten();
+                        (focused, mv)
+                    };
+                    if sec_focused {
+                        if let Some((from, to)) = sec_move {
+                            this.workspace
+                                .update(cx, |ws, cx| ws.move_secondary_tab(from, to, cx));
+                        }
+                    } else {
+                        this.workspace
+                            .update(cx, |ws, cx| ws.move_active_tab(1, cx));
+                    }
+                }))
+                .on_action(cx.listener(|this, _: &tab::SplitRight, w, cx| {
+                    let (sec_focused, key) = {
+                        let ws = this.workspace.read(cx);
+                        (
+                            ws.secondary_focus().contains_focused(w, cx),
+                            ws.tabs().active_key().cloned(),
+                        )
+                    };
+                    if sec_focused {
+                        this.workspace
+                            .update(cx, |ws, cx| ws.set_split_axis(SplitAxis::Right, cx));
+                    } else if let Some(key) = key {
+                        this.workspace.update(cx, |ws, cx| {
+                            ws.move_tab_to_secondary(&key, Some(SplitAxis::Right), w, cx);
+                        });
+                    }
+                }))
+                .on_action(cx.listener(|this, _: &tab::SplitDown, w, cx| {
+                    let (sec_focused, key) = {
+                        let ws = this.workspace.read(cx);
+                        (
+                            ws.secondary_focus().contains_focused(w, cx),
+                            ws.tabs().active_key().cloned(),
+                        )
+                    };
+                    if sec_focused {
+                        this.workspace
+                            .update(cx, |ws, cx| ws.set_split_axis(SplitAxis::Bottom, cx));
+                    } else if let Some(key) = key {
+                        this.workspace.update(cx, |ws, cx| {
+                            ws.move_tab_to_secondary(&key, Some(SplitAxis::Bottom), w, cx);
+                        });
+                    }
+                }))
+                .on_action(cx.listener(|this, _: &tab::MoveToPrimary, w, cx| {
+                    let key = this
+                        .workspace
+                        .read(cx)
+                        .secondary_tabs()
+                        .active_key()
+                        .cloned();
+                    if let Some(key) = key {
+                        this.workspace.update(cx, |ws, cx| {
+                            ws.move_tab_to_primary(&key, w, cx);
+                        });
+                    }
+                }))
+                .on_action(cx.listener(|this, _: &tab::SwapSplits, w, cx| {
                     this.workspace
-                        .update(cx, |ws, cx| ws.move_active_tab(1, cx))
+                        .update(cx, |ws, cx| ws.swap_center_panes(w, cx));
+                }))
+                .on_action(cx.listener(|this, _: &tab::PopOut, w, cx| {
+                    let ws = this.workspace.read(cx);
+                    let sec_focused = ws.secondary_focus().contains_focused(w, cx);
+                    let key = if sec_focused {
+                        ws.secondary_tabs()
+                            .active_key()
+                            .cloned()
+                            .or_else(|| ws.tabs().active_key().cloned())
+                    } else {
+                        ws.tabs()
+                            .active_key()
+                            .cloned()
+                            .or_else(|| ws.secondary_tabs().active_key().cloned())
+                    };
+                    if let Some(key) = key {
+                        crate::popout_tab::open(key, &this.workspace, w.window_handle(), cx);
+                    }
                 }))
         })
     }
@@ -2973,6 +3452,87 @@ mod tests {
             pinch(-0.1, cx);
             assert_eq!(scale(cx), 1.0, "stepped back down");
             cx.update(|_, cx| Settings::step_ui_scale(cx, 0));
+        }
+
+        /// When the Secondary split has focus, tab navigation (Next/Prev/Goto/Last) and CloseAll
+        /// act on Secondary rather than Primary.
+        #[gpui_kit::test]
+        fn secondary_focused_tab_actions_target_secondary_pane(cx: &mut TestAppContext) {
+            let project = gitviber_ui::test_support::temp_dir("app-sec-actions");
+            let cx = &mut launch("sec-actions", Some(project), cx);
+            let ws = cx.update(|window, cx| Workspace::for_window(window, cx).unwrap());
+            cx.update(|window, cx| {
+                ws.update(cx, |ws, cx| {
+                    for k in ["p1", "p2", "s1", "s2", "s3"] {
+                        let tab = cx.new(|cx| super::Tab {
+                            focus: cx.focus_handle(),
+                            finds: false,
+                            found: Rc::default(),
+                        });
+                        ws.open_tab(k, false, move |_, _| tab, window, cx);
+                    }
+                    ws.move_tab_to_secondary("s1", Some(SplitAxis::Right), window, cx);
+                    ws.move_tab_to_secondary("s2", None, window, cx);
+                    ws.move_tab_to_secondary("s3", None, window, cx);
+                    ws.focus_secondary(window, cx);
+                });
+            });
+            cx.run_until_parked();
+
+            // Active in Secondary is "s3". Goto1 -> "s1", Next -> "s2", Last -> "s3", Prev -> "s2".
+            cx.dispatch_action(tab::Goto1);
+            assert_eq!(
+                cx.update(|_, cx| ws.read(cx).secondary_tabs().active_key().cloned()),
+                Some(gpui_kit::SharedString::from("s1"))
+            );
+            assert_eq!(
+                cx.update(|_, cx| ws.read(cx).tabs().active_key().cloned()),
+                Some(gpui_kit::SharedString::from("p2")),
+                "Primary active tab must stay untouched"
+            );
+
+            // MoveLeft at the left edge of Secondary must be a no-op (never move Primary tabs).
+            cx.dispatch_action(tab::MoveLeft);
+            let primary_keys: Vec<_> = cx.update(|_, cx| {
+                ws.read(cx)
+                    .tabs()
+                    .tabs()
+                    .iter()
+                    .map(|t| t.key.clone())
+                    .collect()
+            });
+            assert_eq!(
+                primary_keys,
+                vec![
+                    gpui_kit::SharedString::from("p1"),
+                    gpui_kit::SharedString::from("p2")
+                ],
+                "MoveLeft at Secondary edge must not reorder Primary"
+            );
+
+            cx.dispatch_action(tab::Next);
+            assert_eq!(
+                cx.update(|_, cx| ws.read(cx).secondary_tabs().active_key().cloned()),
+                Some(gpui_kit::SharedString::from("s2"))
+            );
+
+            cx.dispatch_action(tab::Last);
+            assert_eq!(
+                cx.update(|_, cx| ws.read(cx).secondary_tabs().active_key().cloned()),
+                Some(gpui_kit::SharedString::from("s3"))
+            );
+
+            cx.dispatch_action(tab::Prev);
+            assert_eq!(
+                cx.update(|_, cx| ws.read(cx).secondary_tabs().active_key().cloned()),
+                Some(gpui_kit::SharedString::from("s2"))
+            );
+
+            // CloseAll while Secondary is focused closes all Secondary tabs, keeping Primary.
+            cx.dispatch_action(tab::CloseAll);
+            cx.run_until_parked();
+            assert!(!cx.update(|_, cx| ws.read(cx).has_secondary()));
+            assert_eq!(cx.update(|_, cx| ws.read(cx).tabs().len()), 2);
         }
     }
 }

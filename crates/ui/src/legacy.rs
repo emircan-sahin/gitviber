@@ -328,6 +328,7 @@ fn ui_state(json: &dyn Fn(&str) -> Option<Value>, last: Option<&String>) -> UiSt
             left: panel(&sides, "list"),
             right: panel(&sides, "files"),
             bottom: panel(&bottom, "terminal"),
+            ..PanelSizes::default()
         },
         recent_projects: recent_projects(json("gitviber.recent").as_ref(), last),
         recent_commands,
@@ -417,6 +418,7 @@ fn snapshot(saved: &Value) -> Option<WorkspaceSnapshot> {
         viewed,
         // "": a review asked for and no base picked yet; not one to go back to.
         review: text("review").filter(|r| !r.is_empty()),
+        ..WorkspaceSnapshot::default()
     })
 }
 

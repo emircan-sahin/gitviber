@@ -6,6 +6,19 @@ on GitHub are its section below.
 
 ## [Unreleased]
 
+### Added
+
+- **Flexible Terminal & Browser docking, cross-tab pane moves, center splits, and live Pop-Out windows.**
+  - **Terminal cross-tab & split drag-and-drop:** Drag any split terminal pane header (or drag an entire terminal tab down into the viewport) onto another pane's Left/Right/Top/Bottom edge (with live drop-zone preview) to rearrange or merge splits, onto another terminal tab to move the live terminal into that tab, or onto the trailing tab strip space to detach it into a new tab — plus right-click **Move to Tab…**, **Move to New Tab**, and **Merge into Tab…**, all without restarting the running PTY or agent.
+  - **Flexible Terminal dock positions:** Move the terminal panel between **Bottom**, **Right**, and **Left** from the terminal toolbar's dock menu or Command Palette (`Dock Terminal at Bottom / Right / Left`), with independent saved sizes and resizable dividers.
+  - **Center split view for Browser and any tab:** Split any tab (Browser, File, Diff, Review, Markdown, Obsidian) to the **Right** or **Bottom** beside the main area via the tab context menu, the Browser toolbar's **Dock & Split** menu, dragging a tab to the Right/Bottom edge of Center, or Command Palette (`Move Tab to Right Split / Bottom Split / Main Area`, `Swap Primary & Split Panes`), with a draggable split divider, one-click swap sides and axis flip, `F6` / `⇧F6` panel cycling, and per-worktree persistence.
+  - **Live Pop-Out windows & safe Dock Back:** Pop any Terminal tab/pane or Browser/editor tab out into its own native window (**Pop Out to Window** / `terminal.popOut` / `tab.popOut`) on the current display with cascading bounds and zero reload or PTY restart (including clean macOS `WKWebView` window detach/reparenting, live window subscription rebinding for focus/address/terminal activation, popup/agent/notification routing, link opening back in the main window, Agents menu window focus, and unsaved-edit checks on quit), and return it via **Dock Back** (or **Split Right / Split Down**). Closing a pop-out window safely docks live terminals and tabs back into the main window automatically so running agents are never killed accidentally.
+
+### Fixed
+
+- **macOS crash when closing secondary windows (Settings, Pop-Out windows).** Backported Zed `#65186` to `gpui-pre-macos`, replacing `accesskit_macos::SubclassingAdapter` with a direct `Adapter` on `GPUIView` so window teardown no longer mutates the content view's ObjC `isa` class and corrupts AppKit's `_NSTouchBarFinderObservation` KVO state (`NSRangeException` / `SIGABRT`).
+- **UI zoom and long/multiline filenames no longer overflow row hover boxes.** Scaled fixed-height list rows and bars with `ui_scale` (Issues, PRs, Changes, History, Explorer, Search, Obsidian, Tab Strip, Status Bar, Command Palette, Project Picker, and sidebar tabs), added row clipping, and sanitized embedded newlines/tabs in `PathLabel` and list titles so filenames truncate cleanly without pushing status badges off-screen.
+
 ## [0.1.32] - 2026-12-13
 
 ### Added

@@ -661,6 +661,16 @@ mod tests {
             // The branch's pull request from the keyboard.
             "github.createPull",
             "github.openBranchPull",
+            // Flexible terminal docking, center splits, and pop-out windows.
+            "terminal.dockBottom",
+            "terminal.dockRight",
+            "terminal.dockLeft",
+            "terminal.popOut",
+            "tab.splitRight",
+            "tab.splitDown",
+            "tab.moveToPrimary",
+            "tab.swapSplits",
+            "tab.popOut",
         ];
         // Keys a focus command took over from the toggle that had them.
         const TAKEN_BY_FOCUS: &[(&str, &str)] = &[("terminal.toggle", "ctrl+`")];

@@ -41,6 +41,7 @@ use gitviber_ui::{ActiveAppTheme as _, AppTheme, Settings};
 
 mod agents_menu;
 mod attention;
+mod popout;
 mod reorder;
 mod resume;
 mod saved;
@@ -73,6 +74,19 @@ pub enum PanelEvent {
     Bell {
         pane: PaneId,
     },
+}
+
+/// Live terminal tabs/panes extracted from a `TerminalPanel` to move into a pop-out window (or
+/// dock back into the main window) without killing any PTY or agent.
+struct DetachedTerminal {
+    groups: Vec<Group>,
+    active: Option<u64>,
+    slots: Vec<(PaneId, PaneSlot)>,
+    root: PathBuf,
+    worktrees: Vec<WorktreeInfo>,
+    config: TerminalConfig,
+    theme: TerminalTheme,
+    core: Arc<Core>,
 }
 
 /// A tab: one or more panes, split right and down.
@@ -202,6 +216,8 @@ pub struct TerminalPanel {
     offer: Option<saved::SavedSet>,
     divider: Option<DividerDrag>,
     split_bounds: SplitBounds,
+    /// Target pane and edge highlighted while dragging a `DraggedPane` over a split.
+    pane_drop: Option<(PaneId, layout::DropSide)>,
     /// The pane header that took the first click, so a double-click on a header button that moves
     /// a newly split pane's header under the pointer doesn't rename it.
     last_header_click: Option<PaneId>,
@@ -216,6 +232,12 @@ pub struct TerminalPanel {
     /// that folder, so a checkout there while it's outside shows on a new tab.
     outside: HashMap<u64, FolderRepo>,
     outside_reads: HashMap<u64, Task<()>>,
+    /// The window hosting this panel (main window or a pop-out window).
+    own_window: gpui::AnyWindowHandle,
+    /// Set when hosted in a pop-out window: the root main window that owns the workspace.
+    source_window: Option<gpui::AnyWindowHandle>,
+    /// Set when hosted in a pop-out window: the root main `TerminalPanel` to dock back into.
+    source_panel: Option<WeakEntity<TerminalPanel>>,
     /// Set when the panel lives in a workspace: its project's worktree, Settings and theme.
     bound: Option<Bound>,
     /// The home folder it started in while no project was open, until the first one opens.
@@ -357,20 +379,73 @@ pub fn window_panel(
     panel.view().downcast::<TerminalPanel>().ok()
 }
 
-/// `line` run in a new tab of the window's terminal, opened in `cwd`, the panel shown. False
-/// when the window has no terminal.
-pub fn run_in_new_tab(cwd: PathBuf, line: &str, window: &mut Window, cx: &mut App) -> bool {
-    let Some(panel) = window_panel(window, cx, true) else {
-        return false;
+/// All live terminal PTYs across every window (docked and popped-out) whose cwd is under `root`.
+pub fn all_ptys_in(root: &str, cx: &App) -> Vec<u32> {
+    let Some(live) = cx.try_global::<LivePanels>() else {
+        return Vec::new();
     };
+    let mut out = Vec::new();
+    for panel in live.0.iter().filter_map(|p| p.upgrade()) {
+        for pane in panel.read(cx).panes() {
+            let p = pane.read(cx);
+            if p.cwd().starts_with(root)
+                && let Some(pty) = p.pty_id()
+            {
+                out.push(pty);
+            }
+        }
+    }
+    out
+}
+
+/// The main workspace and its window for the terminal holding `pty` (docked or popped-out).
+pub fn workspace_of_pty(pty: u32, cx: &App) -> Option<(gpui::AnyWindowHandle, Entity<Workspace>)> {
+    let live = cx.try_global::<LivePanels>()?;
+    for panel in live.0.iter().filter_map(|p| p.upgrade()) {
+        let p = panel.read(cx);
+        if p.panes().any(|pane| pane.read(cx).pty_id() == Some(pty))
+            && let Some(ws) = p.workspace()
+        {
+            return Some((p.source_window.unwrap_or(p.own_window), ws));
+        }
+    }
+    None
+}
+
+/// `line` run in a new tab of the window's terminal, opened in `cwd`, the panel shown. Falls back
+/// to the main window's docked terminal when invoked from a pop-out tab window. False when no
+/// workspace terminal exists.
+pub fn run_in_new_tab(cwd: PathBuf, line: &str, window: &mut Window, cx: &mut App) -> bool {
     // The pane only types it: without its Enter it sat at the prompt.
     let run = Some(format!("{line}\r"));
-    panel.update(cx, |p, cx| p.open_terminal(cwd, run, window, cx));
-    true
+    if let Some(panel) = window_panel(window, cx, true) {
+        panel.update(cx, |p, cx| p.open_terminal(cwd, run, window, cx));
+        return true;
+    }
+    let main_target = cx.try_global::<LivePanels>().and_then(|live| {
+        live.0.iter().filter_map(|p| p.upgrade()).find_map(|p| {
+            let r = p.read(cx);
+            r.source_window.is_none().then_some(r.own_window)
+        })
+    });
+    let Some(main_win) = main_target else {
+        return false;
+    };
+    main_win
+        .update(cx, |_, main_window, cx| {
+            let Some(panel) = window_panel(main_window, cx, true) else {
+                return false;
+            };
+            panel.update(cx, |p, cx| p.open_terminal(cwd, run, main_window, cx));
+            main_window.activate_window();
+            true
+        })
+        .unwrap_or(false)
 }
 
 /// Runs `f` on the terminal panel of the window in front once the key dispatch is over (the
-/// window is busy during it); `show`: the panel opened for it.
+/// window is busy during it); `show`: the panel opened for it. Works in both the main window and
+/// pop-out terminal windows.
 fn in_front(
     cx: &mut App,
     show: bool,
@@ -381,6 +456,16 @@ fn in_front(
     };
     cx.defer(move |cx| {
         let _ = handle.update(cx, |_, window, cx| {
+            let popout_panel = cx.try_global::<LivePanels>().and_then(|live| {
+                live.0.iter().filter_map(|p| p.upgrade()).find(|p| {
+                    let r = p.read(cx);
+                    r.source_window.is_some() && r.own_window == handle
+                })
+            });
+            if let Some(p) = popout_panel {
+                p.update(cx, |p, cx| f(p, window, cx));
+                return;
+            }
             let Some(ws) = Workspace::for_window(window, cx) else {
                 return;
             };
@@ -546,6 +631,7 @@ impl TerminalPanel {
             offer: None,
             divider: None,
             split_bounds: Rc::default(),
+            pane_drop: None,
             last_header_click: None,
             killing: false,
             focus: cx.focus_handle(),
@@ -554,10 +640,304 @@ impl TerminalPanel {
             strip_shown: None,
             outside: HashMap::new(),
             outside_reads: HashMap::new(),
+            own_window: window.window_handle(),
+            source_window: None,
+            source_panel: None,
             bound: None,
             home: None,
             recent: Vec::new(),
             _subscriptions: subscriptions,
+        }
+    }
+
+    /// Builds a standalone `TerminalPanel` (inside a pop-out window) populated with live panes
+    /// detached from another panel, preserving every PTY and agent session.
+    fn from_detached(
+        detached: DetachedTerminal,
+        source_panel: WeakEntity<TerminalPanel>,
+        source_window: gpui::AnyWindowHandle,
+        workspace: Option<WeakEntity<Workspace>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut panel = Self::new(
+            detached.core,
+            detached.root,
+            detached.config,
+            detached.theme,
+            window,
+            cx,
+        );
+        panel.source_window = Some(source_window);
+        panel.source_panel = Some(source_panel);
+        panel.worktrees = detached.worktrees;
+        panel.recent = recent_projects(cx).to_vec();
+        let mut subscriptions = vec![
+            cx.observe_global::<Settings>(|this, cx| this.sync_look(cx)),
+            cx.observe_global::<AppTheme>(|this, cx| this.sync_look(cx)),
+            cx.observe_global::<gitviber_refs::store::Saved>(|_, cx| cx.notify()),
+            cx.observe_global::<gitviber_ui::UiState>(|this, cx| {
+                if recent_projects(cx) != this.recent.as_slice() {
+                    this.recent = recent_projects(cx).to_vec();
+                    cx.notify();
+                }
+            }),
+        ];
+        if gitviber_ui::has_core(cx) {
+            let events = gitviber_ui::CoreEvents::global(cx);
+            subscriptions.push(cx.subscribe_in(&events, window, |this, _, e, window, cx| {
+                this.on_core_event(e, window, cx)
+            }));
+        }
+        if let Some(workspace) = workspace {
+            panel.bound = Some(Bound {
+                workspace,
+                _project: Vec::new(),
+                _subscriptions: subscriptions,
+            });
+        } else {
+            panel._subscriptions.extend(subscriptions);
+        }
+        let weak = cx.weak_entity();
+        let live = cx.default_global::<LivePanels>();
+        live.0.retain(|p| p.upgrade().is_some());
+        live.0.push(weak);
+        for (id, slot) in detached.slots {
+            panel.attach_slot(id, slot, window, cx);
+        }
+        panel.tabs.groups = detached.groups;
+        panel.tabs.active = detached
+            .active
+            .filter(|id| panel.tabs.groups.iter().any(|g| g.id == *id))
+            .or_else(|| panel.tabs.groups.first().map(|g| g.id));
+        let listed = panel.repo_worktrees(cx);
+        panel.read_outside(&listed, cx);
+        panel.apply_dims(cx);
+        panel.focus_active(window, cx);
+        panel
+    }
+
+    fn attach_slot(
+        &mut self,
+        id: PaneId,
+        mut slot: PaneSlot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        slot.view.update(cx, |p, cx| p.rebind_window(window, cx));
+        slot._events = cx.subscribe_in(&slot.view, window, move |this, _, event, window, cx| {
+            this.on_pane_event(id, event, window, cx)
+        });
+        self.panes.insert(id, slot);
+    }
+
+    /// Title of the currently active terminal tab, if any (for pop-out window titlebars).
+    fn active_group_title(&self, cx: &App) -> Option<String> {
+        let gid = self.tabs.active?;
+        Some(self.group_title(gid, cx))
+    }
+
+    /// Removes tab `gid` and its live `PaneSlot`s without killing any PTY.
+    fn detach_group_for_popout(
+        &mut self,
+        gid: u64,
+        cx: &mut Context<Self>,
+    ) -> Option<DetachedTerminal> {
+        let idx = self.tabs.groups.iter().position(|g| g.id == gid)?;
+        let group = self.tabs.groups.remove(idx);
+        self.outside.remove(&gid);
+        self.outside_reads.remove(&gid);
+        let mut slots = Vec::with_capacity(group.panes.len());
+        for id in &group.panes {
+            if let Some(slot) = self.panes.remove(id) {
+                slots.push((*id, slot));
+            }
+        }
+        if self.tabs.active == Some(gid) {
+            self.tabs.active = self
+                .tabs
+                .groups
+                .get(idx)
+                .or_else(|| self.tabs.groups.last())
+                .map(|g| g.id);
+        }
+        if self.tabs.groups.is_empty() {
+            if self.source_window.is_none()
+                && let Some(ws) = self.workspace()
+            {
+                ws.update(cx, |ws, cx| ws.set_open(Slot::Bottom, false, cx));
+            }
+            cx.emit(PanelEvent::Empty);
+        }
+        self.save_soon(cx);
+        cx.notify();
+        Some(DetachedTerminal {
+            active: Some(group.id),
+            groups: vec![group],
+            slots,
+            root: self.root.clone(),
+            worktrees: self.worktrees.clone(),
+            config: self.config.clone(),
+            theme: self.theme.clone(),
+            core: self.core.clone(),
+        })
+    }
+
+    /// Detaches a single live `pane` without killing its PTY (delegates to tab detach if alone).
+    fn detach_pane_for_popout(
+        &mut self,
+        pane: PaneId,
+        cx: &mut Context<Self>,
+    ) -> Option<DetachedTerminal> {
+        let idx = self
+            .tabs
+            .groups
+            .iter()
+            .position(|g| g.panes.contains(&pane))?;
+        if self.tabs.groups[idx].panes.len() <= 1 {
+            let gid = self.tabs.groups[idx].id;
+            return self.detach_group_for_popout(gid, cx);
+        }
+        let from_gid = self.tabs.groups[idx].id;
+        let next = layout::remove_pane(&self.tabs.groups[idx].layout, pane)?;
+        {
+            let src = &mut self.tabs.groups[idx];
+            src.layout = next;
+            src.panes = layout::leaves(&src.layout);
+            if !src.panes.contains(&src.focused) {
+                src.focused = src.panes[0];
+            }
+            src.zoomed &= src.panes.len() > 1;
+        }
+        let slot = self.panes.remove(&pane)?;
+        let name = slot.name.clone();
+        let gid = fresh_id();
+        self.refresh_outside_for(from_gid, cx);
+        self.save_soon(cx);
+        cx.notify();
+        Some(DetachedTerminal {
+            active: Some(gid),
+            groups: vec![Group {
+                id: gid,
+                name,
+                panes: vec![pane],
+                layout: Layout::Pane(pane),
+                focused: pane,
+                zoomed: false,
+            }],
+            slots: vec![(pane, slot)],
+            root: self.root.clone(),
+            worktrees: self.worktrees.clone(),
+            config: self.config.clone(),
+            theme: self.theme.clone(),
+            core: self.core.clone(),
+        })
+    }
+
+    /// Extracts every live tab and pane from this panel (used when docking a pop-out window back).
+    fn detach_all_for_dock_back(&mut self, cx: &mut Context<Self>) -> Option<DetachedTerminal> {
+        if self.tabs.groups.is_empty() {
+            return None;
+        }
+        let groups = std::mem::take(&mut self.tabs.groups);
+        let active = self.tabs.active.take();
+        let slots: Vec<(PaneId, PaneSlot)> = self.panes.drain().collect();
+        self.outside.clear();
+        self.outside_reads.clear();
+        self.forget_saved_window(cx);
+        cx.notify();
+        Some(DetachedTerminal {
+            groups,
+            active,
+            slots,
+            root: self.root.clone(),
+            worktrees: self.worktrees.clone(),
+            config: self.config.clone(),
+            theme: self.theme.clone(),
+            core: self.core.clone(),
+        })
+    }
+
+    /// Docks live panes back from a pop-out window into this panel, opening the dock and focusing
+    /// the returned tab.
+    fn dock_back(
+        &mut self,
+        detached: DetachedTerminal,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for (id, slot) in detached.slots {
+            self.attach_slot(id, slot, window, cx);
+        }
+        let focus_gid = detached
+            .active
+            .filter(|id| detached.groups.iter().any(|g| g.id == *id))
+            .or_else(|| detached.groups.first().map(|g| g.id));
+        self.tabs.groups.extend(detached.groups);
+        if let Some(gid) = focus_gid {
+            self.tabs.active = Some(gid);
+        }
+        let listed = self.worktrees.clone();
+        self.read_outside(&listed, cx);
+        if self.source_window.is_none()
+            && let Some(ws) = self.workspace()
+        {
+            ws.update(cx, |ws, cx| ws.set_open(Slot::Bottom, true, cx));
+        }
+        self.apply_dims(cx);
+        self.focus_active(window, cx);
+        self.save_soon(cx);
+        cx.notify();
+    }
+
+    /// Pops tab `gid` out into its own native window without restarting its PTYs.
+    pub fn pop_out_group(&mut self, gid: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(detached) = self.detach_group_for_popout(gid, cx) else {
+            return;
+        };
+        let source = self
+            .source_panel
+            .clone()
+            .unwrap_or_else(|| cx.weak_entity());
+        let source_window = self.source_window.unwrap_or_else(|| window.window_handle());
+        let bounds_window = window.window_handle();
+        let workspace = self.bound.as_ref().map(|b| b.workspace.clone());
+        popout::open(
+            detached,
+            source,
+            source_window,
+            bounds_window,
+            workspace,
+            cx,
+        );
+    }
+
+    /// Pops a single pane out into its own native window without restarting its PTY.
+    pub fn pop_out_pane(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(detached) = self.detach_pane_for_popout(pane, cx) else {
+            return;
+        };
+        let source = self
+            .source_panel
+            .clone()
+            .unwrap_or_else(|| cx.weak_entity());
+        let source_window = self.source_window.unwrap_or_else(|| window.window_handle());
+        let bounds_window = window.window_handle();
+        let workspace = self.bound.as_ref().map(|b| b.workspace.clone());
+        popout::open(
+            detached,
+            source,
+            source_window,
+            bounds_window,
+            workspace,
+            cx,
+        );
+    }
+
+    /// Pops the currently active terminal tab out into its own window.
+    pub fn pop_out_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(gid) = self.tabs.active {
+            self.pop_out_group(gid, window, cx);
         }
     }
 
@@ -854,6 +1234,14 @@ impl TerminalPanel {
         let mut out = self.repo_worktrees(cx);
         out.retain(|w| w.path != self.root);
         out
+    }
+
+    /// Invalidates cached outside-folder metadata for `gid` and re-reads if needed.
+    fn refresh_outside_for(&mut self, gid: u64, cx: &mut Context<Self>) {
+        self.outside.remove(&gid);
+        self.outside_reads.remove(&gid);
+        let listed = self.worktrees.clone();
+        self.read_outside(&listed, cx);
     }
 
     /// Reads each tab outside `listed` once per stay there: a tab that came back in is read
@@ -1271,8 +1659,13 @@ impl TerminalPanel {
         self.save_soon(cx);
         if last {
             self.set_maximized(false, cx);
-            if let Some(ws) = self.workspace() {
+            if self.source_window.is_none()
+                && let Some(ws) = self.workspace()
+            {
                 ws.update(cx, |ws, cx| ws.set_open(Slot::Bottom, false, cx));
+            }
+            if self.source_window.is_some() {
+                self.forget_saved_window(cx);
             }
             cx.emit(PanelEvent::Empty);
         }
@@ -1291,7 +1684,9 @@ impl TerminalPanel {
                 return;
             }
             if last {
-                if let Some(ws) = this.workspace() {
+                if this.source_window.is_none()
+                    && let Some(ws) = this.workspace()
+                {
                     ws.update(cx, |ws, cx| ws.focus_center(window, cx));
                 }
             } else {
@@ -1401,6 +1796,17 @@ impl TerminalPanel {
         self.kill(ids, "the other terminals", window, cx);
     }
 
+    /// Kills every pane in this panel, asking first if any command or agent is still running.
+    pub(super) fn kill_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ids: Vec<PaneId> = self.panes.keys().copied().collect();
+        let what = if ids.len() == 1 {
+            "this terminal"
+        } else {
+            "these terminals"
+        };
+        self.kill(ids, what, window, cx);
+    }
+
     /// Ends every terminal: the workspace closed.
     pub fn close_all(&mut self, cx: &mut Context<Self>) {
         for (_, slot) in self.panes.drain() {
@@ -1411,6 +1817,7 @@ impl TerminalPanel {
         self.divider = None;
         self.find = None;
         self.rename = None;
+        self.forget_saved_window(cx);
         cx.notify();
     }
 
@@ -1449,8 +1856,18 @@ impl TerminalPanel {
             PaneEvent::FontStep(dir) => self.step_font(*dir, cx),
             PaneEvent::OpenLink(target) => {
                 if let Some(ws) = self.workspace() {
-                    self.follow =
-                        crate::follow::follow(target.clone(), &ws.downgrade(), window, cx);
+                    let weak_ws = ws.downgrade();
+                    if let Some(main_win) = self.source_window {
+                        let target = target.clone();
+                        if let Ok(task) = main_win.update(cx, |_, main_window, cx| {
+                            main_window.activate_window();
+                            crate::follow::follow(target, &weak_ws, main_window, cx)
+                        }) {
+                            self.follow = task;
+                        }
+                    } else {
+                        self.follow = crate::follow::follow(target.clone(), &weak_ws, window, cx);
+                    }
                 }
             }
             PaneEvent::Copied(text) => gitviber_ui::workspace::Toast::success(text.clone())
@@ -1666,6 +2083,9 @@ impl TerminalPanel {
     }
 
     fn set_maximized(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.source_window.is_some() {
+            return;
+        }
         if let Some(ws) = self.workspace() {
             ws.update(cx, |ws, cx| {
                 if ws.terminal_maximized() != on {
@@ -2090,7 +2510,7 @@ impl TerminalPanel {
                 .child(
                     div()
                         .px_0p5()
-                        .text_size(px(11.))
+                        .text_size(gpui::rems(0.6875))
                         .text_color(t.muted_foreground)
                         .child(format!("{at} / {n}")),
                 )
@@ -2101,9 +2521,31 @@ impl TerminalPanel {
                 .children(dots)
         });
         // The strip's bottom line is drawn by everything but the open tab, which it would cut.
-        let tabs = tabs.child(div().flex_1().h_full().border_b_1().border_color(t.border));
+        // Dropping a dragged pane onto the trailing space detaches it into a new tab.
+        let tail_accent = t.primary;
+        let tabs = tabs.child(
+            div()
+                .id("terminal-tab-strip-tail")
+                .flex_1()
+                .h_full()
+                .border_b_1()
+                .border_color(t.border)
+                .drag_over::<reorder::DraggedPane>(move |s, _, _, _| {
+                    s.bg(tail_accent.opacity(0.14))
+                        .border_l_2()
+                        .border_color(tail_accent)
+                })
+                .on_drop(
+                    cx.listener(|this, pane: &reorder::DraggedPane, window, cx| {
+                        this.detach_pane_to_new_group(pane.pane, window, cx);
+                    }),
+                ),
+        );
+        let docked = self.source_window.is_none();
+        let app_theme = cx.app_theme().clone();
         h_flex()
-            .h(px(TOOLBAR_HEIGHT))
+            .h(app_theme.scaled(TOOLBAR_HEIGHT))
+            .overflow_hidden()
             .flex_none()
             .items_stretch()
             .bg(t.panel)
@@ -2206,7 +2648,13 @@ impl TerminalPanel {
                             .disabled(!has)
                             .on_click(cx.listener(|this, _, w, cx| this.close_focused(w, cx))),
                     )
-                    .child(div().mx_0p5().h(px(16.)).w(px(1.)).bg(t.border_strong))
+                    .child(
+                        div()
+                            .mx_0p5()
+                            .h(app_theme.scaled(16.))
+                            .w(px(1.))
+                            .bg(t.border_strong),
+                    )
                     .children(pager)
                     .when(split, |d| {
                         d.child(
@@ -2226,35 +2674,88 @@ impl TerminalPanel {
                             .on_click(cx.listener(|this, _, w, cx| this.toggle_zoom(w, cx))),
                         )
                     })
-                    .child(
-                        Self::icon_button(
-                            "maximize",
-                            if self.maximized {
-                                IconName::Minimize2
-                            } else {
-                                IconName::Maximize2
-                            },
-                            if self.maximized {
-                                "Exit maximized terminal"
-                            } else {
-                                "Maximize terminal"
-                            },
+                    .when(docked, |d| {
+                        d.when_some(self.workspace(), |d, ws| {
+                            let dock = ws.read(cx).terminal_dock();
+                            let ws_dock = ws.downgrade();
+                            let weak_pop = cx.entity().downgrade();
+                            let dock_icon = match dock {
+                                gitviber_ui::state::TerminalDock::Bottom => IconName::PanelBottom,
+                                gitviber_ui::state::TerminalDock::Right => IconName::PanelRight,
+                                gitviber_ui::state::TerminalDock::Left => IconName::PanelLeft,
+                            };
+                            d.child(
+                                Self::icon_button("terminal-dock", dock_icon, "Move terminal dock")
+                                    .dropdown_menu(move |menu, _, _| {
+                                        let opt = |label: &'static str,
+                                                   target: gitviber_ui::state::TerminalDock| {
+                                            let ws = ws_dock.clone();
+                                            PopupMenuItem::new(label)
+                                                .checked(dock == target)
+                                                .on_click(move |_, _, cx| {
+                                                    let _ = ws.update(cx, |ws, cx| {
+                                                        ws.set_terminal_dock(target, cx);
+                                                    });
+                                                })
+                                        };
+                                        let weak_pop = weak_pop.clone();
+                                        menu.label("Dock position")
+                                            .item(opt(
+                                                "Bottom",
+                                                gitviber_ui::state::TerminalDock::Bottom,
+                                            ))
+                                            .item(opt(
+                                                "Right",
+                                                gitviber_ui::state::TerminalDock::Right,
+                                            ))
+                                            .item(opt(
+                                                "Left",
+                                                gitviber_ui::state::TerminalDock::Left,
+                                            ))
+                                            .when(has, |m| {
+                                                m.separator().item(
+                                                    PopupMenuItem::new("Pop Out to Window")
+                                                        .icon(IconName::SquareArrowOutUpRight)
+                                                        .on_click(move |_, window, cx| {
+                                                            let _ =
+                                                                weak_pop.update(cx, |this, cx| {
+                                                                    this.pop_out_active(window, cx);
+                                                                });
+                                                        }),
+                                                )
+                                            })
+                                    }),
+                            )
+                        })
+                        .child(
+                            Self::icon_button(
+                                "maximize",
+                                if self.maximized {
+                                    IconName::Minimize2
+                                } else {
+                                    IconName::Maximize2
+                                },
+                                if self.maximized {
+                                    "Exit maximized terminal"
+                                } else {
+                                    "Maximize terminal"
+                                },
+                            )
+                            .on_click(cx.listener(|this, _, w, cx| this.toggle_maximize(w, cx))),
                         )
-                        .on_click(cx.listener(|this, _, w, cx| this.toggle_maximize(w, cx))),
-                    )
-                    .child(
-                        Self::icon_button("hide", IconName::ChevronDown, "Hide terminal").on_click(
-                            cx.listener(|this, _, window, cx| {
-                                if let Some(ws) = this.workspace() {
-                                    ws.update(cx, |ws, cx| {
-                                        ws.set_open(Slot::Bottom, false, cx);
-                                        ws.focus_center(window, cx);
-                                    });
-                                }
-                                cx.emit(PanelEvent::Hide);
-                            }),
-                        ),
-                    ),
+                        .child(
+                            Self::icon_button("hide", IconName::ChevronDown, "Hide terminal")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    if let Some(ws) = this.workspace() {
+                                        ws.update(cx, |ws, cx| {
+                                            ws.set_open(Slot::Bottom, false, cx);
+                                            ws.focus_center(window, cx);
+                                        });
+                                    }
+                                    cx.emit(PanelEvent::Hide);
+                                })),
+                        )
+                    }),
             )
             .into_any_element()
     }
@@ -2352,6 +2853,13 @@ impl TerminalPanel {
             let app = cx.app_theme();
             (app.ring, app.medium())
         };
+        let other_tabs: Vec<(u64, String)> = self
+            .tabs
+            .groups
+            .iter()
+            .filter(|other| other.id != gid)
+            .map(|other| (other.id, self.group_title(other.id, cx)))
+            .collect();
         div()
             .id(("terminal-tab", gid))
             .debug_selector(move || format!("terminal-tab-{gid}"))
@@ -2367,14 +2875,15 @@ impl TerminalPanel {
             .flex()
             .flex_none()
             .h_full()
-            .max_w(px(256.))
+            .max_w(cx.app_theme().scaled(256.))
+            .overflow_hidden()
             .items_center()
             .gap_1p5()
             .pl_3()
             .pr_1p5()
             .border_r_1()
             .border_color(t.border)
-            .text_size(px(12.))
+            .text_size(gpui::rems(0.75))
             .cursor_pointer()
             // The open tab is the panes' own surface with no line under it, so it reads as part
             // of them; the others sit back on the strip, over its bottom line.
@@ -2444,6 +2953,20 @@ impl TerminalPanel {
                         }),
                     )
             })
+            .drag_over::<reorder::DraggedPane>(move |s, dragged, _, _| {
+                if dragged.from_group != gid {
+                    s.bg(line.opacity(0.16)).border_1().border_color(line)
+                } else {
+                    s
+                }
+            })
+            .on_drop(
+                cx.listener(move |this, dragged: &reorder::DraggedPane, window, cx| {
+                    if dragged.from_group != gid {
+                        this.move_pane_to_group(dragged.pane, gid, None, window, cx);
+                    }
+                }),
+            )
             .child(
                 Icon::new(IconName::SquareTerminal)
                     .size(px(14.))
@@ -2452,19 +2975,22 @@ impl TerminalPanel {
             .child(match renaming {
                 Some(input) => Self::rename_field(&input, 140.),
                 None => div()
+                    .min_w_0()
+                    .whitespace_nowrap()
                     .truncate()
                     .when(active, |d| d.font_weight(medium))
-                    .child(title)
+                    .child(gitviber_ui::widgets::single_line(&title))
                     .into_any_element(),
             })
             .when_some(aside, |d, b| {
                 d.child(
                     div()
                         .min_w_0()
+                        .whitespace_nowrap()
                         .truncate()
-                        .text_size(px(10.5))
+                        .text_size(gpui::rems(0.65625))
                         .text_color(t.subtle)
-                        .child(b),
+                        .child(gitviber_ui::widgets::single_line(&b)),
                 )
             })
             .children(dots)
@@ -2488,7 +3014,7 @@ impl TerminalPanel {
                     }))
                     .child(Icon::new(IconName::X).size(px(12.))),
             )
-            .context_menu(move |menu, _, _| {
+            .context_menu(move |menu, window, cx| {
                 let item = |label: &'static str,
                             f: fn(
                     &mut TerminalPanel,
@@ -2520,6 +3046,8 @@ impl TerminalPanel {
                     }
                 }))
                 .when(!alone, |m| {
+                    let other_tabs = other_tabs.clone();
+                    let weak_merge = weak.clone();
                     m.separator()
                         .item(
                             item("Move Left", |this, gid, _, cx| {
@@ -2533,7 +3061,34 @@ impl TerminalPanel {
                             })
                             .disabled(at + 1 == count),
                         )
+                        .submenu("Merge into Tab", window, cx, move |mut sub, _, _| {
+                            for (target_gid, label) in &other_tabs {
+                                let target_gid = *target_gid;
+                                let weak = weak_merge.clone();
+                                sub = sub.item(PopupMenuItem::new(label.clone()).on_click(
+                                    move |_, window, cx| {
+                                        let _ = weak.update(cx, |this, cx| {
+                                            this.merge_group_into(
+                                                gid,
+                                                target_gid,
+                                                Dir::Row,
+                                                window,
+                                                cx,
+                                            );
+                                        });
+                                    },
+                                ));
+                            }
+                            sub
+                        })
                 })
+                .separator()
+                .item(
+                    item("Pop Out to Window", |this, gid, w, cx| {
+                        this.pop_out_group(gid, w, cx)
+                    })
+                    .icon(IconName::SquareArrowOutUpRight),
+                )
                 .separator()
                 .item(item("Kill Terminal", |this, gid, w, cx| {
                     this.close_group(gid, w, cx)
@@ -2587,13 +3142,122 @@ impl TerminalPanel {
                                 .child(format!("{n} / {}", order.len())),
                         )
                 });
+                let pane_id = *id;
+                let drop_preview =
+                    self.pane_drop
+                        .filter(|(target, _)| *target == pane_id)
+                        .map(|(_, side)| {
+                            let accent = t.primary;
+                            let mut box_el = div()
+                                .absolute()
+                                .bg(accent.opacity(0.16))
+                                .border_2()
+                                .border_color(accent);
+                            box_el = match side {
+                                layout::DropSide::Left => {
+                                    box_el.top_0().bottom_0().left_0().w_1_2()
+                                }
+                                layout::DropSide::Right => {
+                                    box_el.top_0().bottom_0().right_0().w_1_2()
+                                }
+                                layout::DropSide::Top => box_el.left_0().right_0().top_0().h_1_2(),
+                                layout::DropSide::Bottom => {
+                                    box_el.left_0().right_0().bottom_0().h_1_2()
+                                }
+                            };
+                            box_el
+                        });
                 v_flex()
+                    .id(("pane-node", pane_id))
                     .size_full()
                     .min_w_0()
                     .min_h_0()
                     .relative()
+                    .on_drag_move(cx.listener(
+                        move |this, e: &gpui::DragMoveEvent<reorder::DraggedPane>, _, cx| {
+                            if e.drag(cx).pane == pane_id {
+                                return;
+                            }
+                            let b = e.bounds;
+                            let x = f32::from(e.event.position.x - b.left());
+                            let y = f32::from(e.event.position.y - b.top());
+                            let w = f32::from(b.size.width);
+                            let h = f32::from(b.size.height);
+                            if x >= 0. && y >= 0. && x <= w && y <= h {
+                                let side = layout::drop_side(x, y, w, h);
+                                if this.pane_drop != Some((pane_id, side)) {
+                                    this.pane_drop = Some((pane_id, side));
+                                    cx.notify();
+                                }
+                            } else if this.pane_drop.is_some_and(|(p, _)| p == pane_id) {
+                                this.pane_drop = None;
+                                cx.notify();
+                            }
+                        },
+                    ))
+                    .on_drop(cx.listener(
+                        move |this, dragged: &reorder::DraggedPane, window, cx| {
+                            let side = this
+                                .pane_drop
+                                .filter(|(p, _)| *p == pane_id)
+                                .map_or(layout::DropSide::Right, |(_, s)| s);
+                            if dragged.from_group == gid {
+                                this.move_pane_within_group(
+                                    gid,
+                                    dragged.pane,
+                                    pane_id,
+                                    side,
+                                    window,
+                                    cx,
+                                );
+                            } else {
+                                this.move_pane_to_group(
+                                    dragged.pane,
+                                    gid,
+                                    Some((pane_id, side)),
+                                    window,
+                                    cx,
+                                );
+                            }
+                        },
+                    ))
+                    .on_drag_move(cx.listener(
+                        move |this, e: &gpui::DragMoveEvent<reorder::DraggedTerminal>, _, cx| {
+                            if e.drag(cx).gid == gid {
+                                return;
+                            }
+                            let b = e.bounds;
+                            let x = f32::from(e.event.position.x - b.left());
+                            let y = f32::from(e.event.position.y - b.top());
+                            let w = f32::from(b.size.width);
+                            let h = f32::from(b.size.height);
+                            if x >= 0. && y >= 0. && x <= w && y <= h {
+                                let side = layout::drop_side(x, y, w, h);
+                                if this.pane_drop != Some((pane_id, side)) {
+                                    this.pane_drop = Some((pane_id, side));
+                                    cx.notify();
+                                }
+                            } else if this.pane_drop.is_some_and(|(p, _)| p == pane_id) {
+                                this.pane_drop = None;
+                                cx.notify();
+                            }
+                        },
+                    ))
+                    .on_drop(cx.listener(
+                        move |this, dragged: &reorder::DraggedTerminal, window, cx| {
+                            if dragged.gid == gid {
+                                return;
+                            }
+                            let side = this
+                                .pane_drop
+                                .filter(|(p, _)| *p == pane_id)
+                                .map_or(layout::DropSide::Right, |(_, s)| s);
+                            this.merge_group_into_at(dragged.gid, gid, pane_id, side, window, cx);
+                        },
+                    ))
                     .children(header)
                     .child(div().flex_1().min_w_0().min_h_0().child(view))
+                    .children(drop_preview)
                     .children(flash)
                     .into_any_element()
             }
@@ -2739,11 +3403,22 @@ impl TerminalPanel {
                         }
                     })
             };
+        let dragged_pane = reorder::DraggedPane::new(id, gid, title.clone());
+        let other_tabs: Vec<(u64, String)> = self
+            .tabs
+            .groups
+            .iter()
+            .filter(|other| other.id != gid)
+            .map(|other| (other.id, self.group_title(other.id, cx)))
+            .collect();
+        let can_detach = g.is_some_and(|g| g.panes.len() > 1);
+        let weak_menu = weak.clone();
+        let header_h = cx.app_theme().scaled(HEADER_HEIGHT);
         h_flex()
             .id(("pane-header", id))
             .group("pane-header")
             .relative()
-            .h(px(HEADER_HEIGHT))
+            .h(header_h)
             .min_w_0()
             .overflow_hidden()
             .flex_none()
@@ -2754,8 +3429,11 @@ impl TerminalPanel {
             .border_b_1()
             .border_color(t.border)
             .bg(t.panel)
-            .text_size(px(11.5))
+            .text_size(gpui::rems(0.71875))
             .cursor_pointer()
+            .when(renaming.is_none(), |d| {
+                d.on_drag(dragged_pane, |p, _, _, cx| cx.new(|_| p.clone()))
+            })
             .when(focused, |d| {
                 d.child(
                     div()
@@ -2784,7 +3462,7 @@ impl TerminalPanel {
                     .flex_none()
                     .rounded_sm()
                     .px_1()
-                    .text_size(px(10.))
+                    .text_size(gpui::rems(0.625))
                     .when(focused, |d| {
                         d.bg(t.primary).text_color(t.primary_foreground)
                     })
@@ -2797,13 +3475,14 @@ impl TerminalPanel {
                 Some(input) => Self::rename_field(&input, 180.),
                 None => div()
                     .min_w_0()
+                    .whitespace_nowrap()
                     .truncate()
                     .text_color(if focused {
                         t.foreground
                     } else {
                         t.muted_foreground
                     })
-                    .child(title)
+                    .child(gitviber_ui::widgets::single_line(&title))
                     .into_any_element(),
             })
             .children(self.look_of_pane(id).map(|l| attention::look_dot(l, cx)))
@@ -2834,6 +3513,66 @@ impl TerminalPanel {
                         |this, id, w, cx| this.kill(vec![id], "this terminal", w, cx),
                     )),
             )
+            .context_menu(move |menu, window, cx| {
+                let item = |label: &'static str,
+                            f: fn(
+                    &mut TerminalPanel,
+                    PaneId,
+                    &mut Window,
+                    &mut Context<TerminalPanel>,
+                )| {
+                    let weak = weak_menu.clone();
+                    PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                        let _ = weak.update(cx, |this, cx| f(this, id, window, cx));
+                    })
+                };
+                let other_tabs = other_tabs.clone();
+                let weak_tabs = weak_menu.clone();
+                menu.item(item("Rename…", |this, id, w, cx| {
+                    this.start_rename(RenameTarget::Pane(id), w, cx)
+                }))
+                .separator()
+                .item(item("Split Right", |this, id, w, cx| {
+                    this.split(Dir::Row, Some(id), w, cx)
+                }))
+                .item(item("Split Down", |this, id, w, cx| {
+                    this.split(Dir::Col, Some(id), w, cx)
+                }))
+                .separator()
+                .item(
+                    item("Move to New Tab", |this, id, w, cx| {
+                        this.detach_pane_to_new_group(id, w, cx)
+                    })
+                    .disabled(!can_detach),
+                )
+                .when(!other_tabs.is_empty(), |m| {
+                    m.submenu("Move to Tab", window, cx, move |mut sub, _, _| {
+                        for (target_gid, label) in &other_tabs {
+                            let target_gid = *target_gid;
+                            let weak = weak_tabs.clone();
+                            sub = sub.item(PopupMenuItem::new(label.clone()).on_click(
+                                move |_, window, cx| {
+                                    let _ = weak.update(cx, |this, cx| {
+                                        this.move_pane_to_group(id, target_gid, None, window, cx);
+                                    });
+                                },
+                            ));
+                        }
+                        sub
+                    })
+                })
+                .separator()
+                .item(
+                    item("Pop Out to Window", |this, id, w, cx| {
+                        this.pop_out_pane(id, w, cx)
+                    })
+                    .icon(IconName::SquareArrowOutUpRight),
+                )
+                .separator()
+                .item(item("Kill Pane", |this, id, w, cx| {
+                    this.kill(vec![id], "this terminal", w, cx)
+                }))
+            })
             .into_any_element()
     }
 
@@ -2943,6 +3682,9 @@ impl TerminalPanel {
 
 impl Render for TerminalPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !cx.has_active_drag() {
+            self.pane_drop = None;
+        }
         let t = self.theme.clone();
         let toolbar = self.render_toolbar(window, cx);
         let group = self
@@ -3047,6 +3789,7 @@ impl Render for TerminalPanel {
                     this.toggle_maximize(w, cx)
                 }),
             )
+            .on_action(cx.listener(|this, _: &terminal::PopOut, w, cx| this.pop_out_active(w, cx)))
             .on_action(cx.listener(|this, _: &terminal::ZoomPane, w, cx| {
                 if this.active_group().is_some_and(|g| g.panes.len() > 1) {
                     this.toggle_zoom(w, cx);
@@ -4104,6 +4847,7 @@ mod tests {
     #[gpui::test]
     fn in_band_reports_stand_over_the_state_file(cx: &mut TestAppContext) {
         use crate::agent::{AgentState, PaneAgent};
+        real_shells(cx);
         cx.update(|cx| {
             gpui_kit::init(cx);
             gitviber_ui::test_support::install_theme(cx);
@@ -4672,6 +5416,143 @@ mod tests {
             (Some(tab_a), a_panes[4])
         );
         assert_indicator(tab_a, a_panes[4], "clicked dot on inactive Tab A", cx);
+
+        panel.update(cx, |p, cx| p.close_all(cx));
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn panes_move_across_tabs_rearrange_detach_and_merge_with_live_ptys(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (panel, _focus, cx) = beside(cx);
+        cx.simulate_resize(gpui::size(px(1000.), px(500.)));
+        let dir = std::env::temp_dir();
+        // Tab 1 with 2 split panes (p1, p2) and Tab 2 with 1 pane (p3).
+        panel.update_in(cx, |p, w, cx| {
+            p.open_terminal(dir.clone(), None, w, cx);
+            p.split(Dir::Row, None, w, cx);
+            p.open_terminal(dir.clone(), None, w, cx);
+        });
+        draw(cx);
+        let (tab1, p1, p2, tab2, p3, p2_entity) = panel.read_with(cx, |p, _| {
+            let g1 = &p.tabs.groups[0];
+            let g2 = &p.tabs.groups[1];
+            let p2_entity = p.panes[&g1.panes[1]].view.entity_id();
+            (
+                g1.id,
+                g1.panes[0],
+                g1.panes[1],
+                g2.id,
+                g2.panes[0],
+                p2_entity,
+            )
+        });
+
+        // Move p2 from Tab 1 into Tab 2 — Tab 1 keeps p1, Tab 2 now has [p3, p2] with same live Entity.
+        panel.update_in(cx, |p, w, cx| {
+            p.move_pane_to_group(p2, tab2, None, w, cx);
+        });
+        draw(cx);
+        panel.read_with(cx, |p, _| {
+            assert_eq!(p.tabs.groups.len(), 2);
+            assert_eq!(p.tabs.groups[0].panes, [p1]);
+            assert_eq!(p.tabs.groups[1].panes, [p3, p2]);
+            assert_eq!(p.tabs.active, Some(tab2));
+            assert_eq!(p.panes[&p2].view.entity_id(), p2_entity);
+        });
+
+        // Rearrange inside Tab 2: move p2 to the Left of p3 -> [p2, p3].
+        panel.update_in(cx, |p, w, cx| {
+            p.move_pane_within_group(tab2, p2, p3, layout::DropSide::Left, w, cx);
+        });
+        draw(cx);
+        panel.read_with(cx, |p, _| {
+            assert_eq!(p.tabs.groups[1].panes, [p2, p3]);
+        });
+
+        // Detach p2 into its own Tab 3.
+        panel.update_in(cx, |p, w, cx| {
+            p.detach_pane_to_new_group(p2, w, cx);
+        });
+        draw(cx);
+        let tab3 = panel.read_with(cx, |p, _| {
+            assert_eq!(p.tabs.groups.len(), 3);
+            let g3 = &p.tabs.groups[2];
+            assert_eq!(g3.panes, [p2]);
+            assert_eq!(p.tabs.active, Some(g3.id));
+            assert_eq!(p.panes[&p2].view.entity_id(), p2_entity);
+            g3.id
+        });
+
+        // Merge Tab 3 back into Tab 1 -> 2 tabs left, Tab 1 has [p1, p2].
+        panel.update_in(cx, |p, w, cx| {
+            p.merge_group_into(tab3, tab1, Dir::Col, w, cx);
+        });
+        draw(cx);
+        panel.read_with(cx, |p, _| {
+            assert_eq!(p.tabs.groups.len(), 2);
+            assert_eq!(p.tabs.groups[0].panes, [p1, p2]);
+            assert_eq!(p.tabs.active, Some(tab1));
+            assert_eq!(p.panes[&p2].view.entity_id(), p2_entity);
+        });
+
+        panel.update(cx, |p, cx| p.close_all(cx));
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn detach_and_dock_back_terminal_preserves_live_entities_and_splits(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (panel, _focus, cx) = beside(cx);
+        cx.simulate_resize(gpui::size(px(1000.), px(500.)));
+        let dir = std::env::temp_dir();
+        panel.update_in(cx, |p, w, cx| {
+            p.open_terminal(dir.clone(), None, w, cx);
+            p.split(Dir::Row, None, w, cx);
+            p.open_terminal(dir.clone(), None, w, cx);
+        });
+        draw(cx);
+        let (tab1, p1, p2, p2_entity) = panel.read_with(cx, |p, _| {
+            let g1 = &p.tabs.groups[0];
+            (
+                g1.id,
+                g1.panes[0],
+                g1.panes[1],
+                p.panes[&g1.panes[1]].view.entity_id(),
+            )
+        });
+
+        // Detach single pane p2 from Tab 1 (Tab 1 keeps p1 alive).
+        let detached_pane = panel.update(cx, |p, cx| p.detach_pane_for_popout(p2, cx).unwrap());
+        panel.read_with(cx, |p, _| {
+            assert_eq!(p.tabs.groups[0].panes, [p1]);
+            assert!(!p.panes.contains_key(&p2));
+        });
+        assert_eq!(detached_pane.slots.len(), 1);
+        assert_eq!(detached_pane.slots[0].1.view.entity_id(), p2_entity);
+
+        // Dock p2 back into the main panel — exact same Entity returns alive.
+        panel.update_in(cx, |p, w, cx| p.dock_back(detached_pane, w, cx));
+        draw(cx);
+        panel.read_with(cx, |p, _| {
+            assert_eq!(p.tabs.groups.len(), 3);
+            assert_eq!(p.panes[&p2].view.entity_id(), p2_entity);
+        });
+
+        // Detach entire Tab 1 and dock it back cleanly.
+        let detached_group = panel.update(cx, |p, cx| p.detach_group_for_popout(tab1, cx).unwrap());
+        assert_eq!(detached_group.groups.len(), 1);
+        panel.update_in(cx, |p, w, cx| p.dock_back(detached_group, w, cx));
+        draw(cx);
+        panel.read_with(cx, |p, _| {
+            assert_eq!(p.tabs.groups.len(), 3);
+            assert!(p.panes.contains_key(&p1));
+            assert!(p.panes.contains_key(&p2));
+        });
 
         panel.update(cx, |p, cx| p.close_all(cx));
         cx.update(|window, _| window.remove_window());

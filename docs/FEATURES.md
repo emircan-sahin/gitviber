@@ -55,7 +55,14 @@ Give every agent its own worktree and switch between them from the top bar.
 Your terminals belong to the window: switching project or worktree leaves every one running and in
 its place, and a new one starts in the project that's open. A terminal can open in another project
 or any folder too; a tab from another project shows its name beside the branch. Drag a terminal's
-tab to reorder them, or use Move Left / Move Right in its menu; the order is kept with the rest.
+tab to reorder them, or use Move Left / Move Right / Merge into Tab in its menu; the order is kept
+with the rest. Drag any split pane header onto another pane's edge to rearrange splits, onto another
+terminal tab to move the live pane across tabs, or onto the trailing tab-strip space to detach it
+into a new tab without restarting its shell or agent. Move the terminal dock between **Bottom**,
+**Right**, and **Left** from its toolbar or Command Palette, or **Pop Out to Window** and **Dock Back**
+any terminal tab/pane or any center tab (including **Browser** tabs, which can also split **Right**
+or **Bottom** beside your code without reloading). Closing a pop-out window automatically docks its
+live terminal or tab back into the main window.
 Panes support inline terminal images via the Kitty Graphics Protocol and iTerm2 `OSC 1337` (with
 real cell/window pixel dimensions), so image previews render directly inside Codex CLI, Claude
 Code, `kitten icat`, `viu`, `yazi`, and `chafa`.

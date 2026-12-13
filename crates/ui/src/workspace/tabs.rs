@@ -243,6 +243,37 @@ impl<T> Tabs<T> {
         removed
     }
 
+    /// Removes and returns the live entry under `key` without adding it to the reopen stack.
+    /// Hands active focus over cleanly like `close`.
+    pub fn take(&mut self, key: &str, hidden: impl Fn(&T) -> bool) -> Option<TabEntry<T>> {
+        let index = self.position(key)?;
+        let was_active = self.active_index() == Some(index);
+        let entry = self.tabs.remove(index);
+        if was_active {
+            let shown = |t: &&TabEntry<T>| !hidden(&t.item);
+            let back = entry
+                .opener
+                .as_ref()
+                .and_then(|o| self.tabs.iter().filter(shown).find(|t| t.key == *o));
+            let right = self.tabs[index..].iter().find(shown);
+            let left = self.tabs[..index].iter().rev().find(shown);
+            self.active = back.or(right).or(left).map(|t| t.key.clone());
+        }
+        Some(entry)
+    }
+
+    /// Appends a live `entry` (kept, not preview) and makes it active.
+    pub fn push_entry(&mut self, mut entry: TabEntry<T>) {
+        entry.preview = false;
+        let key = entry.key.clone();
+        if let Some(at) = self.position(&key) {
+            self.tabs[at] = entry;
+        } else {
+            self.tabs.push(entry);
+        }
+        self.active = Some(key);
+    }
+
     /// The tab under `key` goes under `new_key` in its place, its item from `make`, active if it
     /// was and as kept as it was; nothing is remembered for reopening. A tab open under `new_key`
     /// already takes it in instead (a preview only if both were). Returns the old item.
@@ -279,6 +310,14 @@ impl<T> Tabs<T> {
     /// The last closed tab, taken off the list; None when there's none.
     pub fn take_reopen(&mut self) -> Option<ClosedTab> {
         self.closed.pop()
+    }
+
+    /// Records a closed tab on the reopen stack (e.g. one closed from a secondary split).
+    pub fn push_closed(&mut self, key: SharedString, index: usize) {
+        self.closed.retain(|c| c.key != key);
+        self.closed.push(ClosedTab { key, index });
+        let overflow = self.closed.len().saturating_sub(CLOSED_CAP);
+        self.closed.drain(..overflow);
     }
 
     /// Puts a reopened tab back at `index` (as far as the list reaches), kept and active.

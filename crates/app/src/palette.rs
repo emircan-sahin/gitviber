@@ -948,10 +948,11 @@ impl Render for Palette {
                         .my(px(-6.))
                         .px_2()
                         .py(px(6.))
-                        .h(px(28.))
+                        .h(t.scaled(28.))
+                        .overflow_hidden()
                         .rounded(px(4.))
                         .text_size(gpui_kit::rems(0.78125))
-                        .line_height(px(16.))
+                        .line_height(t.scaled(16.))
                         .when(lit, |d| d.bg(t.primary).text_color(t.primary_foreground))
                         .when(path, |d| d.child(FileIcon::file(&label)))
                         .when_some(icon, |d, icon| {

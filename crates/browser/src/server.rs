@@ -472,6 +472,14 @@ mod unix {
                 assert!(!rep.ok && rep.error.as_deref() == Some("Not a request."));
             }
 
+            // Wait for Step 4's worker permit to drop before filling all `max_concurrent` slots.
+            let pre_deadline = std::time::Instant::now() + Duration::from_secs(2);
+            while inflight.load(Ordering::Acquire) != 0 && std::time::Instant::now() < pre_deadline
+            {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert_eq!(inflight.load(Ordering::Acquire), 0);
+
             // 5. Concurrency cap (max_concurrent = 2): third concurrent request gets busy reply,
             // and once the held slots finish, new requests work again.
             let mut holders = Vec::new();

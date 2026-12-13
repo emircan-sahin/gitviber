@@ -31,6 +31,15 @@ pub const BOTTOM_BASE_SHARE: f32 = 0.35;
 pub const BOTTOM_MIN: f32 = 100.;
 /// The code view keeps at least this above the terminal.
 pub const EDITOR_MIN: f32 = 120.;
+/// Width limits when the terminal is docked on the Left or Right side of the center area.
+pub const TERMINAL_SIDE: Limits = Limits {
+    base: 420.,
+    min: 240.,
+    max_share: 0.60,
+};
+/// Minimum share for either side of a center split (Primary vs Secondary).
+pub const SPLIT_MIN_RATIO: f32 = 0.20;
+pub const SPLIT_MAX_RATIO: f32 = 0.80;
 
 impl Limits {
     fn clamp(self, size: f32, total: f32) -> f32 {
@@ -53,6 +62,7 @@ pub fn saved(mut sizes: PanelSizes) -> PanelSizes {
         &mut sizes.left.size,
         &mut sizes.right.size,
         &mut sizes.bottom.size,
+        &mut sizes.terminal_side.size,
     ] {
         *size = size.filter(|s| s.is_finite() && *s > 0.);
     }
@@ -121,6 +131,23 @@ pub fn fit_bottom(total: f32, want: f32) -> f32 {
     want.clamp(BOTTOM_MIN, max)
 }
 
+/// The terminal's width when docked to the Left or Right inside a center span `total` wide.
+pub fn fit_terminal_side(total: f32, want: Option<f32>) -> f32 {
+    let base = want.unwrap_or(TERMINAL_SIDE.base);
+    let max = (total - CENTER_MIN.min(total * 0.45))
+        .min(total * TERMINAL_SIDE.max_share)
+        .max(TERMINAL_SIDE.min);
+    base.clamp(TERMINAL_SIDE.min, max)
+}
+
+/// Clamps the Primary share of a split center area.
+pub fn fit_split_ratio(ratio: Option<f32>) -> f32 {
+    ratio
+        .filter(|r| r.is_finite())
+        .unwrap_or(0.5)
+        .clamp(SPLIT_MIN_RATIO, SPLIT_MAX_RATIO)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -154,6 +181,7 @@ mod tests {
             left: stored(-50.),
             right: stored(0.),
             bottom: stored(f32::NAN),
+            ..PanelSizes::default()
         });
         assert_eq!(
             (s.left.size, s.right.size, s.bottom.size),
@@ -198,6 +226,7 @@ mod tests {
                 left: stored(size),
                 right: stored(size),
                 bottom: stored(size),
+                ..PanelSizes::default()
             });
             for total in [900., 1200., 1480., 3008., 6000.] {
                 let (l, r) = fit_sides(total, Some(s.left.size), Some(s.right.size));

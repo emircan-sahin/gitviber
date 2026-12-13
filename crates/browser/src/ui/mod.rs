@@ -14,8 +14,60 @@ pub mod tab;
 mod tests;
 pub mod url;
 
-pub use agents::{open_new_tab, SkillStatus};
+pub use agents::{open_new_tab, register_popout_tab, unregister_popout_tab, SkillStatus};
 pub use tab::{BrowserTab, Saved};
+
+/// Tracks page ids explicitly closed via `close_page` so a subsequent `BrowserTab::released`
+/// does not call `crate::hide` (or double-close) on a page that is already gone.
+#[derive(Default)]
+struct ExplicitlyClosed(std::collections::VecDeque<String>);
+
+impl gpui::Global for ExplicitlyClosed {}
+
+pub(super) fn take_explicitly_closed(id: &str, cx: &mut App) -> bool {
+    if !cx.has_global::<ExplicitlyClosed>() {
+        return false;
+    }
+    let list = &mut cx.global_mut::<ExplicitlyClosed>().0;
+    if let Some(pos) = list.iter().position(|x| x == id) {
+        list.remove(pos);
+        true
+    } else {
+        false
+    }
+}
+
+/// Clears the tab's placement record and detaches its native view from the previous window when
+/// moving a live BrowserTab to another window (Pop-Out / Dock-Back), preventing ghost layers and
+/// stale firstResponder focus without reloading or parking the page.
+pub fn detach_from_window(tab_key: &str, cx: &mut App) {
+    if let Some(id) = tab_key.strip_prefix("browser::") {
+        placer::forget(id, cx);
+        crate::detach(id);
+    }
+}
+
+/// Explicitly closes the native browser page for `tab_key` (`browser::<id>`) and removes it from
+/// `Hub`, preventing a subsequent drop of its `BrowserTab` from calling `crate::hide` (e.g. when a
+/// popped-out browser tab is closed after the main window switched to another project). No-op for
+/// non-browser tab keys.
+pub fn close_page(tab_key: &str, cx: &mut App) {
+    let Some(id) = tab_key.strip_prefix("browser::") else {
+        return;
+    };
+    placer::forget(id, cx);
+    crate::close(id);
+    if let Some(hub) = hub::Hub::global(cx) {
+        hub.update(cx, |hub, _| hub.forget(id));
+    }
+    let list = &mut cx.default_global::<ExplicitlyClosed>().0;
+    if !list.iter().any(|x| x == id) {
+        if list.len() >= 64 {
+            list.pop_front();
+        }
+        list.push_back(id.to_string());
+    }
+}
 
 use gitviber_ui::actions::browser as act;
 use gitviber_ui::workspace::{

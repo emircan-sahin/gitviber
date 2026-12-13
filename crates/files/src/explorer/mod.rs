@@ -604,9 +604,10 @@ impl ExplorerPanel {
             .unwrap_or(0);
         let offset = self.scroll.0.borrow().base_handle.offset();
         let origin = self.scroll.0.borrow().base_handle.bounds().origin;
+        let row_h = cx.app_theme().scaled(ROW_HEIGHT);
         let position = gpui_kit::point(
             origin.x + px(24.),
-            origin.y + offset.y + px(ROW_HEIGHT * (at as f32 + 1.)),
+            origin.y + offset.y + row_h * (at as f32 + 1.),
         );
         let me = cx.weak_entity();
         window.defer(cx, move |window, cx| {
@@ -773,7 +774,8 @@ impl ExplorerPanel {
         let cur = self.selected.as_ref().and_then(|s| self.row_index(s));
         if matches!(ks.key.as_str(), "pageup" | "pagedown") && !self.rows.is_empty() {
             cx.stop_propagation();
-            let page = ((f32::from(self.list_height.get()) / ROW_HEIGHT) as isize - 1).max(1);
+            let row_h = f32::from(cx.app_theme().scaled(ROW_HEIGHT));
+            let page = ((f32::from(self.list_height.get()) / row_h) as isize - 1).max(1);
             let at = cur.map_or(0, |c| c as isize);
             let to = if ks.key == "pageup" {
                 at - page
@@ -1596,10 +1598,11 @@ impl ExplorerPanel {
             .gap(px(6.))
             // The whole row is the target and the hover, not just its name.
             .w_full()
-            .h(px(ROW_HEIGHT))
+            .h(t.scaled(ROW_HEIGHT))
+            .overflow_hidden()
             .pl(px(pad))
             .pr_2()
-            .text_size(px(12.))
+            .text_size(t.ui_text())
             .children(guides);
         let Some(node) = node else {
             let Item::NewInput { is_dir, .. } = item else {

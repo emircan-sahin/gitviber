@@ -272,9 +272,9 @@ impl Render for FindBar {
             ))
             .child(
                 div()
-                    .min_w(px(64.))
+                    .min_w(t.scaled(64.))
                     .text_right()
-                    .text_size(px(11.))
+                    .text_size(gpui_kit::rems(0.6875))
                     .text_color(if bad { t.destructive } else { t.subtle })
                     .child(count),
             )

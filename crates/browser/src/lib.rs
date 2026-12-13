@@ -50,9 +50,9 @@ pub use macos::{
     agent_picture, agent_playing, agent_pointer, agent_ptys, agent_running, agent_set_cookies,
     agent_shown, agent_stitch, agent_tab, agent_tabs, agent_text, agent_upload, agent_upload_done,
     agent_users, appearance, attach_window, cancel_download, clear_data, close, close_all,
-    close_root, configure, console_clear, console_entries, create, find, focus, go, hide, inspect,
-    keep_data_in_memory, key_to_page, navigate, network_log, page_device, pick, place, reader_mode,
-    reader_style, set_agent, snapshot, snapshot_then, zoom,
+    close_root, configure, console_clear, console_entries, create, detach, find, focus, go, hide,
+    inspect, keep_data_in_memory, key_to_page, navigate, network_log, page_device, pick, place,
+    reader_mode, reader_style, set_agent, snapshot, snapshot_then, zoom,
 };
 #[cfg(target_os = "macos")]
 pub(crate) use macos::{agent_handoff, agent_open_session_tab};
@@ -64,9 +64,9 @@ pub use platform::{
     agent_picture, agent_playing, agent_pointer, agent_ptys, agent_running, agent_set_cookies,
     agent_shown, agent_stitch, agent_tab, agent_tabs, agent_text, agent_upload, agent_upload_done,
     agent_users, appearance, attach_window, cancel_download, clear_data, close, close_all,
-    close_root, configure, console_clear, console_entries, create, find, focus, go, hide, inspect,
-    keep_data_in_memory, key_to_page, navigate, network_log, page_device, pick, place, reader_mode,
-    reader_style, set_agent, snapshot, snapshot_then, zoom,
+    close_root, configure, console_clear, console_entries, create, detach, find, focus, go, hide,
+    inspect, keep_data_in_memory, key_to_page, navigate, network_log, page_device, pick, place,
+    reader_mode, reader_style, set_agent, snapshot, snapshot_then, zoom,
 };
 #[cfg(not(target_os = "macos"))]
 pub(crate) use platform::{agent_handoff, agent_open_session_tab};
@@ -473,6 +473,7 @@ mod other {
     pub fn page_device(_: &str) -> Option<super::Emulated> {
         None
     }
+    pub fn detach(_: &str) {}
     pub fn hide(_: &str, _: bool) {}
     pub fn attach_window(_: std::ptr::NonNull<std::ffi::c_void>) {}
     pub fn keep_data_in_memory() {}

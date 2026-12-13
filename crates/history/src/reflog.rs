@@ -161,7 +161,8 @@ impl Render for Reflog {
                                 div()
                                     .id(("entry", i))
                                     .flex()
-                                    .h(px(32.))
+                                    .h(t.scaled(32.))
+                                    .overflow_hidden()
                                     .items_center()
                                     .gap_2()
                                     .px_3()
@@ -184,8 +185,9 @@ impl Render for Reflog {
                                     }))
                                     .child(
                                         div()
-                                            .w(px(64.))
+                                            .w(t.scaled(64.))
                                             .flex_none()
+                                            .whitespace_nowrap()
                                             .font_family(t.fonts.code.clone())
                                             .text_size(rems(0.6875))
                                             .text_color(t.subtle)
@@ -195,8 +197,9 @@ impl Render for Reflog {
                                         div()
                                             .flex_1()
                                             .min_w_0()
+                                            .whitespace_nowrap()
                                             .truncate()
-                                            .child(e.message.clone()),
+                                            .child(gitviber_ui::widgets::single_line(&e.message)),
                                     )
                                     .when(!hot, |d| {
                                         d.child(

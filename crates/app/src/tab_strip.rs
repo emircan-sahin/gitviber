@@ -3,10 +3,12 @@
 //! one tab stop, the active tab its focused one.
 
 use gitviber_ui::actions::{browser, file, tab};
+use gitviber_ui::state::SplitAxis;
 use gitviber_ui::widgets::{FileIcon, drag_chip, drop_edge, drop_line};
 use gitviber_ui::workspace::{Selection, TabIcon, Workspace, page_host, selection_path};
 use gitviber_ui::{ActiveAppTheme, AppTheme};
 use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::{
@@ -19,10 +21,29 @@ pub const TAB_STRIP_HEIGHT: f32 = 36.;
 /// A tab is at most 260 wide; past this its title ellipsizes too, so a detail can still show.
 const TITLE_MAX: f32 = 170.;
 
+#[derive(Default)]
+struct TabDragActive(bool);
+
+impl gpui_kit::Global for TabDragActive {}
+
+/// True only while a `DraggedTab` drag is actively in progress (never for divider resizes or
+/// terminal pane drags), so center split drop zones never cover a live `BrowserTab` during resizes.
+pub(crate) fn is_dragging_tab(cx: &mut App) -> bool {
+    if !cx.has_active_drag() {
+        if cx.has_global::<TabDragActive>() {
+            cx.global_mut::<TabDragActive>().0 = false;
+        }
+        return false;
+    }
+    cx.try_global::<TabDragActive>().is_some_and(|d| d.0)
+}
+
 /// A tab being dragged, drawn under the pointer as its title.
 #[derive(Clone)]
-struct DraggedTab {
-    index: usize,
+pub(crate) struct DraggedTab {
+    pub index: usize,
+    pub key: SharedString,
+    pub from_secondary: bool,
     title: SharedString,
 }
 
@@ -193,6 +214,7 @@ fn tab_menu(
     };
     if let Selection::Browser { url, .. } = selection {
         let ws = workspace.clone();
+        let reload_key = key.clone();
         let url = url.clone();
         let has_host = !page_host(&url).is_empty();
         return menu
@@ -203,8 +225,7 @@ fn tab_menu(
                     .on_click(move |_, window, cx| {
                         let tab = ws.upgrade().and_then(|ws| {
                             ws.read(cx)
-                                .tabs()
-                                .active()
+                                .find_tab(&reload_key)
                                 .and_then(|t| t.item.focus_handle(cx))
                         });
                         if let Some(tab) = tab {
@@ -320,7 +341,7 @@ pub fn tab_strip(
                 .h_full()
                 .pl_3()
                 .pr(px(6.))
-                .max_w(px(260.))
+                .max_w(t.scaled(260.))
                 .border_r_1()
                 .border_color(t.border)
                 .cursor_pointer()
@@ -356,7 +377,8 @@ pub fn tab_strip(
                 .child(
                     div()
                         .flex_shrink_0()
-                        .max_w(px(TITLE_MAX))
+                        .max_w(t.scaled(TITLE_MAX))
+                        .whitespace_nowrap()
                         .truncate()
                         .text_size(rems(0.8125))
                         .when(is_active, |d| d.font_weight(t.medium()))
@@ -367,6 +389,7 @@ pub fn tab_strip(
                     d.child(
                         div()
                             .min_w_0()
+                            .whitespace_nowrap()
                             .truncate()
                             .text_size(rems(0.6875))
                             .text_color(t.subtle)
@@ -377,6 +400,7 @@ pub fn tab_strip(
                     d.child(
                         div()
                             .min_w_0()
+                            .whitespace_nowrap()
                             .truncate()
                             .font_family(t.fonts.code.clone())
                             .text_size(rems(0.6875))
@@ -389,7 +413,7 @@ pub fn tab_strip(
                         div()
                             .id(("tab-close", i))
                             .flex_none()
-                            .size(px(18.))
+                            .size(t.scaled(18.))
                             .cursor_pointer()
                             .flex()
                             .items_center()
@@ -436,18 +460,45 @@ pub fn tab_strip(
                 .on_mouse_down(MouseButton::Right, move |_, window, cx| {
                     ws_menu.update(cx, |ws, cx| ws.activate_tab(&key_menu, window, cx));
                 })
-                .on_drag(DraggedTab { index: i, title }, |tab, _, _, cx| {
-                    cx.new(|_| tab.clone())
-                })
+                .on_drag(
+                    DraggedTab {
+                        index: i,
+                        key: key.clone(),
+                        from_secondary: false,
+                        title,
+                    },
+                    |tab, _, _, cx| {
+                        cx.default_global::<TabDragActive>().0 = true;
+                        cx.new(|_| tab.clone())
+                    },
+                )
                 // A line on the edge it lands beside: a tint would read as "onto this tab".
-                .drag_over::<DraggedTab>(move |s, tab, _, cx| match drop_edge(tab.index, i) {
-                    Some(right) => drop_line(s, right, cx.app_theme().primary),
-                    None => s,
+                .drag_over::<DraggedTab>(move |s, tab, _, cx| {
+                    if tab.from_secondary {
+                        s.bg(cx.app_theme().primary.opacity(0.14))
+                    } else {
+                        match drop_edge(tab.index, i) {
+                            Some(right) => drop_line(s, right, cx.app_theme().primary),
+                            None => s,
+                        }
+                    }
                 })
-                .on_drop(move |dragged: &DraggedTab, _, cx| {
-                    ws_drop.update(cx, |ws, cx| ws.move_tab(dragged.index, i, cx));
+                .on_drop(move |dragged: &DraggedTab, window, cx| {
+                    if dragged.from_secondary {
+                        ws_drop.update(cx, |ws, cx| {
+                            ws.move_tab_to_primary(&dragged.key, window, cx);
+                        });
+                    } else {
+                        ws_drop.update(cx, |ws, cx| ws.move_tab(dragged.index, i, cx));
+                    }
                 })
                 .context_menu(move |menu, _, _| {
+                    let ws_split_r = ws_items.clone();
+                    let ws_split_b = ws_items.clone();
+                    let ws_pop = ws_items.clone();
+                    let key_r = key.clone();
+                    let key_b = key.clone();
+                    let key_pop = key.clone();
                     let menu = menu
                         .menu_with_disabled("Close", Box::new(tab::Close), !closable)
                         .menu_with_disabled("Close Others", Box::new(tab::CloseOthers), !has_others)
@@ -461,12 +512,56 @@ pub fn tab_strip(
                             Box::new(tab::CloseRight),
                             !has_right,
                         )
-                        .menu_with_disabled("Close All", Box::new(tab::CloseAll), !has_all);
+                        .menu_with_disabled("Close All", Box::new(tab::CloseAll), !has_all)
+                        .separator()
+                        .item(
+                            PopupMenuItem::new("Split Right")
+                                .icon(IconName::Columns2)
+                                .on_click(move |_, window, cx| {
+                                    let _ = ws_split_r.update(cx, |ws, cx| {
+                                        ws.move_tab_to_secondary(
+                                            &key_r,
+                                            Some(SplitAxis::Right),
+                                            window,
+                                            cx,
+                                        );
+                                    });
+                                }),
+                        )
+                        .item(
+                            PopupMenuItem::new("Split Down")
+                                .icon(IconName::Rows2)
+                                .on_click(move |_, window, cx| {
+                                    let _ = ws_split_b.update(cx, |ws, cx| {
+                                        ws.move_tab_to_secondary(
+                                            &key_b,
+                                            Some(SplitAxis::Bottom),
+                                            window,
+                                            cx,
+                                        );
+                                    });
+                                }),
+                        )
+                        .item(
+                            PopupMenuItem::new("Pop Out to Window")
+                                .icon(IconName::SquareArrowOutUpRight)
+                                .on_click(move |_, window, cx| {
+                                    if let Some(ws) = ws_pop.upgrade() {
+                                        crate::popout_tab::open(
+                                            key_pop.clone(),
+                                            &ws,
+                                            window.window_handle(),
+                                            cx,
+                                        );
+                                    }
+                                }),
+                        );
                     tab_menu(menu, preview, selection.as_ref(), &ws_items, &key)
                 })
         },
     );
     let (ws_keys, scroll) = (workspace.downgrade(), keys.scroll.clone());
+    let ws_tail_drop = workspace.clone();
     div()
         .id("tab-strip")
         .key_context("TabStrip")
@@ -477,13 +572,415 @@ pub fn tab_strip(
         })
         .flex()
         .flex_none()
-        .h(px(TAB_STRIP_HEIGHT))
+        .h(t.scaled(TAB_STRIP_HEIGHT))
         .w_full()
         .bg(t.chrome(t.panel))
         .overflow_x_scroll()
         .children(tabs)
-        // The strip's bottom line, past the tabs: the open tab's would cut it.
-        .child(div().flex_1().h_full().border_b_1().border_color(t.border))
+        // The strip's bottom line, past the tabs: also accepts tabs dragged back from Secondary.
+        .child(
+            div()
+                .id("tab-strip-tail")
+                .flex_1()
+                .h_full()
+                .border_b_1()
+                .border_color(t.border)
+                .drag_over::<DraggedTab>(move |s, dragged, _, cx| {
+                    if dragged.from_secondary {
+                        s.bg(cx.app_theme().primary.opacity(0.14))
+                    } else {
+                        s
+                    }
+                })
+                .on_drop(move |dragged: &DraggedTab, window, cx| {
+                    if dragged.from_secondary {
+                        ws_tail_drop.update(cx, |ws, cx| {
+                            ws.move_tab_to_primary(&dragged.key, window, cx);
+                        });
+                    }
+                }),
+        )
+        .into_any_element()
+}
+
+/// Indices into `ws.secondary_tabs().tabs()` of the tabs the secondary strip shows.
+pub fn visible_secondary_tabs(ws: &Workspace, cx: &App) -> Vec<usize> {
+    ws.secondary_tabs()
+        .tabs()
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| !e.item.hidden(cx))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// The secondary split pane's tab strip: shows split tabs, accepts drops from Primary, and offers
+/// one-click axis flip and merge-back-to-main controls.
+pub fn secondary_tab_strip(
+    workspace: &Entity<Workspace>,
+    _window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let t = cx.app_theme().clone();
+    let ws = workspace.read(cx);
+    let active = ws.secondary_tabs().active_index();
+    let axis = ws.split_axis();
+    let entries: Vec<_> = ws
+        .secondary_tabs()
+        .tabs()
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| !e.item.hidden(cx))
+        .map(|(i, e)| {
+            (
+                i,
+                e.key.clone(),
+                e.item.title(cx),
+                e.item.icon(cx),
+                e.item.tooltip(cx),
+                e.item.closable(cx),
+                e.item.is_dirty(cx),
+                e.item.selection().cloned(),
+            )
+        })
+        .collect();
+    let tabs = entries.into_iter().map(
+        |(i, key, title, tab_icon, tooltip, closable, dirty, selection)| {
+            let is_active = active == Some(i);
+            let ws_click = workspace.clone();
+            let ws_close = workspace.clone();
+            let ws_middle = workspace.clone();
+            let ws_drop = workspace.clone();
+            let ws_menu = workspace.clone();
+            let ws_items = workspace.downgrade();
+            let key_click = key.clone();
+            let key_close = key.clone();
+            let key_middle = key.clone();
+            let key_menu = key.clone();
+            let close_color = if is_active {
+                t.muted_foreground
+            } else {
+                t.subtle
+            };
+            div()
+                .id(("sec-tab", i))
+                .group("sec-tab")
+                .relative()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(6.))
+                .h_full()
+                .pl_3()
+                .pr(px(6.))
+                .max_w(t.scaled(240.))
+                .border_r_1()
+                .border_color(t.border)
+                .cursor_pointer()
+                .text_color(if is_active {
+                    t.foreground
+                } else {
+                    t.muted_foreground
+                })
+                .when(is_active, |d| d.bg(t.code(t.background)))
+                .when(!is_active, |d| {
+                    d.border_b_1()
+                        .hover(|s| s.bg(t.hover).text_color(t.foreground))
+                })
+                .when(is_active, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right_0()
+                            .h(px(2.))
+                            .bg(t.primary),
+                    )
+                })
+                .children(icon(tab_icon, &t))
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .max_w(t.scaled(TITLE_MAX))
+                        .whitespace_nowrap()
+                        .truncate()
+                        .text_size(rems(0.8125))
+                        .when(is_active, |d| d.font_weight(t.medium()))
+                        .child(title.clone()),
+                )
+                .when(closable, |d| {
+                    d.child(
+                        div()
+                            .id(("sec-tab-close", i))
+                            .flex_none()
+                            .size(t.scaled(18.))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(3.))
+                            .hover(|s| s.bg(t.active))
+                            .text_color(close_color)
+                            .child(if dirty {
+                                div()
+                                    .size(px(7.))
+                                    .rounded_full()
+                                    .bg(t.muted_foreground)
+                                    .into_any_element()
+                            } else {
+                                Icon::new(IconName::X).xsmall().into_any_element()
+                            })
+                            .when(!is_active && !dirty, |d| {
+                                d.invisible().group_hover("sec-tab", |s| s.visible())
+                            })
+                            .on_click(move |_, _, cx| {
+                                cx.stop_propagation();
+                                ws_close
+                                    .update(cx, |ws, cx| ws.close_secondary_tab(&key_close, cx));
+                            }),
+                    )
+                })
+                .when_some(tooltip, |d, tip| {
+                    d.tooltip(move |window, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+                    })
+                })
+                .on_click(move |_, window, cx| {
+                    ws_click.update(cx, |ws, cx| {
+                        ws.activate_secondary_tab(&key_click, window, cx)
+                    });
+                })
+                .on_mouse_down(MouseButton::Middle, move |_, _, cx| {
+                    if closable {
+                        ws_middle.update(cx, |ws, cx| ws.close_secondary_tab(&key_middle, cx));
+                    }
+                })
+                .on_mouse_down(MouseButton::Right, move |_, window, cx| {
+                    ws_menu.update(cx, |ws, cx| {
+                        ws.activate_secondary_tab(&key_menu, window, cx)
+                    });
+                })
+                .on_drag(
+                    DraggedTab {
+                        index: i,
+                        key: key.clone(),
+                        from_secondary: true,
+                        title,
+                    },
+                    |tab, _, _, cx| {
+                        cx.default_global::<TabDragActive>().0 = true;
+                        cx.new(|_| tab.clone())
+                    },
+                )
+                .drag_over::<DraggedTab>(move |s, dragged, _, cx| {
+                    if !dragged.from_secondary {
+                        s.bg(cx.app_theme().primary.opacity(0.14))
+                    } else {
+                        match drop_edge(dragged.index, i) {
+                            Some(right) => drop_line(s, right, cx.app_theme().primary),
+                            None => s,
+                        }
+                    }
+                })
+                .on_drop(move |dragged: &DraggedTab, window, cx| {
+                    if !dragged.from_secondary {
+                        ws_drop.update(cx, |ws, cx| {
+                            ws.move_tab_to_secondary(&dragged.key, None, window, cx);
+                        });
+                    } else {
+                        ws_drop.update(cx, |ws, cx| ws.move_secondary_tab(dragged.index, i, cx));
+                    }
+                })
+                .context_menu(move |menu, _, _| {
+                    let ws_main = ws_items.clone();
+                    let ws_swap = ws_items.clone();
+                    let ws_flip = ws_items.clone();
+                    let ws_pop = ws_items.clone();
+                    let ws_close_this = ws_items.clone();
+                    let key_main = key.clone();
+                    let key_pop = key.clone();
+                    let key_close_this = key.clone();
+                    let next_axis = match axis {
+                        SplitAxis::Right => SplitAxis::Bottom,
+                        SplitAxis::Bottom => SplitAxis::Right,
+                    };
+                    let flip_label = match axis {
+                        SplitAxis::Right => "Move Split to Bottom",
+                        SplitAxis::Bottom => "Move Split to Right",
+                    };
+                    let menu = menu
+                        .item(
+                            PopupMenuItem::new("Move to Main Area")
+                                .icon(IconName::ArrowLeft)
+                                .on_click(move |_, window, cx| {
+                                    let _ = ws_main.update(cx, |ws, cx| {
+                                        ws.move_tab_to_primary(&key_main, window, cx);
+                                    });
+                                }),
+                        )
+                        .item(
+                            PopupMenuItem::new("Swap Sides")
+                                .icon(IconName::ArrowLeftRight)
+                                .on_click(move |_, window, cx| {
+                                    let _ = ws_swap.update(cx, |ws, cx| {
+                                        ws.swap_center_panes(window, cx);
+                                    });
+                                }),
+                        )
+                        .item(
+                            PopupMenuItem::new(flip_label)
+                                .icon(match next_axis {
+                                    SplitAxis::Right => IconName::Columns2,
+                                    SplitAxis::Bottom => IconName::Rows2,
+                                })
+                                .on_click(move |_, _, cx| {
+                                    let _ = ws_flip.update(cx, |ws, cx| {
+                                        ws.set_split_axis(next_axis, cx);
+                                    });
+                                }),
+                        )
+                        .item(
+                            PopupMenuItem::new("Pop Out to Window")
+                                .icon(IconName::SquareArrowOutUpRight)
+                                .on_click(move |_, window, cx| {
+                                    if let Some(ws) = ws_pop.upgrade() {
+                                        crate::popout_tab::open(
+                                            key_pop.clone(),
+                                            &ws,
+                                            window.window_handle(),
+                                            cx,
+                                        );
+                                    }
+                                }),
+                        )
+                        .separator()
+                        .item(PopupMenuItem::new("Close").disabled(!closable).on_click(
+                            move |_, _, cx| {
+                                let _ = ws_close_this.update(cx, |ws, cx| {
+                                    ws.close_secondary_tab(&key_close_this, cx);
+                                });
+                            },
+                        ));
+                    tab_menu(menu, false, selection.as_ref(), &ws_items, &key)
+                })
+        },
+    );
+    let ws_tail_drop = workspace.clone();
+    let ws_swap_btn = workspace.clone();
+    let ws_flip_btn = workspace.clone();
+    let ws_pop_btn = workspace.clone();
+    let ws_merge_btn = workspace.clone();
+    let sec_active_key = workspace.read(cx).secondary_tabs().active_key().cloned();
+    let next_axis = match axis {
+        SplitAxis::Right => SplitAxis::Bottom,
+        SplitAxis::Bottom => SplitAxis::Right,
+    };
+    let (flip_icon, flip_tip) = match axis {
+        SplitAxis::Right => (IconName::Rows2, "Stack split below"),
+        SplitAxis::Bottom => (IconName::Columns2, "Place split side by side"),
+    };
+    div()
+        .id("secondary-tab-strip")
+        .flex()
+        .flex_none()
+        .items_center()
+        .h(t.scaled(TAB_STRIP_HEIGHT))
+        .overflow_hidden()
+        .w_full()
+        .bg(t.chrome(t.panel))
+        .child(
+            div()
+                .id("secondary-tabs-scroll")
+                .flex()
+                .flex_1()
+                .h_full()
+                .min_w_0()
+                .overflow_x_scroll()
+                .children(tabs)
+                .child(
+                    div()
+                        .id("secondary-tab-strip-tail")
+                        .flex_1()
+                        .h_full()
+                        .border_b_1()
+                        .border_color(t.border)
+                        .drag_over::<DraggedTab>(move |s, dragged, _, cx| {
+                            if !dragged.from_secondary {
+                                s.bg(cx.app_theme().primary.opacity(0.14))
+                            } else {
+                                s
+                            }
+                        })
+                        .on_drop(move |dragged: &DraggedTab, window, cx| {
+                            if !dragged.from_secondary {
+                                ws_tail_drop.update(cx, |ws, cx| {
+                                    ws.move_tab_to_secondary(&dragged.key, None, window, cx);
+                                });
+                            }
+                        }),
+                ),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .h_full()
+                .px_1()
+                .gap_0p5()
+                .border_b_1()
+                .border_color(t.border)
+                .child(
+                    Button::new("sec-swap-sides")
+                        .ghost()
+                        .xsmall()
+                        .icon(Icon::new(IconName::ArrowLeftRight))
+                        .tooltip("Swap primary and split panes")
+                        .on_click(move |_, window, cx| {
+                            ws_swap_btn.update(cx, |ws, cx| ws.swap_center_panes(window, cx));
+                        }),
+                )
+                .child(
+                    Button::new("sec-flip-axis")
+                        .ghost()
+                        .xsmall()
+                        .icon(Icon::new(flip_icon))
+                        .tooltip(flip_tip)
+                        .on_click(move |_, _, cx| {
+                            ws_flip_btn.update(cx, |ws, cx| ws.set_split_axis(next_axis, cx));
+                        }),
+                )
+                .when_some(sec_active_key, |d, key| {
+                    d.child(
+                        Button::new("sec-pop-out")
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(IconName::SquareArrowOutUpRight))
+                            .tooltip("Pop out active split tab to its own window")
+                            .on_click(move |_, window, cx| {
+                                crate::popout_tab::open(
+                                    key.clone(),
+                                    &ws_pop_btn,
+                                    window.window_handle(),
+                                    cx,
+                                );
+                            }),
+                    )
+                })
+                .child(
+                    Button::new("sec-merge-main")
+                        .ghost()
+                        .xsmall()
+                        .icon(Icon::new(IconName::ArrowLeft))
+                        .tooltip("Move all split tabs back to main area")
+                        .on_click(move |_, window, cx| {
+                            ws_merge_btn.update(cx, |ws, cx| {
+                                ws.move_all_secondary_to_primary(window, cx);
+                            });
+                        }),
+                ),
+        )
         .into_any_element()
 }
 

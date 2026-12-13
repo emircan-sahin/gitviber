@@ -369,9 +369,10 @@ impl CompareView {
         div()
             .id(id)
             .flex()
-            .h(px(28.))
-            .max_w(px(320.))
+            .h(t.scaled(28.))
+            .max_w(t.scaled(320.))
             .min_w_0()
+            .overflow_hidden()
             .items_center()
             .gap(px(6.))
             .px_2()
@@ -391,6 +392,8 @@ impl CompareView {
             .child(Icon::new(icon).small().text_color(t.primary))
             .child(
                 div()
+                    .min_w_0()
+                    .whitespace_nowrap()
                     .truncate()
                     .font_family(t.fonts.code.clone())
                     .text_size(rems(0.75))
@@ -428,7 +431,7 @@ impl CompareView {
             .flex()
             .flex_none()
             .flex_wrap()
-            .min_h(px(36.))
+            .min_h(t.scaled(36.))
             .items_center()
             .gap_2()
             .py_1()
@@ -696,19 +699,20 @@ impl Render for CompareView {
                                         div()
                                             .flex()
                                             .flex_none()
-                                            .h(px(32.))
+                                            .h(t.scaled(32.))
+                                            .overflow_hidden()
                                             .items_center()
                                             .gap_2()
                                             .px_3()
                                             .border_b_1()
                                             .border_color(t.border)
-                                            .child(div().flex().gap_px().p_px().rounded(px(6.)).bg(t.elevated).child(seg("ahead", format!("Ahead {}", c.ahead), Side::Ahead, cx)).child(seg(
+                                            .child(div().flex().flex_none().gap_px().p_px().rounded(px(6.)).bg(t.elevated).child(seg("ahead", format!("Ahead {}", c.ahead), Side::Ahead, cx)).child(seg(
                                                 "behind",
                                                 format!("Behind {}", c.behind),
                                                 Side::Behind,
                                                 cx,
                                             )))
-                                            .child(div().min_w_0().truncate().text_size(rems(0.6875)).text_color(t.subtle).child(match side {
+                                            .child(div().min_w_0().whitespace_nowrap().truncate().text_size(rems(0.6875)).text_color(t.subtle).child(match side {
                                                 Side::Ahead => format!("in {h}, not {b}"),
                                                 Side::Behind => format!("in {b}, not {h}"),
                                             })),
@@ -725,15 +729,16 @@ impl Render for CompareView {
                                         div()
                                             .flex()
                                             .flex_none()
-                                            .h(px(32.))
+                                            .h(t.scaled(32.))
+                                            .overflow_hidden()
                                             .items_center()
                                             .gap_2()
                                             .px_3()
                                             .text_size(rems(0.65625))
                                             .text_color(t.subtle)
-                                            .child(div().font_weight(t.semibold()).child("CHANGED FILES"))
-                                            .child(div().font_family(t.fonts.code.clone()).text_color(t.muted_foreground).child(c.files.len().to_string()))
-                                            .child(div().min_w_0().truncate().text_size(rems(0.6875)).child(between)),
+                                            .child(div().flex_none().font_weight(t.semibold()).child("CHANGED FILES"))
+                                            .child(div().flex_none().font_family(t.fonts.code.clone()).text_color(t.muted_foreground).child(c.files.len().to_string()))
+                                            .child(div().min_w_0().whitespace_nowrap().truncate().text_size(rems(0.6875)).child(between)),
                                     )
                                     .child(div().flex_1().min_h_0().child(self.files.clone())),
                             ),

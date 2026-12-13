@@ -454,7 +454,7 @@ impl TabItem for BrowserTab {
 }
 
 impl BrowserTab {
-    fn address_bar(&mut self, t: &AppTheme, cx: &mut Context<Self>) -> AnyElement {
+    fn address_bar(&mut self, t: &AppTheme, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let state = self.state(cx).cloned();
         let current = self.current_url(cx);
         let can_back = state.as_ref().is_some_and(|s| s.can_back);
@@ -589,7 +589,8 @@ impl BrowserTab {
         let width = relative(progress.max(0.05) as f32);
         h_flex()
             .relative()
-            .h(px(34.))
+            .h(t.scaled(34.))
+            .overflow_hidden()
             .flex_none()
             .px(px(6.))
             .gap(px(2.))
@@ -625,8 +626,10 @@ impl BrowserTab {
             .when(self.invalid, |bar| {
                 bar.child(
                     div()
+                        .flex_none()
                         .mr(px(4.))
-                        .text_size(px(11.5))
+                        .whitespace_nowrap()
+                        .text_size(gpui::rems(0.71875))
                         .text_color(t.destructive)
                         .child("Not an address"),
                 )
@@ -695,6 +698,73 @@ impl BrowserTab {
             )
             .child(sessions_menu)
             .child(ports_menu)
+            .when_some(self.docked_workspace(window, cx), |bar, ws| {
+                let key: SharedString = self.key().into();
+                let in_secondary = ws.read(cx).secondary_tabs().get(&key).is_some();
+                let ws_weak = ws.downgrade();
+                bar.child(
+                    icon_button("browser-layout", IconName::Columns2, "Move browser tab")
+                        .dropdown_menu(move |menu, _, _| {
+                            let ws_r = ws_weak.clone();
+                            let ws_b = ws_weak.clone();
+                            let ws_m = ws_weak.clone();
+                            let k_r = key.clone();
+                            let k_b = key.clone();
+                            let k_m = key.clone();
+                            menu.label("Dock & Split")
+                                .item(
+                                    PopupMenuItem::new("Split Right")
+                                        .icon(IconName::Columns2)
+                                        .on_click(move |_, window, cx| {
+                                            let _ = ws_r.update(cx, |ws, cx| {
+                                                ws.move_tab_to_secondary(
+                                                    &k_r,
+                                                    Some(gitviber_ui::state::SplitAxis::Right),
+                                                    window,
+                                                    cx,
+                                                );
+                                            });
+                                        }),
+                                )
+                                .item(
+                                    PopupMenuItem::new("Split Down")
+                                        .icon(IconName::Rows2)
+                                        .on_click(move |_, window, cx| {
+                                            let _ = ws_b.update(cx, |ws, cx| {
+                                                ws.move_tab_to_secondary(
+                                                    &k_b,
+                                                    Some(gitviber_ui::state::SplitAxis::Bottom),
+                                                    window,
+                                                    cx,
+                                                );
+                                            });
+                                        }),
+                                )
+                                .when(in_secondary, |m| {
+                                    m.item(
+                                        PopupMenuItem::new("Move to Main Area")
+                                            .icon(IconName::ArrowLeft)
+                                            .on_click(move |_, window, cx| {
+                                                let _ = ws_m.update(cx, |ws, cx| {
+                                                    ws.move_tab_to_primary(&k_m, window, cx);
+                                                });
+                                            }),
+                                    )
+                                })
+                                .separator()
+                                .item(
+                                    PopupMenuItem::new("Pop Out to Window")
+                                        .icon(IconName::SquareArrowOutUpRight)
+                                        .on_click(|_, window, cx| {
+                                            window.dispatch_action(
+                                                Box::new(gitviber_ui::actions::tab::PopOut),
+                                                cx,
+                                            );
+                                        }),
+                                )
+                        }),
+                )
+            })
             .child(
                 icon_button("external", IconName::ExternalLink, "Open in Browser")
                     .disabled(current == BLANK)
@@ -757,7 +827,7 @@ impl BrowserTab {
         Some(
             h_flex()
                 .id("handoff-banner")
-                .min_h(px(36.))
+                .min_h(t.scaled(36.))
                 .flex_none()
                 .items_center()
                 .px(px(10.))
@@ -775,17 +845,19 @@ impl BrowserTab {
                         .child(
                             div()
                                 .min_w_0()
+                                .whitespace_nowrap()
                                 .truncate()
-                                .text_size(px(12.))
+                                .text_size(t.ui_text())
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(t.foreground)
-                                .child(headline),
+                                .child(gitviber_ui::widgets::single_line(&headline)),
                         )
                         .child(
                             div()
                                 .min_w_0()
+                                .whitespace_nowrap()
                                 .truncate()
-                                .text_size(px(11.))
+                                .text_size(gpui::rems(0.6875))
                                 .text_color(t.muted_foreground)
                                 .child(subtitle),
                         ),
@@ -872,7 +944,8 @@ impl BrowserTab {
         );
         Some(
             h_flex()
-                .h(px(30.))
+                .h(t.scaled(30.))
+                .overflow_hidden()
                 .flex_none()
                 .px(px(8.))
                 .gap(px(4.))
@@ -883,11 +956,11 @@ impl BrowserTab {
                     h_flex()
                         .gap(px(4.))
                         .font_family(t.fonts.code.clone())
-                        .text_size(px(11.5))
+                        .text_size(gpui::rems(0.71875))
                         .text_color(t.muted_foreground)
-                        .child(div().w(px(64.)).child(Input::new(&w).xsmall()))
+                        .child(div().w(t.scaled(64.)).child(Input::new(&w).xsmall()))
                         .child("×")
-                        .child(div().w(px(64.)).child(Input::new(&h).xsmall()))
+                        .child(div().w(t.scaled(64.)).child(Input::new(&h).xsmall()))
                 }))
                 .when(!responsive, |bar| {
                     bar.child(
@@ -904,19 +977,22 @@ impl BrowserTab {
                 .child(
                     div()
                         .px(px(4.))
+                        .whitespace_nowrap()
                         .font_family(t.fonts.code.clone())
-                        .text_size(px(11.5))
+                        .text_size(gpui::rems(0.71875))
                         .text_color(t.subtle)
                         .child(viewport),
                 )
                 .when(!self.dpr && device.dpr > 0.0, |bar| {
                     bar.child(
                         div()
+                            .flex_none()
                             .px(px(4.))
                             .rounded(px(3.))
                             .border_1()
                             .border_color(t.border)
-                            .text_size(px(10.))
+                            .whitespace_nowrap()
+                            .text_size(gpui::rems(0.625))
                             .text_color(t.subtle)
                             .child("DPR n/a"),
                     )
@@ -930,7 +1006,8 @@ impl BrowserTab {
         let missing = f.found == Some(false);
         Some(
             h_flex()
-                .h(px(32.))
+                .h(t.scaled(32.))
+                .overflow_hidden()
                 .flex_none()
                 .justify_end()
                 .px(px(8.))
@@ -952,12 +1029,14 @@ impl BrowserTab {
                         this.toggle_match_case(cx);
                     }
                 }))
-                .child(div().w(px(240.)).child(Input::new(&f.input).xsmall()))
+                .child(div().w(t.scaled(240.)).child(Input::new(&f.input).xsmall()))
                 .when(missing, |bar| {
                     bar.child(
                         div()
+                            .flex_none()
                             .px(px(4.))
-                            .text_size(px(11.5))
+                            .whitespace_nowrap()
+                            .text_size(gpui::rems(0.71875))
                             .text_color(t.destructive)
                             .child("No results"),
                     )
@@ -1004,10 +1083,11 @@ impl BrowserTab {
             };
             rows = rows.child(
                 h_flex()
-                    .h(px(26.))
+                    .h(t.scaled(26.))
+                    .overflow_hidden()
                     .px(px(12.))
                     .gap(px(8.))
-                    .text_size(px(12.))
+                    .text_size(t.ui_text())
                     .child(
                         Icon::new(icon)
                             .size(px(14.))
@@ -1020,17 +1100,19 @@ impl BrowserTab {
                     .child(
                         div()
                             .flex_none()
-                            .max_w(px(260.))
+                            .max_w(t.scaled(260.))
+                            .whitespace_nowrap()
                             .truncate()
-                            .child(d.name.clone()),
+                            .child(gitviber_ui::widgets::single_line(&d.name)),
                     )
                     .child(
                         div()
                             .flex_1()
                             .min_w_0()
+                            .whitespace_nowrap()
                             .truncate()
                             .text_color(t.muted_foreground)
-                            .child(text),
+                            .child(gitviber_ui::widgets::single_line(&text)),
                     )
                     .when(going, |row| {
                         row.child(
@@ -1138,11 +1220,20 @@ impl BrowserTab {
                 .border_color(t.border)
                 .child(
                     h_flex()
-                        .h(px(30.))
+                        .h(t.scaled(30.))
+                        .overflow_hidden()
                         .flex_none()
                         .px(px(8.))
                         .gap(px(4.))
-                        .child(div().mr_auto().text_size(px(12.)).child("Console"))
+                        .child(
+                            div()
+                                .mr_auto()
+                                .min_w_0()
+                                .whitespace_nowrap()
+                                .truncate()
+                                .text_size(t.ui_text())
+                                .child("Console"),
+                        )
                         .child(
                             Button::new("send-errors")
                                 .ghost()
@@ -1720,6 +1811,7 @@ impl BrowserTab {
 
 impl Render for BrowserTab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.bind_window(window, cx);
         self.ensure_made(window, cx);
         let t = cx.app_theme().clone();
         let picking = self.picking;
@@ -1777,7 +1869,7 @@ impl Render for BrowserTab {
                 )
             })
             .text_color(t.foreground)
-            .child(self.address_bar(&t, cx))
+            .child(self.address_bar(&t, window, cx))
             .children(self.handoff_bar(&t, cx))
             .children(self.device_bar(&t, window, cx))
             .children(self.find_bar(&t, cx))

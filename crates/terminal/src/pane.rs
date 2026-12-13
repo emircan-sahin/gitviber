@@ -240,6 +240,8 @@ pub struct TerminalPane {
     looked: Arc<Signal>,
     sync_task: Option<Task<()>>,
     run_task: Option<Task<()>>,
+    bound_window: gpui::WindowId,
+    window_subs: Vec<Subscription>,
     _subscriptions: Vec<Subscription>,
     _live: gitviber_ui::memory::Live,
 }
@@ -322,19 +324,8 @@ impl TerminalPane {
             }
         });
         let focus = cx.focus_handle();
-        let subscriptions = vec![
-            cx.on_focus(&focus, window, |this, window, cx| {
-                this.on_focus_change(true, window, cx)
-            }),
-            cx.on_blur(&focus, window, |this, window, cx| {
-                this.on_focus_change(false, window, cx)
-            }),
-            cx.observe_window_activation(window, |this, window, cx| {
-                this.window_activated(window.is_window_active(), cx)
-            }),
-            cx.on_release(|this: &mut Self, cx| this.drop_graphics(cx)),
-        ];
-        let pane = TerminalPane {
+        let subscriptions = vec![cx.on_release(|this: &mut Self, cx| this.drop_graphics(cx))];
+        let mut pane = TerminalPane {
             id,
             session,
             focus,
@@ -385,13 +376,47 @@ impl TerminalPane {
             looked,
             sync_task: None,
             run_task: None,
+            bound_window: window.window_handle().window_id(),
+            window_subs: Vec::new(),
             _subscriptions: subscriptions,
             _live: gitviber_ui::memory::Live::new("TerminalPane"),
             config: config.clone(),
             theme,
         };
+        pane.install_window_subs(window, cx);
         pane.apply_theme_answers();
         pane
+    }
+
+    #[cfg(test)]
+    pub(crate) fn bound_window(&self) -> gpui::WindowId {
+        self.bound_window
+    }
+
+    /// Re-binds window-scoped focus/blur/activation subscriptions when a live pane moves between
+    /// windows (Pop-Out / Dock-Back), so clicks, unread clears, and DECSET 1004 work in the new
+    /// window without restarting the PTY.
+    pub(crate) fn rebind_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let id = window.window_handle().window_id();
+        if self.bound_window == id {
+            return;
+        }
+        self.bound_window = id;
+        self.install_window_subs(window, cx);
+    }
+
+    fn install_window_subs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.window_subs = vec![
+            cx.on_focus(&self.focus, window, |this, window, cx| {
+                this.on_focus_change(true, window, cx)
+            }),
+            cx.on_blur(&self.focus, window, |this, window, cx| {
+                this.on_focus_change(false, window, cx)
+            }),
+            cx.observe_window_activation(window, |this, window, cx| {
+                this.window_activated(window.is_window_active(), cx)
+            }),
+        ];
     }
 
     /// Drawn without a shell: what it writes stays to be read.
@@ -1874,6 +1899,7 @@ impl TerminalPane {
 
 impl Render for TerminalPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.rebind_window(window, cx);
         let primary = self.theme.primary;
         // Only while VoiceOver listens: the text is read from the grid each frame. It hears what
         // the screen shows when it reads the pane; new output isn't announced (GPUI has no live

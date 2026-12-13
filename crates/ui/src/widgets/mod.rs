@@ -13,6 +13,7 @@ mod toggle;
 
 pub use badges::{
     ChangeKind, CountBadge, LineCounts, Look, PathLabel, StatusDot, StatusLetter, StatusPill,
+    single_line,
 };
 pub use drag::{drag_chip, drop_edge, drop_line};
 pub use file_icon::{FileIcon, file_icon_path, folder_icon_path};

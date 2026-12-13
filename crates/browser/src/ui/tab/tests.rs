@@ -714,3 +714,230 @@ fn handoff_reveals_and_activates_hidden_agent_tab_until_given_back(cx: &mut Test
         assert!(!info.taken && !info.handoff && info.handoff_reason.is_none());
     });
 }
+
+/// Moving a live BrowserTab to another window (Pop-Out / Dock-Back) re-binds open Find, Ask, and
+/// Responsive size-field subscriptions so they keep firing even after the original window closes.
+#[gpui::test]
+fn bind_window_rebinds_open_find_ask_and_size_fields_to_new_window(cx: &mut TestAppContext) {
+    setup(cx);
+    cx.update(|cx| {
+        gitviber_ui::install_core(cx);
+    });
+    let ws = cx.update(|cx| cx.new(Workspace::new));
+    let (host1, win1) = cx.add_window_view(|_, _| Host {
+        tab: None,
+        menu: false,
+    });
+    let win1_handle = win1.update(|window, _| window.window_handle());
+    let tab = win1.update(|window, cx| {
+        let saved = Saved::of(&Selection::Browser {
+            id: super::super::new_id(),
+            url: "http://127.0.0.1:9/".into(),
+            title: None,
+            device: Some(serde_json::json!({
+                "name": devices::RESPONSIVE,
+                "w": 400.0,
+                "h": 800.0
+            })),
+            zoom: None,
+            scheme: None,
+        })
+        .unwrap();
+        let ws = ws.downgrade();
+        cx.new(|cx| {
+            let mut t = BrowserTab::new(saved, "/tmp".into(), ws, window, cx);
+            t.made = Some(0);
+            t.area.set((1200., 900.));
+            t.show_find(window, cx);
+            t.size_fields((400., 800.), window, cx);
+            t.open_ask(
+                format::errors_about("inspect button"),
+                (10., 10.),
+                window,
+                cx,
+            );
+            t
+        })
+    });
+    show(&host1, Some(&tab), win1);
+    frame(win1);
+
+    // Move live tab into a second window (with Root for Ask toast) and close the first window.
+    let mut host2 = None;
+    let win2_handle = cx.add_window(|window, cx| {
+        let h = cx.new(|_| Host {
+            tab: Some(tab.clone().into()),
+            menu: false,
+        });
+        host2 = Some(h.clone());
+        gpui_kit::base::Root::new(h, window, cx)
+    });
+    let _ = host2;
+    let win2_handle: gpui::AnyWindowHandle = win2_handle.into();
+    let _ = cx.update_window(win2_handle, |_, window, cx| window.draw(cx).clear(cx));
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let _ = win1_handle.update(cx, |_, window, _| window.remove_window());
+    });
+    cx.run_until_parked();
+
+    // Find input still notifies BrowserTab in Window 2.
+    let before_find = cx.update(|cx| tab.read(cx).find.as_ref().unwrap().latest);
+    let _ = cx.update_window(win2_handle, |_, window, cx| {
+        let input = tab.read(cx).find.as_ref().unwrap().input.clone();
+        input.update(cx, |i, cx| {
+            i.set_value("hello", window, cx);
+            cx.emit(InputEvent::Change);
+        });
+    });
+    cx.run_until_parked();
+    let after_find = cx.update(|cx| tab.read(cx).find.as_ref().unwrap().latest);
+    assert!(
+        after_find > before_find,
+        "Find InputEvent::Change must fire after moving windows"
+    );
+
+    // Responsive size field still updates saved device width in Window 2.
+    let _ = cx.update_window(win2_handle, |_, window, cx| {
+        let w_field = tab.read(cx).size_fields.as_ref().unwrap().w.clone();
+        w_field.update(cx, |i, cx| {
+            i.set_value("512", window, cx);
+            cx.emit(InputEvent::PressEnter {
+                secondary: false,
+                shift: false,
+            });
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        cx.update(|cx| tab.read(cx).saved.device.as_ref().and_then(|d| d.w)),
+        Some(512.0),
+        "Responsive size field must remain bound after moving windows"
+    );
+
+    // Ask input Enter still submits and closes the Ask box in Window 2.
+    let _ = cx.update_window(win2_handle, |_, window, cx| {
+        let input = tab.read(cx).ask.as_ref().unwrap().input.clone();
+        input.update(cx, |i, cx| {
+            i.set_value("why is this misaligned?", window, cx);
+            cx.emit(InputEvent::PressEnter {
+                secondary: false,
+                shift: false,
+            });
+        });
+    });
+    cx.run_until_parked();
+    assert!(
+        cx.update(|cx| tab.read(cx).ask.is_none()),
+        "Ask InputEvent::PressEnter must fire after moving windows"
+    );
+}
+
+/// `close_page` forgets the page from Hub and placer (ignoring non-browser keys) and marks it so
+/// dropping its `BrowserTab` afterwards skips `released()`'s hide/close fallback.
+#[gpui::test]
+fn close_page_forgets_hub_entry_and_released_skips_rehide(cx: &mut TestAppContext) {
+    gitviber_ui::test_support::config_dir("browser-close-page");
+    let sink = cx.update(|cx| {
+        gitviber_ui::init(cx);
+        super::super::hub::install(cx, super::super::agents::workspace_event)
+    });
+    let ws = cx.update(|cx| cx.new(Workspace::new));
+    let (host, win) = cx.add_window_view(|_, _| Host {
+        tab: None,
+        menu: false,
+    });
+    let tab = win.update(|window, cx| page_tab(&ws, window, cx));
+    let id = tab.read_with(win, |t, _| t.saved.id.clone());
+    let key = format!("browser::{id}");
+    sink(crate::Event {
+        name: "browser-open",
+        payload: serde_json::json!({
+            "id": id,
+            "url": "http://127.0.0.1:9/",
+            "root": "/tmp",
+            "pty": 1,
+            "show": true,
+        }),
+    });
+    show(&host, Some(&tab), win);
+    frame(win);
+    assert!(shown(&id, win));
+    assert!(win.update(|_, cx| Hub::global(cx).unwrap().read(cx).page(&id).is_some()));
+
+    // Non-browser key is a no-op.
+    win.update(|_, cx| super::super::close_page("file::src/main.rs", cx));
+    assert!(win.update(|_, cx| Hub::global(cx).unwrap().read(cx).page(&id).is_some()));
+
+    // Explicit close_page forgets Hub & placer, and dropping the tab consumes the closed marker.
+    win.update(|_, cx| super::super::close_page(&key, cx));
+    assert!(!shown(&id, win));
+    assert!(win.update(|_, cx| Hub::global(cx).unwrap().read(cx).page(&id).is_none()));
+
+    show(&host, None, win);
+    drop(tab);
+    frame(win);
+    assert!(
+        !win.update(|_, cx| super::super::take_explicitly_closed(&id, cx)),
+        "released() should have consumed the explicitly-closed marker"
+    );
+}
+
+/// While docked in its Workspace window, `docked_workspace` returns the Workspace (showing the
+/// Dock & Split toolbar menu and routing toasts there); while popped out in another window,
+/// `docked_workspace` is `None` (hiding the Dock & Split menu and showing toasts locally).
+#[gpui::test]
+fn popped_out_browser_tab_hides_dock_workspace_and_routes_toasts_locally(cx: &mut TestAppContext) {
+    setup(cx);
+    let ws = cx.update(|cx| cx.new(Workspace::new));
+    let (host1, win1) = cx.add_window_view(|_, _| Host {
+        tab: None,
+        menu: false,
+    });
+    win1.update(|window, cx| Workspace::register_window(&ws, window, cx));
+    let tab = win1.update(|window, cx| page_tab(&ws, window, cx));
+    let key: SharedString = tab.read_with(win1, |t, _| t.key().into());
+    ws.update(win1, |ws, cx| {
+        ws.add_tab(key.clone(), tab.clone(), None, cx)
+    });
+    show(&host1, Some(&tab), win1);
+    frame(win1);
+
+    // Docked in main window: docked_workspace is Some(ws), and toasts go to ws.
+    win1.update(|window, cx| {
+        assert!(tab.read(cx).docked_workspace(window, cx).is_some());
+        tab.update(cx, |t, cx| t.toast(Toast::info("docked toast"), window, cx));
+    });
+    assert_eq!(ws.update(win1, |ws, _| ws.take_toasts().len()), 1);
+
+    // Popped out: taken from ws and rendered in a second window (with Root for local toasts)
+    // without Workspace::register_window.
+    let _taken = ws.update(win1, |ws, cx| ws.take_tab(&key, cx)).unwrap();
+    let mut host2 = None;
+    let win2_handle = cx.add_window(|window, cx| {
+        let h = cx.new(|_| Host {
+            tab: Some(tab.clone().into()),
+            menu: false,
+        });
+        host2 = Some(h.clone());
+        gpui_kit::base::Root::new(h, window, cx)
+    });
+    let _ = host2;
+    let win2_handle: gpui::AnyWindowHandle = win2_handle.into();
+    let _ = cx.update_window(win2_handle, |_, window, cx| window.draw(cx).clear(cx));
+    cx.run_until_parked();
+    let _ = cx.update_window(win2_handle, |_, window, cx| {
+        assert!(
+            tab.read(cx).docked_workspace(window, cx).is_none(),
+            "popped-out tab must hide the Dock & Split toolbar menu"
+        );
+        tab.update(cx, |t, cx| {
+            t.toast(Toast::info("local popout toast"), window, cx)
+        });
+    });
+    assert_eq!(
+        cx.update(|cx| ws.update(cx, |ws, _| ws.take_toasts().len())),
+        0,
+        "popped-out browser toast must not route to the main workspace"
+    );
+}

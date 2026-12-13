@@ -262,11 +262,17 @@ impl Focusable for CommitList {
     }
 }
 
-// Lane geometry, matching the dot: 12px row padding, 9px dot, its centre 13.5px down.
+// Lane geometry, matching the dot: 12px row padding, 9px dot, centred on the subject line.
 const LANE: f32 = 10.;
 const LANE_X: f32 = 16.5;
-const DOT_Y: f32 = 13.5;
-const BEND_Y: f32 = DOT_Y + 10.;
+const ROW_PY: f32 = 6.;
+const DOT_SIZE: f32 = 9.;
+const SUBJECT_LH: f32 = 16.;
+
+/// The dot's centre from a commit row's top, tracking the scaled subject line.
+fn dot_y(t: &AppTheme) -> f32 {
+    ROW_PY + f32::from(t.scaled(SUBJECT_LH)) / 2.
+}
 // Past this many lanes the rest are cut off; their commits sit on the last one shown.
 const MAX_LANES: usize = 8;
 // Rows end clear of the scrollbar's whole track: it lies over them and, while shown, takes
@@ -1332,10 +1338,10 @@ impl CommitList {
             .id(("dot", i))
             .relative()
             .flex_none()
-            .mt(px(3.))
+            .mt(px((dot_y(&t) - ROW_PY - DOT_SIZE / 2.).max(0.)))
             .ml(px(lane_of(row.col) as f32 * LANE))
             .mr(px((lanes - 1 - lane_of(row.col)) as f32 * LANE))
-            .size(px(9.))
+            .size(px(DOT_SIZE))
             .rounded_full()
             .border_2()
             .border_color(dot_border)
@@ -1365,6 +1371,7 @@ impl CommitList {
                 .py(px(4.))
                 .my(px(-4.))
                 .min_w_0()
+                .whitespace_nowrap()
                 .truncate()
                 .cursor_pointer()
                 .hover(|s| s.text_color(t.foreground).underline())
@@ -1384,6 +1391,7 @@ impl CommitList {
         } else {
             div()
                 .min_w_0()
+                .whitespace_nowrap()
                 .truncate()
                 .child(commit.author.clone())
                 .into_any_element()
@@ -1474,16 +1482,17 @@ impl CommitList {
                     .min_w_0()
                     .child(
                         div()
+                            .whitespace_nowrap()
                             .truncate()
                             .text_size(rems(0.75))
-                            .line_height(px(16.))
+                            .line_height(t.scaled(SUBJECT_LH))
                             .text_color(if open {
                                 t.foreground
                             } else {
                                 t.foreground.opacity(0.9)
                             })
                             .when(open, |d| d.font_weight(t.medium()))
-                            .child(commit.subject.clone()),
+                            .child(gitviber_ui::widgets::single_line(&commit.subject)),
                     )
                     .child(
                         div()
@@ -1591,7 +1600,8 @@ impl CommitList {
         div()
             .w_full()
             .flex()
-            .h(px(24.))
+            .h(t.scaled(24.))
+            .overflow_hidden()
             .items_center()
             .gap_2()
             .pr(END)
@@ -1611,7 +1621,7 @@ impl CommitList {
                 d.child(
                     div()
                         .id("open-all")
-                        .h(px(20.))
+                        .h(t.scaled(20.))
                         .flex()
                         .items_center()
                         .px_1()
@@ -1669,7 +1679,8 @@ impl CommitList {
             .relative()
             .w_full()
             .flex()
-            .h(px(26.))
+            .h(t.scaled(26.))
+            .overflow_hidden()
             .items_center()
             .gap_2()
             .pr(END)
@@ -1798,6 +1809,8 @@ fn graph_lines(row: GraphRow, lit: Option<Vec<usize>>, t: &AppTheme) -> impl Int
         })
         .collect();
     let width = LANE_X + (lanes_of(&row) as f32 - 1.) * LANE + LANE / 2.;
+    let dot_offset = dot_y(t);
+    let bend_offset = dot_offset + 10.;
     canvas(
         |_, _, _| {},
         move |bounds: Bounds<Pixels>, _, window, _| {
@@ -1827,8 +1840,8 @@ fn graph_lines(row: GraphRow, lit: Option<Vec<usize>>, t: &AppTheme) -> impl Int
                     window.paint_path(p, c);
                 }
             };
-            let dot = top + px(DOT_Y);
-            let bend = top + px(BEND_Y);
+            let dot = top + px(dot_offset);
+            let bend = top + px(bend_offset);
             for l in row.through.iter().filter(|l| shown(l)) {
                 vline(window, lx(l.col), top, bottom, color(l));
             }
@@ -1898,13 +1911,19 @@ fn render_badges(badges: &[Badge], t: &AppTheme) -> impl IntoElement {
                 .px(px(6.))
                 .font_family(t.fonts.code.clone())
                 .text_size(rems(0.625))
-                .line_height(px(18.))
+                .line_height(t.scaled(18.))
                 .font_weight(t.medium())
                 .text_color(fg)
                 .when_some(bg, |d, bg| d.bg(bg))
                 .when_some(border, |d, c| d.border_1().border_color(c))
                 .when_some(icon, |d, i| d.child(Icon::new(i).xsmall()))
-                .child(div().truncate().child(b.name.clone()))
+                .child(
+                    div()
+                        .min_w_0()
+                        .whitespace_nowrap()
+                        .truncate()
+                        .child(gitviber_ui::widgets::single_line(&b.name)),
+                )
                 .when(b.synced, |d| {
                     d.child(Icon::new(IconName::Cloud).xsmall().opacity(0.75))
                 })

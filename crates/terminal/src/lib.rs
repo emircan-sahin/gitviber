@@ -55,8 +55,9 @@ pub use find::FindOptions;
 pub use marks::{CommandEnd, end_text, end_title, format_duration, short_command};
 pub use pane::{FindResult, PaneEvent, TerminalPane};
 pub use panel::{
-    PanelEvent, TerminalPanel, WorktreeInfo, agents_in, calling, config_from, paste_to_agent,
-    run_in_new_tab, save_before_quit, stopped_by_quit, theme_from, window_panel, worktree_agent,
+    PanelEvent, TerminalPanel, WorktreeInfo, agents_in, all_ptys_in, calling, config_from,
+    paste_to_agent, run_in_new_tab, save_before_quit, stopped_by_quit, theme_from, window_panel,
+    workspace_of_pty, worktree_agent,
 };
 
 use gpui::{App, KeyBinding, NoAction};
