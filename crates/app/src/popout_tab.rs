@@ -306,9 +306,7 @@ impl PopoutTabWindow {
         if let Some((key, tab)) = self.tab.take() {
             gitviber_browser::ui::unregister_popout_tab(&key, cx);
             gitviber_browser::ui::detach_from_window(&key, cx);
-            // TODO(fix-browser): call `gitviber_browser::ui::close_page(&key, cx)` here once
-            // `fix-browser` lands it so a popped-out browser tab closed after a project switch
-            // closes its native page instead of hiding it.
+            gitviber_browser::ui::close_page(&key, cx);
             drop(tab);
         }
         window.remove_window();
