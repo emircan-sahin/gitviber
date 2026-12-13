@@ -15,6 +15,7 @@ use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
+use alacritty_terminal::grid::Dimensions as _;
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::vte::ansi::Rgb;
@@ -114,7 +115,7 @@ pub(crate) enum Note {
 
 enum Io {
     Write(String, bool),
-    Resize(u16, u16),
+    Resize(u16, u16, u16, u16),
 }
 
 /// The colors and sizes a program may ask for (OSC 4/10/11/12, CSI 14 t), set from the UI.
@@ -280,6 +281,7 @@ impl EventListener for Listener {
 pub(crate) struct Emu {
     pub term: Term<Listener>,
     pub parser: crate::vt::Parser,
+    pub graphics: crate::graphics::Graphics,
     scanner: Scanner,
     pub marks: Marks,
     found: Vec<(usize, Found)>,
@@ -310,6 +312,7 @@ impl Emu {
                 let outbox = outbox.clone();
                 crate::vt::Parser::answering(move |reply| outbox.write(reply, false))
             },
+            graphics: crate::graphics::Graphics::default(),
             scanner: Scanner::default(),
             marks: Marks::default(),
             found: Vec::new(),
@@ -341,6 +344,7 @@ impl Emu {
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self))).is_err() {
             self.scanner = Scanner::default();
             self.skipping = false;
+            self.graphics.reset();
             self.parser = crate::vt::Parser::new();
             self.parser.advance(&mut self.term, b"\x1bc");
         }
@@ -371,7 +375,23 @@ impl Emu {
         let rows = self
             .counter
             .advance(&mut self.parser, &mut self.term, bytes);
+        let (reset_all, cleared_main, cleared_alt) = self.parser.take_clear_events();
+        if reset_all {
+            self.graphics.reset();
+        } else {
+            if cleared_main {
+                self.graphics.clear_screen(false);
+            }
+            if cleared_alt {
+                self.graphics.clear_screen(true);
+            }
+        }
         self.scrolled += rows as u64;
+        if rows > 0 {
+            let history = self.term.history_size() as i64;
+            let oldest = (self.scrolled as i64).saturating_sub(history);
+            self.graphics.prune_scrollback(oldest);
+        }
         if self.marks.waiting_for_output() {
             self.marks.scrolled(rows as i32);
         }
@@ -423,6 +443,30 @@ impl Emu {
             Found::ColorScheme => {
                 let dark = self.outbox.answers().dark();
                 self.outbox.write(scheme_report(dark), false);
+            }
+            Found::CellSizePixels => {
+                let size = self.outbox.answers().size;
+                self.outbox.write(
+                    format!("\x1b[6;{};{}t", size.cell_height, size.cell_width),
+                    false,
+                );
+            }
+            Found::KittyGraphics(payload) => {
+                let ctx = self.graphics_cursor();
+                let out = self.graphics.handle_kitty(payload, ctx);
+                if let Some(reply) = out.reply {
+                    self.outbox.write(reply, false);
+                }
+                if let Some((cols, rows)) = out.advance_cursor {
+                    self.advance_after_image(ctx.col, cols, rows, ctx.screen_cols);
+                }
+            }
+            Found::ItermImage(payload) => {
+                let ctx = self.graphics_cursor();
+                let out = self.graphics.handle_iterm(payload, ctx);
+                if let Some((cols, rows)) = out.advance_cursor {
+                    self.advance_after_image(ctx.col, cols, rows, ctx.screen_cols);
+                }
             }
             Found::Cwd(url) => {
                 if let Some(dir) = cwd_from_url(url) {
@@ -503,6 +547,49 @@ impl Emu {
         *self.term.mode()
     }
 
+    fn graphics_cursor(&self) -> crate::graphics::CursorCtx {
+        use alacritty_terminal::grid::Dimensions as _;
+        let grid = self.term.grid();
+        let alt_screen = self.term.mode().contains(TermMode::ALT_SCREEN);
+        let cursor = grid.cursor.point;
+        let anchor_line = if alt_screen {
+            i64::from(cursor.line.0)
+        } else {
+            self.scrolled as i64 + i64::from(cursor.line.0)
+        };
+        let sz = self.outbox.answers().size;
+        crate::graphics::CursorCtx {
+            alt_screen,
+            anchor_line,
+            col: cursor.column.0,
+            screen_cols: grid.columns(),
+            screen_rows: grid.screen_lines(),
+            cell_px: (sz.cell_width.max(1), sz.cell_height.max(1)),
+        }
+    }
+
+    /// Moves the cursor past a placed inline image (`C=0` in Kitty, or iTerm2 inline images) so
+    /// subsequent output lands below/beside it without overlapping.
+    fn advance_after_image(
+        &mut self,
+        start_col: usize,
+        cols: usize,
+        rows: usize,
+        screen_cols: usize,
+    ) {
+        if rows > 1 {
+            let down = "\n".repeat(rows - 1);
+            self.advance(down.as_bytes());
+        }
+        let target_col = start_col.saturating_add(cols);
+        if target_col >= screen_cols {
+            self.advance(b"\r\n");
+        } else {
+            let seq = format!("\x1b[{}G", target_col + 1);
+            self.advance(seq.as_bytes());
+        }
+    }
+
     /// The line the shell printed on reaping the program ("zsh: killed  htop"): the cursor's row,
     /// or the one above once the shell ended it.
     fn shell_line(&self) -> Option<String> {
@@ -546,6 +633,8 @@ pub(crate) struct Spawn {
     pub folder: Option<String>,
     pub cols: u16,
     pub rows: u16,
+    pub pixel_width: u16,
+    pub pixel_height: u16,
     pub integration: bool,
 }
 
@@ -642,7 +731,7 @@ impl Session {
         self.outbox.write(data, true);
     }
 
-    pub fn resize_pty(&self, cols: u16, rows: u16) {
+    pub fn resize_pty(&self, cols: u16, rows: u16, pixel_width: u16, pixel_height: u16) {
         if let Some(tx) = self
             .outbox
             .io
@@ -650,7 +739,7 @@ impl Session {
             .unwrap_or_else(|e| e.into_inner())
             .as_ref()
         {
-            let _ = tx.send(Io::Resize(cols, rows));
+            let _ = tx.send(Io::Resize(cols, rows, pixel_width, pixel_height));
         }
     }
 
@@ -663,6 +752,19 @@ impl Session {
             .filter_map(|io| match io {
                 Io::Write(text, _) => Some(text),
                 Io::Resize(..) => None,
+            })
+            .collect()
+    }
+
+    /// Resizes queued for a shell that never started.
+    #[cfg(test)]
+    pub fn resized(&self) -> Vec<(u16, u16)> {
+        let rx = self.rx.lock().unwrap_or_else(|e| e.into_inner());
+        rx.iter()
+            .flat_map(|rx| rx.try_iter())
+            .filter_map(|io| match io {
+                Io::Resize(cols, rows, ..) => Some((cols, rows)),
+                Io::Write(..) => None,
             })
             .collect()
     }
@@ -789,6 +891,8 @@ fn io_thread(
         spawn.cwd,
         spawn.cols.max(2),
         spawn.rows.max(1),
+        spawn.pixel_width,
+        spawn.pixel_height,
         spawn.integration,
         spawn.folder.filter(|f| Path::new(f).is_dir()),
         output,
@@ -826,8 +930,8 @@ fn io_thread(
                         Ok(Io::Write(more, b)) if b == binary => data.push_str(&more),
                         Ok(other) => {
                             let _ = pty::pty_write(&core, id, std::mem::take(&mut data), binary);
-                            if let Io::Resize(c, r) = other {
-                                let _ = pty::pty_resize(&core, id, c, r);
+                            if let Io::Resize(c, r, pw, ph) = other {
+                                let _ = pty::pty_resize(&core, id, c, r, pw, ph);
                             } else if let Io::Write(d, b) = other {
                                 let _ = pty::pty_write(&core, id, d, b);
                             }
@@ -843,8 +947,8 @@ fn io_thread(
                     return;
                 }
             }
-            Io::Resize(cols, rows) => {
-                let _ = pty::pty_resize(&core, id, cols.max(2), rows.max(1));
+            Io::Resize(cols, rows, pw, ph) => {
+                let _ = pty::pty_resize(&core, id, cols.max(2), rows.max(1), pw, ph);
             }
         }
     }
@@ -1221,6 +1325,8 @@ mod tests {
             folder: None,
             cols: 60,
             rows: 8,
+            pixel_width: 480,
+            pixel_height: 128,
             integration: false,
         });
         session.write(
@@ -1253,5 +1359,39 @@ mod tests {
         assert!(!emu.mode().contains(TermMode::ALT_SCREEN));
         emu.feed(b"after");
         assert_eq!(screen(&emu), "after\n\n\n\n");
+    }
+
+    #[test]
+    fn kitty_graphics_and_cell_size_queries_answer_in_order_and_track_screens() {
+        let outbox = Arc::new(Outbox::default());
+        let (tx, rx) = channel();
+        *outbox.io.lock().unwrap() = Some(tx);
+        outbox.set_answers(|a| {
+            a.size.cell_width = 18;
+            a.size.cell_height = 36;
+        });
+        let mut emu = Emu::new(40, 10, test_config(), outbox.clone());
+        // CSI 16 t + Kitty graphics probe
+        emu.feed(b"\x1b[16t\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\");
+        assert_eq!(writes(&rx), ["\x1b[6;36;18t", "\x1b_Gi=31;OK\x1b\\"]);
+
+        // Place an image on alt screen (as Codex sidebar does), then clear and leave alt screen.
+        let mut png = Vec::new();
+        let img = image::RgbaImage::from_pixel(4, 4, image::Rgba([0, 255, 0, 255]));
+        img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &png);
+        let alt_cmd =
+            format!("\x1b[?1049h\x1b[3;5H\x1b_Ga=T,t=d,f=100,i=5,c=4,r=2,C=1,q=2;{b64}\x1b\\");
+        emu.feed(alt_cmd.as_bytes());
+        assert_eq!(emu.graphics.placements().len(), 1);
+        let p = &emu.graphics.placements()[0];
+        assert!(p.alt_screen);
+        assert_eq!((p.anchor_line, p.col, p.cols, p.rows), (2, 4, 4, 2));
+
+        // Leaving alt screen clears alt-screen placements cleanly.
+        emu.feed(b"\x1b[?1049l");
+        assert!(emu.graphics.placements().is_empty());
+        assert!(!emu.graphics.take_retired().is_empty());
     }
 }

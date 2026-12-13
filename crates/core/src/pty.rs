@@ -176,12 +176,12 @@ pub struct Ptys {
     killed: Arc<OnceLock<Killed>>,
 }
 
-fn size(cols: u16, rows: u16) -> PtySize {
+fn size(cols: u16, rows: u16, pixel_width: u16, pixel_height: u16) -> PtySize {
     PtySize {
         rows: rows.max(1),
         cols: cols.max(1),
-        pixel_width: 0,
-        pixel_height: 0,
+        pixel_width,
+        pixel_height,
     }
 }
 
@@ -243,6 +243,8 @@ impl Ptys {
         cwd: &Path,
         cols: u16,
         rows: u16,
+        pixel_width: u16,
+        pixel_height: u16,
         integration: Option<&Path>,
         mut output: Output,
         exit: Ended,
@@ -258,8 +260,10 @@ impl Ptys {
             output(note.as_bytes());
         }
         // Like a pipe's, the pty's fds are marked close-on-exec a step after they're made.
-        let pair = crate::process::spawning(|| native_pty_system().openpty(size(cols, rows)))
-            .map_err(|e| e.to_string())?;
+        let pair = crate::process::spawning(|| {
+            native_pty_system().openpty(size(cols, rows, pixel_width, pixel_height))
+        })
+        .map_err(|e| e.to_string())?;
         #[cfg(unix)]
         let inject = integration.and_then(|dir| {
             crate::shell_integration::injection(Path::new(&crate::shell::login_shell()), dir)
@@ -299,6 +303,9 @@ impl Ptys {
             cmd.env(key, value);
         }
         let id = self.next.fetch_add(1, Ordering::Relaxed);
+        // Advertise Kitty graphics protocol support to CLIs that gate on KITTY_WINDOW_ID
+        // (such as Codex CLI) while keeping TERM_PROGRAM=GitViber and TERM=xterm-256color intact.
+        cmd.env("KITTY_WINDOW_ID", (id + 1).to_string());
         for (key, value) in self.extra_env.get().map(|env| env(id)).unwrap_or_default() {
             cmd.env(key, value);
         }
@@ -376,9 +383,18 @@ impl Ptys {
         });
     }
 
-    pub fn resize(&self, id: u32, cols: u16, rows: u16) -> Result<(), String> {
+    pub fn resize(
+        &self,
+        id: u32,
+        cols: u16,
+        rows: u16,
+        pixel_width: u16,
+        pixel_height: u16,
+    ) -> Result<(), String> {
         self.with(id, |s| {
-            s.master.resize(size(cols, rows)).map_err(|e| e.to_string())
+            s.master
+                .resize(size(cols, rows, pixel_width, pixel_height))
+                .map_err(|e| e.to_string())
         })
     }
 
@@ -508,7 +524,8 @@ mod tests {
     fn the_job_leader_is_the_command_running_and_none_at_the_prompt() {
         use portable_pty::{native_pty_system, CommandBuilder};
         let pair =
-            crate::process::spawning(|| native_pty_system().openpty(super::size(80, 24))).unwrap();
+            crate::process::spawning(|| native_pty_system().openpty(super::size(80, 24, 640, 384)))
+                .unwrap();
         let mut cmd = CommandBuilder::new("/bin/sh");
         cmd.arg("-i");
         cmd.env_clear();
@@ -605,6 +622,8 @@ mod tests {
                 &dir,
                 80,
                 24,
+                640,
+                384,
                 None,
                 Box::new(|_| true),
                 Box::new(move |_| {
@@ -646,7 +665,8 @@ mod tests {
     fn killing_a_session_whose_input_is_full_returns_at_once() {
         use portable_pty::{native_pty_system, CommandBuilder};
         let pair =
-            crate::process::spawning(|| native_pty_system().openpty(super::size(80, 24))).unwrap();
+            crate::process::spawning(|| native_pty_system().openpty(super::size(80, 24, 640, 384)))
+                .unwrap();
         let mut cmd = CommandBuilder::new("/bin/sh");
         cmd.args(["-c", "trap '' HUP; exec sleep 30"]);
         let mut child = crate::process::spawning(|| pair.slave.spawn_command(cmd)).unwrap();

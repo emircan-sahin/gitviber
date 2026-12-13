@@ -58,16 +58,26 @@ pub(crate) fn follow(
     let core = gitviber_ui::core(cx);
     match target {
         Target::Url(url) => {
+            let in_app = match gitviber_ui::Settings::get(cx).browser_open_links {
+                gitviber_ui::settings::OpenLinksIn::BuiltIn => true,
+                gitviber_ui::settings::OpenLinksIn::External => false,
+                gitviber_ui::settings::OpenLinksIn::LocalInApp => is_local_url(&url),
+            };
+            let canonical = url::Url::parse(&url)
+                .ok()
+                .filter(|u| matches!(u.scheme(), "http" | "https"))
+                .map(|u| u.to_string())
+                .unwrap_or_else(|| url.clone());
             // Until the browser registers its opener, a page opens in the default browser.
             let page = Selection::Browser {
                 id: page_id(),
-                url: url.clone(),
+                url: canonical,
                 title: None,
                 device: None,
                 zoom: None,
                 scheme: None,
             };
-            let shown = is_local_url(&url)
+            let shown = in_app
                 && ws
                     .update(cx, |ws, cx| ws.open(page, false, window, cx))
                     .unwrap_or(false);

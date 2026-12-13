@@ -103,9 +103,13 @@ fn read(c: &NSHTTPCookie) -> Cookie {
         expires: c.expiresDate().map(|d| d.timeIntervalSince1970()),
         secure: c.isSecure(),
         http_only: c.isHTTPOnly(),
-        same_site: c
-            .sameSitePolicy()
-            .map(|s| s.to_string().to_ascii_lowercase()),
+        // Foundation only names Strict and Lax; nil means no SameSite restriction
+        // (sent on all cross-site requests, equivalent to SameSite=None in WebKit).
+        same_site: Some(
+            c.sameSitePolicy()
+                .map(|s| s.to_string().to_ascii_lowercase())
+                .unwrap_or_else(|| "none".into()),
+        ),
     }
 }
 
@@ -136,16 +140,19 @@ fn made(c: &Cookie) -> Option<Retained<NSHTTPCookie>> {
     if c.http_only {
         pairs.push((ns_string!("HttpOnly"), yes()));
     }
+    // Foundation only accepts Lax and Strict; omitting the key leaves sameSitePolicy nil,
+    // which WebKit treats as SameSite=None (sent on all cross-site requests).
     let same_site = match c.same_site.as_deref() {
-        Some(s) if s.eq_ignore_ascii_case("lax") => Some(unsafe { NSHTTPCookieSameSiteLax }),
-        Some(s) if s.eq_ignore_ascii_case("strict") => Some(unsafe { NSHTTPCookieSameSiteStrict }),
+        Some(s) if s.eq_ignore_ascii_case("lax") => {
+            Some(unsafe { NSHTTPCookieSameSiteLax }.to_string())
+        }
+        Some(s) if s.eq_ignore_ascii_case("strict") => {
+            Some(unsafe { NSHTTPCookieSameSiteStrict }.to_string())
+        }
         _ => None,
     };
     if let Some(policy) = same_site {
-        pairs.push((
-            unsafe { NSHTTPCookieSameSitePolicy },
-            text(&policy.to_string()),
-        ));
+        pairs.push((unsafe { NSHTTPCookieSameSitePolicy }, text(&policy)));
     }
     let keys: Vec<&NSString> = pairs.iter().map(|p| p.0).collect();
     let values: Vec<&AnyObject> = pairs.iter().map(|p| &*p.1).collect();
@@ -179,7 +186,18 @@ mod tests {
             same_site: None,
             ..saved.clone()
         };
-        assert_eq!(read(&made(&plain).unwrap()), plain);
+        assert_eq!(
+            read(&made(&plain).unwrap()),
+            Cookie {
+                same_site: Some("none".into()),
+                ..plain
+            }
+        );
+        let cross_site = Cookie {
+            same_site: Some("none".into()),
+            ..saved
+        };
+        assert_eq!(read(&made(&cross_site).unwrap()), cross_site);
     }
 
     #[test]

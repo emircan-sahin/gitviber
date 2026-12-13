@@ -91,27 +91,35 @@ Tabs
                                button does the same
 
 Sessions
-  session save <name> [--force] [--indexeddb]
+  session save <name> [--global] [--force] [--indexeddb]
                                The tab's cookies, and its page's localStorage and sessionStorage,
-                               saved for this repository and its worktrees; over a session of
-                               that name only with --force. --indexeddb adds the page's IndexedDB
-                               (8 MB of it; a database that holds a Blob or doesn't fit is named
-                               and left out). Off unless asked: a page that keeps a CryptoKey
-                               there can make macOS ask for the login keychain's password.
-                               Not from a --shared tab
-  session load <name>          Into the tab, on the page's origin the session was saved at (a
-                               blank tab goes there first): the tab's cookies, storage and
-                               IndexedDB cleared, then the saved ones set; a database the page
-                               made since in another shape is named and left as it is. Not into
-                               a --shared tab
+                               saved for this repository and its worktrees (or shared across all
+                               projects with --global); over a session of that name only with
+                               --force. --indexeddb adds the page's IndexedDB (8 MB of it; a
+                               database that holds a Blob or doesn't fit is named and left out).
+                               Off unless asked: a page that keeps a CryptoKey there can make macOS
+                               ask for the login keychain's password. Not from a --shared tab
+  session load <name> [--global]
+                               Into the tab, on the page's origin the session was saved at (a
+                               blank tab goes there first): checks this repository first, then
+                               global sessions (or global only with --global). Clears the tab's
+                               cookies, storage and IndexedDB first, then loads the saved ones.
+                               Not into a --shared tab
   session clear                The tab's own cookies and storage, gone
-  session list                 Each saved session's name, origin, cookie count and age
-  session delete <name>        A saved session gone. A session's name is one whatever its case
-  session import <name> <file|-> [--origin <url>] [--force] [--delete-source]
+  session list                 Each saved session (this repository and [global]), with origin,
+                               cookie count and age
+  session delete <name> [--global]
+                               A saved session gone (--global for a global session). A session's
+                               name is one whatever its case
+  session scope <name> global|project [--force]
+                               Move a saved session between this repository and global (shared
+                               across all projects and worktrees)
+  session import <name> <file|-> [--origin <url>] [--global] [--force] [--delete-source]
                                Import cookies JSON exported from Chrome, Safari, Firefox, Edge,
                                Brave, Arc (Cookie-Editor, EditThisCookie) or Playwright
-                               storageState, encrypted at rest with AES-256-GCM. --delete-source
-                               removes the plaintext file after saving
+                               storageState, encrypted at rest with AES-256-GCM. --global shares
+                               it across all projects; --delete-source removes the plaintext file
+                               after saving
 
 Pages
   open <url> [-i | --snapshot] [-u]
@@ -604,21 +612,36 @@ pub enum Tabs {
 pub struct Save {
     pub force: bool,
     pub indexeddb: bool,
+    pub global: bool,
 }
 
 #[derive(Debug, PartialEq)]
 pub enum Sessions {
-    /// Over one of the same name too (`--force`); with the page's IndexedDB (`--indexeddb`).
+    /// Over one of the same name too (`--force`); with the page's IndexedDB (`--indexeddb`);
+    /// shared across all projects (`--global`).
     Save(String, Save),
-    Load(String),
+    Load {
+        name: String,
+        global: bool,
+    },
     Clear,
     List,
-    Delete(String),
+    Delete {
+        name: String,
+        global: bool,
+    },
+    /// Move a saved session between this repository (`global: false`) and global (`global: true`).
+    Scope {
+        name: String,
+        global: bool,
+        force: bool,
+    },
     /// Import browser cookies/storage JSON (Chrome, Safari, Firefox, Playwright, or native).
     Import {
         name: String,
         source: String,
         origin: Option<String>,
+        global: bool,
         force: bool,
         delete_source: bool,
     },
@@ -1305,22 +1328,69 @@ fn sessions(args: &[String]) -> Result<Sessions, String> {
                 match *arg {
                     "--force" => save.force = true,
                     "--indexeddb" => save.indexeddb = true,
+                    "--global" => save.global = true,
                     n if !n.starts_with("--") && name.is_none() => name = Some(n),
                     _ => return Err(USAGE.into()),
                 }
             }
             Ok(Sessions::Save(session_name(name.ok_or(USAGE)?)?, save))
         }
-        ["load", name] => Ok(Sessions::Load(session_name(name)?)),
+        ["load", ref rest @ ..] => {
+            let (mut name, mut global) = (None, false);
+            for arg in rest {
+                match *arg {
+                    "--global" => global = true,
+                    n if !n.starts_with("--") && name.is_none() => name = Some(n),
+                    _ => return Err(USAGE.into()),
+                }
+            }
+            Ok(Sessions::Load {
+                name: session_name(name.ok_or(USAGE)?)?,
+                global,
+            })
+        }
         ["clear"] => Ok(Sessions::Clear),
         ["list"] => Ok(Sessions::List),
-        ["delete", name] => Ok(Sessions::Delete(session_name(name)?)),
+        ["delete", ref rest @ ..] => {
+            let (mut name, mut global) = (None, false);
+            for arg in rest {
+                match *arg {
+                    "--global" => global = true,
+                    n if !n.starts_with("--") && name.is_none() => name = Some(n),
+                    _ => return Err(USAGE.into()),
+                }
+            }
+            Ok(Sessions::Delete {
+                name: session_name(name.ok_or(USAGE)?)?,
+                global,
+            })
+        }
+        ["scope", ref rest @ ..] => {
+            let (mut name, mut target, mut force) = (None, None, false);
+            for arg in rest {
+                match *arg {
+                    "--force" => force = true,
+                    "global" if name.is_some() && target.is_none() => target = Some(true),
+                    "project" if name.is_some() && target.is_none() => target = Some(false),
+                    n if !n.starts_with("--") && name.is_none() => name = Some(n),
+                    _ => return Err(USAGE.into()),
+                }
+            }
+            let name = session_name(name.ok_or(USAGE)?)?;
+            let global = target.ok_or(USAGE)?;
+            Ok(Sessions::Scope {
+                name,
+                global,
+                force,
+            })
+        }
         ["import", ref rest @ ..] => {
             let (mut name, mut source, mut origin) = (None, None, None);
-            let (mut force, mut delete_source) = (false, false);
+            let (mut global, mut force, mut delete_source) = (false, false, false);
             let mut it = rest.iter().copied();
             while let Some(arg) = it.next() {
                 match arg {
+                    "--global" => global = true,
                     "--force" => force = true,
                     "--delete-source" => delete_source = true,
                     "--origin" => {
@@ -1349,6 +1419,7 @@ fn sessions(args: &[String]) -> Result<Sessions, String> {
                 name,
                 source,
                 origin,
+                global,
                 force,
                 delete_source,
             })
@@ -1357,9 +1428,10 @@ fn sessions(args: &[String]) -> Result<Sessions, String> {
     }
 }
 
-const USAGE: &str = "Usage: gitviber browser session save <name> [--force] [--indexeddb] | \
-                     load <name> | clear | list | delete <name> | \
-                     import <name> <file|-> [--origin <url>] [--force] [--delete-source]";
+const USAGE: &str = "Usage: gitviber browser session save <name> [--global] [--force] [--indexeddb] | \
+                     load <name> [--global] | clear | list | delete <name> [--global] | \
+                     scope <name> global|project [--force] | \
+                     import <name> <file|-> [--origin <url>] [--global] [--force] [--delete-source]";
 
 /// `fill <ref|css> --secret <NAME>`'s variable, as the CLI reads it and the app parses it; None
 /// for a fill of text.
@@ -4129,7 +4201,8 @@ mod tests {
                 "mert".into(),
                 Save {
                     force: true,
-                    indexeddb: false
+                    indexeddb: false,
+                    global: false,
                 }
             )))
         );
@@ -4143,24 +4216,88 @@ mod tests {
                     "mert".into(),
                     Save {
                         force: true,
-                        indexeddb: true
+                        indexeddb: true,
+                        global: false,
                     }
                 ))),
                 "{args}"
             );
         }
+        assert_eq!(
+            pane("session", "save gads --global --force"),
+            Ok(Pane::Session(Sessions::Save(
+                "gads".into(),
+                Save {
+                    force: true,
+                    indexeddb: false,
+                    global: true,
+                }
+            )))
+        );
         assert!(pane("session", "save mert --nope").is_err());
         assert!(pane("session", "save a b").is_err());
         assert_eq!(
             pane("session", "load mert"),
-            Ok(Pane::Session(Sessions::Load("mert".into())))
+            Ok(Pane::Session(Sessions::Load {
+                name: "mert".into(),
+                global: false,
+            }))
+        );
+        assert_eq!(
+            pane("session", "load gads --global"),
+            Ok(Pane::Session(Sessions::Load {
+                name: "gads".into(),
+                global: true,
+            }))
         );
         assert_eq!(pane("session", "clear"), Ok(Pane::Session(Sessions::Clear)));
         assert_eq!(pane("session", "list"), Ok(Pane::Session(Sessions::List)));
         assert_eq!(
             pane("session", "delete mert"),
-            Ok(Pane::Session(Sessions::Delete("mert".into())))
+            Ok(Pane::Session(Sessions::Delete {
+                name: "mert".into(),
+                global: false,
+            }))
         );
+        assert_eq!(
+            pane("session", "delete gads --global"),
+            Ok(Pane::Session(Sessions::Delete {
+                name: "gads".into(),
+                global: true,
+            }))
+        );
+        assert_eq!(
+            pane("session", "scope gads global"),
+            Ok(Pane::Session(Sessions::Scope {
+                name: "gads".into(),
+                global: true,
+                force: false,
+            }))
+        );
+        assert_eq!(
+            pane("session", "scope gads project --force"),
+            Ok(Pane::Session(Sessions::Scope {
+                name: "gads".into(),
+                global: false,
+                force: true,
+            }))
+        );
+        assert_eq!(
+            pane(
+                "session",
+                "import gads cookies.json --global --delete-source"
+            ),
+            Ok(Pane::Session(Sessions::Import {
+                name: "gads".into(),
+                source: "cookies.json".into(),
+                origin: None,
+                global: true,
+                force: false,
+                delete_source: true,
+            }))
+        );
+        assert!(pane("session", "scope gads invalid").is_err());
+        assert!(pane("session", "scope gads").is_err());
         // A name is a file's in the sessions' folder, and never a way out of it.
         for bad in [
             "",

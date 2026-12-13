@@ -22,8 +22,8 @@ use gpui_kit::{
 
 use super::SettingsWindow;
 use super::fields::{
-    action, choice, font_choice, note, options, pre, segmented, stepper, switch, text, toggle,
-    with_keys,
+    action, choice, font_choice, note, options, pre, segmented, segments, stepper, switch, text,
+    toggle, with_keys,
 };
 use super::shell::{Group, Page, Row};
 
@@ -1124,6 +1124,56 @@ pub fn notifications(w: &SettingsWindow, cx: &App) -> Page {
             .keywords(["permission", "macos"]),
         );
     }
+    // These only post notifications; a long command also marks its tab, so it stays on.
+    let off = !s.notify;
+    const OFF: &str = "Desktop notifications are off.";
+    top.push(
+        switch(
+            "Play sound",
+            "Play a chime when a notification arrives. Off by default, even when desktop \
+             notifications are on.",
+            |s| s.notify_sound,
+            |s, v| s.notify_sound = v,
+        )
+        .disabled_because(off, OFF),
+    );
+    if IS_MAC && s.notify && s.notify_sound {
+        top.push(
+            Row::new("Sound", |off, _, cx| {
+                let current = Settings::get(cx).notify_sound_name.as_str().to_string();
+                let items: Vec<(String, String)> = [
+                    "Glass",
+                    "Pop",
+                    "Hero",
+                    "Ping",
+                    "Purr",
+                    "Submarine",
+                    "System",
+                ]
+                .into_iter()
+                .map(|n| (n.to_string(), n.to_string()))
+                .collect();
+                segments(
+                    "notify-sound-name",
+                    &items,
+                    &current,
+                    off,
+                    |v, _, cx| {
+                        let next = NotifySound::parse(v).unwrap_or(NotifySound::Glass);
+                        Settings::update(cx, |s| s.notify_sound_name = next);
+                        super::preview_notification_sound(next.as_str().into(), cx);
+                    },
+                    cx,
+                )
+            })
+            .description("Click a sound to preview it.")
+            .on_reset(
+                |cx| Settings::get(cx).notify_sound_name != NotifySound::Glass,
+                |cx| Settings::update(cx, |s| s.notify_sound_name = NotifySound::Glass),
+            )
+            .keywords(["chime", "audio", "bell"]),
+        );
+    }
     top.push(action(
         "notify-test",
         "Test notification",
@@ -1135,9 +1185,6 @@ pub fn notifications(w: &SettingsWindow, cx: &App) -> Page {
         "Send Test",
         move |_, cx| super::send_test_notification(weak.clone(), cx),
     ));
-    // These only post notifications; a long command also marks its tab, so it stays on.
-    let off = !s.notify;
-    const OFF: &str = "Desktop notifications are off.";
     let mut when = vec![
         switch(
             "An agent finishes",
@@ -1448,6 +1495,29 @@ pub fn browser(w: &SettingsWindow, cx: &App) -> Page {
         ),
     ]);
     Page::new().groups([
+        Group::new().title("Links").item(
+            segmented(
+                "open-links-in",
+                "Open terminal links in",
+                "Where URLs clicked in a terminal open by default: localhost and dev-server \
+                 ports inside GitViber with external sites in your system browser, always in \
+                 GitViber's built-in browser, or always in your system browser.",
+                vec![
+                    ("local_in_app".into(), "Local in App".into()),
+                    ("built_in".into(), "Built-in".into()),
+                    ("external".into(), "System".into()),
+                ],
+                |s| s.browser_open_links.as_str().to_string(),
+                |s, v| {
+                    s.browser_open_links =
+                        gitviber_ui::settings::OpenLinksIn::parse(v).unwrap_or(s.browser_open_links)
+                },
+            )
+            .keywords([
+                "link", "links", "url", "localhost", "port", "terminal", "internal", "external",
+                "built-in", "system", "browser",
+            ]),
+        ),
         Group::new().title("Agents").items(agents),
         Group::new().title("Memory").items([
             segmented(
@@ -1477,18 +1547,27 @@ pub fn browser(w: &SettingsWindow, cx: &App) -> Page {
             |s, v| s.browser_console = v,
         )),
         Group::new().title("Data").items([
+            switch(
+                "Share auto-saved logins across all projects",
+                "When on, logins auto-saved after a handoff are stored globally so every project \
+                 and worktree reuses them without signing in again. Off, new logins stay in the \
+                 current repository until you promote them to global in the lock menu or with \
+                 `session scope <name> global`.",
+                |s| s.browser_global_sessions,
+                |s, v| s.browser_global_sessions = v,
+            ),
             action(
                 "clear-browsing",
                 "Browsing data",
                 "The browser tabs keep their own cookies, site storage and cache, apart from \
-                 GitViber's settings. Saved agent sessions are encrypted at rest (AES-256-GCM) \
-                 and also cleared here.",
+                 GitViber's settings. Saved agent sessions (project and global) are encrypted at \
+                 rest (AES-256-GCM) and also cleared here.",
                 "Clear Browsing Data…",
                 |window, cx| window.dispatch_action(Box::new(browser_cmds::ClearData), cx),
             ),
             Row::custom(|_, cx| {
                 const IMPORT_CMD: &str =
-                    "gitviber browser session import <name> <cookies.json> --delete-source";
+                    "gitviber browser session import <name> <cookies.json> --global --delete-source";
                 div()
                     .flex()
                     .flex_col()
@@ -1506,10 +1585,11 @@ pub fn browser(w: &SettingsWindow, cx: &App) -> Page {
                                  EditThisCookie extension → Export → JSON, or Playwright \
                                  storageState).\n\
                                  2. In any Browser tab, click the lock icon (Sessions) → \"Import \
-                                 Cookies JSON…\", or run the command below (`--delete-source` \
+                                 Cookies JSON…\" (or \"Import Global Cookies JSON…\" to share \
+                                 across all projects), or run the command below (`--delete-source` \
                                  deletes the plaintext export right after encrypting).\n\
-                                 3. Logins handed back via \"Done — give back to agent\" are also \
-                                 auto-saved encrypted (AES-256-GCM) and updated on tab close.",
+                                 3. Any saved session can be promoted to global or moved back to \
+                                 one project from the lock menu or `session scope <name> global`.",
                                 cx,
                             )))
                             .child(
@@ -1535,8 +1615,8 @@ pub fn browser(w: &SettingsWindow, cx: &App) -> Page {
                     .into_any_element()
             })
             .keywords([
-                "session", "cookie", "cookies", "import", "export", "chrome", "safari", "firefox",
-                "json", "encrypt",
+                "session", "sessions", "global", "cookie", "cookies", "import", "export",
+                "chrome", "safari", "firefox", "json", "encrypt",
             ]),
         ]),
     ])

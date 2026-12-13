@@ -53,48 +53,85 @@ fn option_key(k: &gpui::Keystroke) -> Option<char> {
     (held && matches!(c, 'c' | 'w' | 'r')).then_some(c)
 }
 
-/// The saved sessions menu: encrypted sessions for this repo, plus Chrome/Safari/Firefox JSON import.
+/// The saved sessions menu: encrypted sessions (global and for this repo), plus Chrome/Safari/Firefox
+/// JSON import and one-click promotion between project and global scope.
 fn session_items(
     mut menu: PopupMenu,
     tab: &WeakEntity<BrowserTab>,
-    sessions: Option<&[(String, String, usize)]>,
+    sessions: Option<&[(String, crate::Scope, String, usize)]>,
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
-    let import_tab = tab.clone();
+    let import_project = tab.clone();
+    let import_global = tab.clone();
     menu = menu
         .item(
-            PopupMenuItem::new("Import Cookies JSON…").on_click(move |_, window, cx| {
-                let _ =
-                    import_tab.update(cx, |this, cx| this.import_session_from_dialog(window, cx));
-            }),
+            PopupMenuItem::new("Import Cookies JSON (this project)…").on_click(
+                move |_, window, cx| {
+                    let _ = import_project.update(cx, |this, cx| {
+                        this.import_session_from_dialog(crate::Scope::Project, window, cx)
+                    });
+                },
+            ),
         )
-        .separator()
-        .label(match sessions {
-            None => "Loading saved sessions…",
-            Some([]) => "No saved sessions yet (auto-saves on login handoff)",
-            Some(_) => "Saved sessions (AES-256-GCM)",
-        });
-    for (name, origin, cookies) in sessions.unwrap_or_default() {
+        .item(
+            PopupMenuItem::new("Import Global Cookies JSON (all projects)…").on_click(
+                move |_, window, cx| {
+                    let _ = import_global.update(cx, |this, cx| {
+                        this.import_session_from_dialog(crate::Scope::Global, window, cx)
+                    });
+                },
+            ),
+        )
+        .separator();
+
+    let add_entry = |menu: PopupMenu,
+                     name: &str,
+                     scope: crate::Scope,
+                     origin: &str,
+                     cookies: usize,
+                     window: &mut Window,
+                     cx: &mut Context<PopupMenu>| {
         let host = ::url::Url::parse(origin)
             .ok()
             .and_then(|u| u.host_str().map(String::from))
-            .unwrap_or_else(|| origin.clone());
+            .unwrap_or_else(|| origin.to_string());
         let label = format!("{name}  ·  {host}  ({cookies} cookies)");
         let sub_tab = tab.clone();
-        let name = name.clone();
-        let origin = origin.clone();
-        menu = menu.submenu(label, window, cx, move |sub, _, _| {
+        let name = name.to_string();
+        let origin = origin.to_string();
+        menu.submenu(label, window, cx, move |sub, _, _| {
             let open_tab = sub_tab.clone();
-            let open_url = origin.clone();
+            let open_name = name.clone();
+            let scope_tab = sub_tab.clone();
+            let scope_name = name.clone();
+            let (scope_label, next_scope) = match scope {
+                crate::Scope::Project => ("Make global (all projects)", crate::Scope::Global),
+                crate::Scope::Global => ("Move to this project only", crate::Scope::Project),
+            };
             let copy_tab = sub_tab.clone();
             let copy_cmd = format!("gitviber browser tab new {name} {origin} --session {name}");
             let copy_name = name.clone();
             let del_tab = sub_tab.clone();
             let del_name = name.clone();
+            let del_label = match scope {
+                crate::Scope::Global => "Delete global session",
+                crate::Scope::Project => "Delete session",
+            };
             sub.item(
-                PopupMenuItem::new(format!("Open {origin}")).on_click(move |_, window, cx| {
-                    let _ = open_tab.update(cx, |this, cx| this.open_url(&open_url, window, cx));
+                PopupMenuItem::new(format!("Open {origin} (with session)")).on_click(
+                    move |_, window, cx| {
+                        let _ = open_tab.update(cx, |this, cx| {
+                            this.open_saved_session(open_name.clone(), scope, window, cx)
+                        });
+                    },
+                ),
+            )
+            .item(
+                PopupMenuItem::new(scope_label).on_click(move |_, window, cx| {
+                    let _ = scope_tab.update(cx, |this, cx| {
+                        this.set_session_scope(scope_name.clone(), next_scope, window, cx)
+                    });
                 }),
             )
             .item(
@@ -113,13 +150,47 @@ fn session_items(
             )
             .separator()
             .item(
-                PopupMenuItem::new("Delete session").on_click(move |_, window, cx| {
+                PopupMenuItem::new(del_label).on_click(move |_, window, cx| {
                     let _ = del_tab.update(cx, |this, cx| {
-                        this.delete_session(del_name.clone(), window, cx)
+                        this.delete_session(del_name.clone(), scope, window, cx)
                     });
                 }),
             )
-        });
+        })
+    };
+
+    match sessions {
+        None => {
+            menu = menu.label("Loading saved sessions…");
+        }
+        Some([]) => {
+            menu = menu.label("No saved sessions yet (auto-saves on login handoff)");
+        }
+        Some(list) => {
+            let globals: Vec<_> = list
+                .iter()
+                .filter(|(_, sc, _, _)| *sc == crate::Scope::Global)
+                .collect();
+            let locals: Vec<_> = list
+                .iter()
+                .filter(|(_, sc, _, _)| *sc == crate::Scope::Project)
+                .collect();
+            if !globals.is_empty() {
+                menu = menu.label("Global — all projects (AES-256-GCM)");
+                for (name, scope, origin, cookies) in &globals {
+                    menu = add_entry(menu, name, *scope, origin, *cookies, window, cx);
+                }
+            }
+            if !locals.is_empty() {
+                if !globals.is_empty() {
+                    menu = menu.separator();
+                }
+                menu = menu.label("This project (AES-256-GCM)");
+                for (name, scope, origin, cookies) in &locals {
+                    menu = add_entry(menu, name, *scope, origin, *cookies, window, cx);
+                }
+            }
+        }
     }
     menu.separator().item(
         PopupMenuItem::new("Clear Browsing Data…").on_click(|_, window, cx| {

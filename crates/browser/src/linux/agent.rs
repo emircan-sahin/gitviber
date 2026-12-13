@@ -457,6 +457,34 @@ fn new_tab(
     Ok((route.id, name))
 }
 
+/// Opens a user-visible browser tab with its own isolated ephemeral cookie store (never touching
+/// the user's shared cookies), for loading a saved session from the toolbar menu.
+pub(crate) fn agent_open_session_tab(app: &Handle, root: &str, url: &str) -> Res<String> {
+    let _ = app_handle().set(app.clone());
+    let route = Route {
+        id: crate::ui::new_id(),
+        root: root.into(),
+    };
+    let store_id = super::next_id();
+    ask(&route.id, |a| a.store = Some(store_id));
+    if let Err(e) = live(app, &route, url) {
+        forget_tab(&route.id);
+        super::forget_asked(&route.id);
+        return Err(e);
+    }
+    app.emit(
+        "browser-open",
+        Opened {
+            id: &route.id,
+            url,
+            root: &route.root,
+            pty: 0,
+            show: true,
+        },
+    );
+    Ok(route.id)
+}
+
 fn live(app: &Handle, route: &Route, url: &str) -> Res<bool> {
     let made = super::num(&route.id).is_none();
     if made {

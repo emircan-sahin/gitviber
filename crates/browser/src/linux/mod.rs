@@ -15,12 +15,12 @@ mod native;
 mod picture;
 pub mod wpe;
 
-pub(crate) use agent::agent_handoff;
 pub use agent::{
     agent_appearance, agent_close_tab, agent_device, agent_dialog, agent_dialogs, agent_find_tab,
     agent_give_back, agent_js, agent_new_tab, agent_page, agent_pane_closed, agent_playing,
     agent_ptys, agent_running, agent_shown, agent_tab, agent_tabs, agent_users,
 };
+pub(crate) use agent::{agent_handoff, agent_open_session_tab};
 pub use cookies::{agent_clear_store, agent_cookies, agent_own_store, agent_set_cookies};
 pub use engine::{Answer, Ask, Cursor, Item};
 pub use native::{

@@ -122,6 +122,16 @@ pub fn is_page_url(url: &str) -> bool {
     url == BLANK || web_url(url).as_deref() == Some(url)
 }
 
+/// Canonicalizes a web page URL (`http://` / `https://`) or `about:blank` for a browser tab,
+/// adding any missing root slash (e.g. `http://localhost:5173` -> `http://localhost:5173/`).
+pub fn canonical_page_url(url: &str) -> Option<String> {
+    if url == BLANK {
+        Some(BLANK.into())
+    } else {
+        web_url(url)
+    }
+}
+
 /// A port's page on this machine.
 pub fn port_url(port: u16) -> String {
     format!("http://localhost:{port}/")
@@ -247,6 +257,17 @@ mod tests {
             assert!(!is_page_url(url), "{url:?}");
         }
         assert!(is_page_url("http://[::1]:3000/"));
+        assert_eq!(
+            canonical_page_url("http://localhost:5173").as_deref(),
+            Some("http://localhost:5173/")
+        );
+        assert_eq!(
+            canonical_page_url("http://127.0.0.1:8080/app?x=1").as_deref(),
+            Some("http://127.0.0.1:8080/app?x=1")
+        );
+        assert_eq!(canonical_page_url(BLANK).as_deref(), Some(BLANK));
+        assert_eq!(canonical_page_url("javascript:alert(1)"), None);
+        assert_eq!(canonical_page_url("http://user:pw@localhost:3000"), None);
     }
 
     #[test]

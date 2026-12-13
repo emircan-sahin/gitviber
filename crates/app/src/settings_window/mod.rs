@@ -1122,8 +1122,21 @@ fn refusal(why: &'static str, fix: &'static str, settings: WeakEntity<SettingsWi
     }
 }
 
+/// Plays a notification sound once so the user can audition it in Settings.
+pub fn preview_notification_sound(sound: String, cx: &mut App) {
+    let core = gitviber_ui::core(cx);
+    cx.background_spawn(async move {
+        api::app::notification_preview_sound(&core, sound);
+    })
+    .detach();
+}
+
 /// Send Test: sent where macOS can show it, and otherwise says why not. Never asks by itself.
 pub fn send_test_notification(settings: WeakEntity<SettingsWindow>, cx: &mut App) {
+    let s = Settings::get(cx);
+    let sound = s
+        .notify_sound
+        .then(|| s.notify_sound_name.as_str().to_string());
     let core = gitviber_ui::core(cx);
     let sent = cx.background_spawn(async move {
         let permission = if IS_MAC {
@@ -1139,6 +1152,7 @@ pub fn send_test_notification(settings: WeakEntity<SettingsWindow>, cx: &mut App
             "GitViber".into(),
             "Notifications are on. Click one to come back here.".into(),
             None,
+            sound,
         )?;
         Ok(Ok(permission == Some(Permission::Quiet)))
     });

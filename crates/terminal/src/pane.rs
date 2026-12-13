@@ -129,6 +129,8 @@ pub(crate) struct Metrics {
     pub bounds: Bounds<Pixels>,
     pub origin: Point<Pixels>,
     pub cell: Size<Pixels>,
+    /// Cell size in device pixels (for `TIOCGWINSZ`, `CSI 14 t`, `CSI 16 t`, and inline images).
+    pub cell_px: (u16, u16),
     pub cols: usize,
     pub rows: usize,
 }
@@ -330,6 +332,7 @@ impl TerminalPane {
             cx.observe_window_activation(window, |this, window, cx| {
                 this.window_activated(window.is_window_active(), cx)
             }),
+            cx.on_release(|this: &mut Self, cx| this.drop_graphics(cx)),
         ];
         let pane = TerminalPane {
             id,
@@ -778,10 +781,21 @@ impl TerminalPane {
         self.run_task = None;
     }
 
+    /// Releases any cached inline-image GPU textures from GPUI's atlas when the pane closes.
+    fn drop_graphics(&mut self, cx: &mut App) {
+        let retired = self.session.emu.lock().graphics.clear_all();
+        for image in retired {
+            cx.defer(move |cx| cx.drop_image(image, None));
+        }
+    }
+
     /// Fits the grid to the room the element measured; starts the shell at its first size.
     pub(crate) fn fit(&mut self, metrics: Metrics, cx: &mut Context<Self>) {
         let first_metrics = self.metrics.is_none_or(|m| {
-            m.cell != metrics.cell || m.cols != metrics.cols || m.rows != metrics.rows
+            m.cell != metrics.cell
+                || m.cell_px != metrics.cell_px
+                || m.cols != metrics.cols
+                || m.rows != metrics.rows
         });
         self.metrics = Some(metrics);
         let proposed = GridSize {
@@ -790,16 +804,13 @@ impl TerminalPane {
         };
         self.proposed = Some(proposed);
         if first_metrics {
-            let (w, h) = (
-                f32::from(metrics.cell.width),
-                f32::from(metrics.cell.height),
-            );
+            let (cell_w_px, cell_h_px) = metrics.cell_px;
             self.session.outbox.set_answers(|a| {
                 a.size = alacritty_terminal::event::WindowSize {
                     num_lines: proposed.rows,
                     num_cols: proposed.cols,
-                    cell_width: w.round() as u16,
-                    cell_height: h.round() as u16,
+                    cell_width: cell_w_px,
+                    cell_height: cell_h_px,
                 };
             });
         }
@@ -815,6 +826,7 @@ impl TerminalPane {
         self.apply_fit(w, h, history, cx);
         if !self.started {
             self.started = true;
+            let (pw, ph) = self.pixel_dimensions(self.size);
             self.session.spawn(Spawn {
                 cwd: self.cwd.to_string_lossy().into_owned(),
                 folder: self
@@ -823,10 +835,17 @@ impl TerminalPane {
                     .map(|f| f.to_string_lossy().into_owned()),
                 cols: self.size.cols,
                 rows: self.size.rows,
+                pixel_width: pw,
+                pixel_height: ph,
                 integration: self.config.shell_integration,
             });
             self.pty_size = Some(self.size);
         }
+    }
+
+    fn pixel_dimensions(&self, size: GridSize) -> (u16, u16) {
+        let (cw, ch) = self.metrics.map_or((8, 16), |m| m.cell_px);
+        (size.cols.saturating_mul(cw), size.rows.saturating_mul(ch))
     }
 
     fn apply_fit(&mut self, width: f32, height: f32, history: usize, cx: &mut Context<Self>) {
@@ -856,7 +875,8 @@ impl TerminalPane {
         } else {
             self.hold_task = None;
         }
-        if size != self.size {
+        let size_changed = size != self.size;
+        if size_changed {
             self.session
                 .emu
                 .lock()
@@ -874,7 +894,16 @@ impl TerminalPane {
                 self.mark_dirty(cx);
             }
         }
-        if self.started && (size != self.pty_size.unwrap_or(size) || was_holding != cols_later) {
+        if !self.started {
+            return;
+        }
+        if self.holding || Some(self.size) == self.pty_size {
+            self.resize_task = None;
+        } else if size_changed || was_holding || self.resize_task.is_none() {
+            // Reset the debounce only on a real size change (or once held columns settle),
+            // never on unrelated output/selection repaints: a streaming TUI repainting faster
+            // than PTY_RESIZE_WAIT otherwise cancelled resize_task every frame and starved the
+            // PTY of SIGWINCH indefinitely.
             self.resize_task = Some(cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(PTY_RESIZE_WAIT).await;
                 let _ = this.update(cx, |pane, _| pane.send_size());
@@ -884,11 +913,14 @@ impl TerminalPane {
 
     /// Tells the program its size once a resize settled, held columns included: one SIGWINCH.
     fn send_size(&mut self) {
+        self.resize_task = None;
         if self.holding || Some(self.size) == self.pty_size {
             return;
         }
         self.pty_size = Some(self.size);
-        self.session.resize_pty(self.size.cols, self.size.rows);
+        let (pw, ph) = self.pixel_dimensions(self.size);
+        self.session
+            .resize_pty(self.size.cols, self.size.rows, pw, ph);
     }
 
     pub(crate) fn mode(&self) -> TermMode {
@@ -1863,7 +1895,7 @@ impl Render for TerminalPane {
         let elevated = self.theme.elevated;
         let border = self.theme.border_strong;
         let fg = self.theme.foreground;
-        let overlays = self.link_overlays(window.scale_factor());
+        let overlays = self.link_overlays(window.scale_factor(), cx);
         div()
             .id(("terminal-pane", self.id))
             .track_focus(&self.focus)
@@ -1955,7 +1987,7 @@ impl Render for TerminalPane {
 impl TerminalPane {
     /// The hints' labels, each at its link's first cell (the part typed dimmed), and what ⌘-click
     /// on the hovered link does.
-    fn link_overlays(&self, scale: f32) -> Vec<gpui::AnyElement> {
+    fn link_overlays(&self, scale: f32, cx: &App) -> Vec<gpui::AnyElement> {
         let Some(m) = self.metrics else { return vec![] };
         let (offset, alt) = {
             let emu = self.session.emu.lock();
@@ -2044,7 +2076,7 @@ impl TerminalPane {
                 .text_size(px(11.5))
                 .whitespace_nowrap()
                 .children(
-                    link.hint()
+                    link.hint(gitviber_ui::Settings::get(cx).browser_open_links)
                         .lines()
                         .map(|l| div().child(l.to_string()))
                         .collect::<Vec<_>>(),
@@ -2271,6 +2303,7 @@ mod tests {
                 bounds: Bounds::new(gpui::point(px(0.), px(0.)), gpui::size(px(1000.), px(600.))),
                 origin: gpui::point(px(0.), px(0.)),
                 cell,
+                cell_px: (20, 40),
                 cols: 100,
                 rows: 30,
             });
@@ -2852,6 +2885,115 @@ mod tests {
         assert!(to_a[0].starts_with("\x1b[<0;") && to_a[0].ends_with('M'));
         assert!(to_a[1].starts_with("\x1b[<32;"));
         assert!(to_a[2].ends_with('m'));
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+    }
+
+    /// A streaming TUI (Claude Code's spinner, output, or selection drag) repaints the pane
+    /// faster than `PTY_RESIZE_WAIT`. Unrelated repaints must not reset the resize debounce and
+    /// starve the PTY of SIGWINCH, while an actual ongoing drag still debounces to one resize.
+    #[gpui::test]
+    fn streaming_repaints_do_not_starve_pty_resize(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            gitviber_ui::test_support::install_theme(cx);
+            crate::init(cx);
+        });
+        let core = Arc::new(Core::new(Arc::new(|_| {})));
+        let (one, cx) = cx.add_window_view(|window, cx| {
+            let pane = new_pane(
+                1,
+                core,
+                std::env::temp_dir(),
+                None,
+                None,
+                TerminalConfig::default(),
+                TerminalTheme::dark(),
+                window,
+                cx,
+            );
+            pane.update(cx, |p, _| {
+                p.started = true;
+                p.pty_size = Some(p.size);
+            });
+            One(pane)
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let pane = one.read_with(cx, |o, _| o.0.clone());
+        let initial = pane.read_with(cx, |p, _| p.size);
+        let metrics = pane.read_with(cx, |p, _| p.metrics.expect("laid out"));
+        let narrower = Metrics {
+            cols: initial.cols.saturating_sub(15) as usize,
+            rows: initial.rows.saturating_sub(4) as usize,
+            ..metrics
+        };
+
+        // First resize, then repaint every 20 ms (< PTY_RESIZE_WAIT = 50 ms) with unchanged size.
+        pane.update(cx, |p, cx| p.fit(narrower, cx));
+        for _ in 0..5 {
+            cx.background_executor
+                .advance_clock(Duration::from_millis(20));
+            cx.run_until_parked();
+            pane.update(cx, |p, cx| p.fit(narrower, cx));
+        }
+        let sent = pane.read_with(cx, |p, _| p.session.resized());
+        assert_eq!(
+            sent,
+            vec![(narrower.cols as u16, narrower.rows as u16)],
+            "unrelated repaints must not starve SIGWINCH"
+        );
+
+        // An actual drag changing size every 20 ms still debounces to one SIGWINCH at the end.
+        let mut last = narrower;
+        for step in 1..=4 {
+            last = Metrics {
+                cols: narrower.cols - step,
+                rows: narrower.rows,
+                ..narrower
+            };
+            pane.update(cx, |p, cx| p.fit(last, cx));
+            cx.background_executor
+                .advance_clock(Duration::from_millis(20));
+            cx.run_until_parked();
+        }
+        assert!(
+            pane.read_with(cx, |p, _| p.session.resized()).is_empty(),
+            "still debouncing while size keeps changing"
+        );
+        cx.background_executor.advance_clock(PTY_RESIZE_WAIT);
+        cx.run_until_parked();
+        assert_eq!(
+            pane.read_with(cx, |p, _| p.session.resized()),
+            vec![(last.cols as u16, last.rows as u16)],
+            "one SIGWINCH after drag settles"
+        );
+
+        // With >REWRAP_LINES of history, held columns settle after HOLD_COLS and then deliver
+        // SIGWINCH even while repaints keep arriving every 20 ms.
+        pane.update(cx, |p, _| {
+            let mut emu = p.session.emu.lock();
+            for i in 0..(crate::input::REWRAP_LINES + 50) {
+                emu.feed(format!("line {i}\r\n").as_bytes());
+            }
+        });
+        let held = Metrics {
+            cols: last.cols - 8,
+            rows: last.rows,
+            ..last
+        };
+        pane.update(cx, |p, cx| p.fit(held, cx));
+        for _ in 0..10 {
+            cx.background_executor
+                .advance_clock(Duration::from_millis(20));
+            cx.run_until_parked();
+            pane.update(cx, |p, cx| p.fit(held, cx));
+        }
+        assert_eq!(
+            pane.read_with(cx, |p, _| p.session.resized()),
+            vec![(held.cols as u16, held.rows as u16)],
+            "held-column resize must deliver SIGWINCH under continuous repaints"
+        );
+
         cx.update(|window, _| window.remove_window());
         cx.run_until_parked();
     }

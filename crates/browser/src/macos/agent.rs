@@ -414,6 +414,38 @@ fn new_tab(
     Ok((route.id, name))
 }
 
+/// Opens a user-visible browser tab with its own isolated non-persistent cookie store (never
+/// touching the user's shared cookies), for loading a saved session from the toolbar menu.
+pub(crate) fn agent_open_session_tab(app: &Handle, root: &str, url: &str) -> Res<String> {
+    let mtm = main_thread()?;
+    APP.with(|a| {
+        a.get_or_init(|| app.clone());
+    });
+    let route = Route {
+        id: NSUUID::new().UUIDString().to_string().to_lowercase(),
+        root: root.into(),
+    };
+    let store = unsafe { WKWebsiteDataStore::nonPersistentDataStore(mtm) };
+    ask(&route.id, |a| a.store = Some(store));
+    if let Err(e) = live(app, &route, url) {
+        forget_tab(&route.id);
+        super::forget(&route.id);
+        return Err(e);
+    }
+    emit(
+        app,
+        "browser-open",
+        Opened {
+            id: &route.id,
+            url,
+            root: &route.root,
+            pty: 0,
+            show: true,
+        },
+    );
+    Ok(route.id)
+}
+
 /// The tab's view made, at `url`, when it has none (new, or parked), and awake: whether it was
 /// made.
 fn live(app: &Handle, route: &Route, url: &str) -> Res<bool> {

@@ -117,6 +117,28 @@ string_enum!(
         Custom = "Custom",
     }
 );
+string_enum!(
+    /// Where URLs clicked in a terminal open by default.
+    OpenLinksIn {
+        LocalInApp = "local_in_app",
+        BuiltIn = "built_in",
+        External = "external",
+    }
+);
+
+string_enum!(
+    /// System chime played when notification sound is turned on.
+    NotifySound {
+        Glass = "Glass",
+        Pop = "Pop",
+        Hero = "Hero",
+        Ping = "Ping",
+        Purr = "Purr",
+        Submarine = "Submarine",
+        System = "System",
+    }
+);
+
 string_enum!(UiFont {
     System = "System",
     Geist = "Geist",
@@ -537,6 +559,8 @@ via_serde!(
     ResumeMode,
     TerminalCursor,
     ImageCompare,
+    OpenLinksIn,
+    NotifySound,
     ThemeId,
     Preset
 );
@@ -728,6 +752,11 @@ settings! {
     /// Off by default: agents ask before irreversible actions (pay, publish, delete, send).
     /// On: agents execute multi-step workflows without pausing for confirmation prompts.
     browser_agent_autonomous: bool = false,
+    /// Off by default: newly auto-saved logins stay in the current repository's shelf unless
+    /// promoted to global. On: newly auto-saved logins are stored globally across all projects.
+    browser_global_sessions: bool = false,
+    /// Where URLs clicked in a terminal open (local in built-in vs always built-in vs system browser).
+    browser_open_links: OpenLinksIn = OpenLinksIn::LocalInApp,
     /// The last Code / Preview choice on an SVG. Set from the viewer, not the settings.
     svg_preview: bool = false,
     /// The last mode picked on a changed image. Set from the viewer.
@@ -746,6 +775,9 @@ settings! {
     background_fetch: u32 = 0,
     /// Off until asked for: turning it on is what asks the OS for permission.
     notify: bool = false,
+    /// Off by default even when desktop notifications are on: silent unless opted in.
+    notify_sound: bool = false,
+    notify_sound_name: NotifySound = NotifySound::Glass,
     notify_agent_done: bool = true,
     notify_agent_waiting: bool = true,
     notify_terminal: bool = true,

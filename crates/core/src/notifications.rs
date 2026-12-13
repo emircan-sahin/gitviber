@@ -53,23 +53,63 @@ pub fn request() -> Result<Permission, String> {
 }
 
 /// `target`: what a click on it should show (the app reads it, "pane:<id>"), given back with
-/// Event::NotificationClick. Fails where UN can't post, which the app does then.
-pub fn send(title: &str, body: &str, target: Option<&str>) -> Result<(), String> {
+/// Event::NotificationClick. `sound`: `None` for silent, `Some("System")` for the OS default, or
+/// a macOS system sound name like `"Glass"`. Fails where UN can't post, which the app does then.
+pub fn send(
+    title: &str,
+    body: &str,
+    target: Option<&str>,
+    sound: Option<&str>,
+) -> Result<(), String> {
     #[cfg(target_os = "macos")]
-    if let Some(sent) = mac::send(title, body, target) {
+    if let Some(sent) = mac::send(title, body, target, sound) {
+        if sent.is_ok() {
+            if let Some(name) = sound.filter(|n| !n.eq_ignore_ascii_case("system")) {
+                play_sound_throttled(name);
+            }
+        }
         return sent;
     }
     // No click comes back from the daemon here: a notification only tells.
     let _ = target;
     #[cfg(target_os = "linux")]
     {
-        linux::send(title, body)
+        linux::send(title, body, sound)
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (title, body);
+        let _ = (title, body, sound);
         Err(UNPOSTED.into())
     }
+}
+
+/// Plays a notification sound immediately (for auditioning in Settings).
+pub fn play_sound(name: &str) {
+    #[cfg(target_os = "macos")]
+    mac::play_sound(name);
+    #[cfg(target_os = "linux")]
+    linux::play_sound(name);
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    let _ = name;
+}
+
+/// Cooldown so several agents finishing in the same second don't stack overlapping chimes.
+#[cfg(target_os = "macos")]
+fn play_sound_throttled(name: &str) {
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant};
+
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    const COOLDOWN: Duration = Duration::from_millis(1500);
+
+    let now = Instant::now();
+    if let Ok(mut last) = LAST.lock() {
+        if last.is_some_and(|t| now.saturating_duration_since(t) < COOLDOWN) {
+            return;
+        }
+        *last = Some(now);
+    }
+    mac::play_sound(name);
 }
 
 /// What `send` says where it can't post: outside an app bundle, or on a platform with no sender.
@@ -99,9 +139,25 @@ mod linux {
             .replace('>', "&gt;")
     }
 
-    pub fn send(title: &str, body: &str) -> Result<(), String> {
+    fn freedesktop_sound(name: &str) -> &'static str {
+        match name.to_ascii_lowercase().as_str() {
+            "pop" | "ping" => "message-new-instant",
+            "submarine" | "purr" => "bell",
+            _ => "complete",
+        }
+    }
+
+    fn hints(sound: Option<&str>) -> String {
+        match sound {
+            Some(name) => format!("@a{{sv}} {{'sound-name': <'{}'>}}", freedesktop_sound(name)),
+            None => "@a{sv} {'suppress-sound': <true>}".into(),
+        }
+    }
+
+    pub fn send(title: &str, body: &str, sound: Option<&str>) -> Result<(), String> {
         // Typed, so it marshals the same with or without the daemon's introspection.
         let mut cmd = crate::launch::desktop_tool("gdbus");
+        let hint = hints(sound);
         cmd.args([
             "call",
             "--session",
@@ -113,7 +169,7 @@ mod linux {
             "'gitviber'",
         ])
         .args([quoted(title), quoted(&plain(body))])
-        .args(["@as []", "@a{sv} {}", "int32 -1"])
+        .args(["@as []", &hint, "int32 -1"])
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
         let out = crate::process::spawn(&mut cmd)
@@ -124,6 +180,14 @@ mod linux {
         }
         let why = String::from_utf8_lossy(&out.stderr);
         Err(format!("No notification daemon answered: {}", why.trim()))
+    }
+
+    pub fn play_sound(name: &str) {
+        let mut cmd = crate::launch::desktop_tool("canberra-gtk-play");
+        cmd.args(["-i", freedesktop_sound(name)])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        let _ = crate::process::spawn(&mut cmd);
     }
 
     #[cfg(test)]
@@ -139,6 +203,19 @@ mod linux {
         #[test]
         fn a_body_shows_markup_as_written() {
             assert_eq!(super::plain("a <b> & c"), "a &lt;b&gt; &amp; c");
+        }
+
+        #[test]
+        fn hints_suppress_or_select_sound() {
+            assert_eq!(super::hints(None), "@a{sv} {'suppress-sound': <true>}");
+            assert_eq!(
+                super::hints(Some("Glass")),
+                "@a{sv} {'sound-name': <'complete'>}"
+            );
+            assert_eq!(
+                super::hints(Some("Pop")),
+                "@a{sv} {'sound-name': <'message-new-instant'>}"
+            );
         }
     }
 }
@@ -340,7 +417,13 @@ mod mac {
     }
 
     /// None outside an app bundle, where the app posts instead.
-    pub fn send(title: &str, body: &str, target: Option<&str>) -> Option<Result<(), String>> {
+    pub fn send(
+        title: &str,
+        body: &str,
+        target: Option<&str>,
+        sound: Option<&str>,
+    ) -> Option<Result<(), String>> {
+        let system_sound = sound.is_some_and(|n| n.eq_ignore_ascii_case("system"));
         objc2::rc::autoreleasepool(|_| {
             let center = center()?;
             // Asked here, not trusted from the page: macOS takes a notification it won't show
@@ -355,7 +438,7 @@ mod mac {
                 Err(e) => return Some(Err(e)),
             }
             let sent = ask(REPLY, |tx| unsafe {
-                let Some(request) = build(title, body, target) else {
+                let Some(request) = build(title, body, target, system_sound) else {
                     let _ = tx.send(Err("Could not build the notification".to_string()));
                     return;
                 };
@@ -373,11 +456,31 @@ mod mac {
         })
     }
 
-    /// An autoreleased UNNotificationRequest, shown at once, with the default sound.
+    /// Plays a macOS system sound by name (`Glass`, `Pop`, `Hero`, etc.) via `NSSound`.
+    pub fn play_sound(name: &str) {
+        let lookup = if name.eq_ignore_ascii_case("system") {
+            "Glass"
+        } else {
+            name
+        };
+        objc2::rc::autoreleasepool(|_| unsafe {
+            let Some(cls) = AnyClass::get(c"NSSound") else {
+                return;
+            };
+            let sound: *mut AnyObject = msg_send![cls, soundNamed: ns_string(&c_string(lookup))];
+            if !sound.is_null() {
+                let _: Bool = msg_send![sound, stop];
+                let _: Bool = msg_send![sound, play];
+            }
+        });
+    }
+
+    /// An autoreleased UNNotificationRequest, shown at once; silent unless `system_sound` is true.
     pub(super) unsafe fn build(
         title: &str,
         body: &str,
         target: Option<&str>,
+        system_sound: bool,
     ) -> Option<*mut AnyObject> {
         let content: *mut AnyObject =
             msg_send![AnyClass::get(c"UNMutableNotificationContent")?, new];
@@ -387,9 +490,11 @@ mod mac {
         let filled = (|| {
             let _: () = msg_send![content, setTitle: ns_string(&c_string(title))];
             let _: () = msg_send![content, setBody: ns_string(&c_string(body))];
-            let sound: *mut AnyObject =
-                msg_send![AnyClass::get(c"UNNotificationSound")?, defaultSound];
-            let _: () = msg_send![content, setSound: sound];
+            if system_sound {
+                let sound: *mut AnyObject =
+                    msg_send![AnyClass::get(c"UNNotificationSound")?, defaultSound];
+                let _: () = msg_send![content, setSound: sound];
+            }
             if let Some(target) = target {
                 let info: *mut AnyObject = msg_send![
                     AnyClass::get(c"NSDictionary")?,
@@ -410,6 +515,14 @@ mod mac {
         })();
         let _: () = msg_send![content, release];
         filled
+    }
+
+    /// Whether `request`'s content carries a `UNNotificationSound`.
+    #[cfg(test)]
+    pub(super) unsafe fn has_sound(request: *mut AnyObject) -> bool {
+        let content: *mut AnyObject = msg_send![request, content];
+        let sound: *mut AnyObject = msg_send![content, sound];
+        !sound.is_null()
     }
 
     /// What a click on `request` gives back.
@@ -478,14 +591,32 @@ mod tests {
     }
 
     /// What's sent carries the target a click gives back; a NUL from a terminal doesn't stop it.
+    /// Sound is attached only when requested (off by default).
     #[cfg(target_os = "macos")]
     #[test]
     fn a_request_carries_its_target() {
         objc2::rc::autoreleasepool(|_| unsafe {
-            let request = mac::build("Claude Code", "Needs\0 you", Some("pane:7")).unwrap();
+            let request = mac::build("Claude Code", "Needs\0 you", Some("pane:7"), false).unwrap();
             assert_eq!(mac::target_of(request), Some("pane:7".into()));
-            let request = mac::build("Push finished", "", None).unwrap();
+            assert!(!mac::has_sound(request));
+            let request = mac::build("Push finished", "", None, true).unwrap();
             assert_eq!(mac::target_of(request), None);
+            assert!(mac::has_sound(request));
+        });
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn system_chimes_exist_in_appkit() {
+        use crate::objc::{c_string, ns_string};
+        use objc2::msg_send;
+        use objc2::runtime::{AnyClass, AnyObject};
+        objc2::rc::autoreleasepool(|_| unsafe {
+            let cls = AnyClass::get(c"NSSound").unwrap();
+            for name in ["Glass", "Pop", "Hero", "Ping", "Purr", "Submarine"] {
+                let sound: *mut AnyObject = msg_send![cls, soundNamed: ns_string(&c_string(name))];
+                assert!(!sound.is_null(), "macOS system sound {name} should load");
+            }
         });
     }
 }

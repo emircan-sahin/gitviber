@@ -12,7 +12,7 @@ use super::network;
 use super::notes;
 use super::output;
 use super::picks::{self, Bounds};
-use super::sessions::{self, Session, Shelf};
+use super::sessions::{self, Scope, Session, Shelf};
 use super::{Go, PageState};
 use crate::Handle;
 use gitviber_core::Res;
@@ -292,7 +292,11 @@ fn tabs(
             let name = name.map_or_else(|| target(to), |n| Ok(Some(n)))?;
             // Read first: a session that isn't there makes no tab.
             let saved = match session {
-                Some(s) => Some((shelf(app, &root)?.load(&s)?, s)),
+                Some(s) => {
+                    let (project, global) = shelves(app, &root)?;
+                    let (loaded, scope) = sessions::load_any(&project, &global, &s)?;
+                    Some((loaded, s, scope))
+                }
                 None => None,
             };
             let idle = idle.map_or(control::IDLE, |m| Duration::from_secs(u64::from(m) * 60));
@@ -316,13 +320,33 @@ fn tabs(
                 said.push(out);
                 Ok(())
             };
-            if let Some((session, s)) = &saved {
+            if let Some((session, s, scope)) = &saved {
                 more(&mut said, load(app, (id.clone(), Found::Made), s, session))?;
-                bind_session(&id, s);
-            } else if shelf(app, &root).is_ok_and(|sh| sh.exists(&name)) {
-                said.push(format!(
-                    "Saved session `{name}` exists: pass `--session {name}` or run `session load {name}` to reuse it."
-                ));
+                bind_session(&id, s, *scope);
+            } else if let Ok((project, global)) = shelves(app, &root) {
+                let candidate = sessions::exists_any(&project, &global, &name)
+                    .map(|sc| (name.clone(), sc))
+                    .or_else(|| {
+                        url.as_deref().and_then(|u| {
+                            let slug = sessions::auto_session_name("t1", u);
+                            (slug != name)
+                                .then(|| {
+                                    sessions::exists_any(&project, &global, &slug)
+                                        .map(|sc| (slug, sc))
+                                })
+                                .flatten()
+                        })
+                    });
+                if let Some((found_name, scope)) = candidate {
+                    let tag = if scope == Scope::Global {
+                        " global"
+                    } else {
+                        ""
+                    };
+                    said.push(format!(
+                        "Saved{tag} session `{found_name}` exists: pass `--session {found_name}` or run `session load {found_name}` to reuse it."
+                    ));
+                }
             }
             if let Some(url) = url {
                 let made = saved.is_none();
@@ -384,12 +408,26 @@ fn tabs(
                     .filter(|u| !u.is_empty());
                     let saved_note = auto_save_tab(app, &id, &root, &tab_name);
                     Ok(Reply::out(match (url, saved_note) {
-                        (Some(url), Some((saved_name, summary))) => format!(
-                            "Returned by user at {url} — session auto-saved as `{saved_name}` ({summary})."
-                        ),
-                        (None, Some((saved_name, summary))) => format!(
-                            "Returned by user — session auto-saved as `{saved_name}` ({summary})."
-                        ),
+                        (Some(url), Some((saved_name, scope, summary))) => {
+                            let tag = if scope == Scope::Global {
+                                " [global]"
+                            } else {
+                                ""
+                            };
+                            format!(
+                                "Returned by user at {url} — session auto-saved as `{saved_name}`{tag} ({summary})."
+                            )
+                        }
+                        (None, Some((saved_name, scope, summary))) => {
+                            let tag = if scope == Scope::Global {
+                                " [global]"
+                            } else {
+                                ""
+                            };
+                            format!(
+                                "Returned by user — session auto-saved as `{saved_name}`{tag} ({summary})."
+                            )
+                        }
                         (Some(url), None) => format!("Returned by user at {url}."),
                         (None, None) => "Returned by user.".into(),
                     }))
@@ -437,15 +475,20 @@ fn tabs(
             }
             // Auto-save refreshed cookies/storage for session-backed or handed-off tabs before closing.
             let auto_saved = bound_session(&id)
-                .and_then(|session_name| auto_save_tab(app, &id, &root, &session_name));
+                .and_then(|(session_name, _)| auto_save_tab(app, &id, &root, &session_name));
             // After a command running on it, not through it.
             let queue = queue(&id);
             let _turn = take_turn(&queue, STEP)?;
             let gone = id.clone();
             let closed = main(app, move |app| super::agent_close_tab(app, &gone))?;
             Ok(Reply::out(match auto_saved {
-                Some((saved_name, _)) => {
-                    format!("Closed tab {closed} (session `{saved_name}` updated)")
+                Some((saved_name, scope, _)) => {
+                    let tag = if scope == Scope::Global {
+                        " [global]"
+                    } else {
+                        ""
+                    };
+                    format!("Closed tab {closed} (session `{saved_name}`{tag} updated)")
                 }
                 None => format!("Closed tab {closed}"),
             }))
@@ -453,7 +496,7 @@ fn tabs(
     }
 }
 
-/// `session …`, saved with the pane's repository; `to`: the tab the command goes to.
+/// `session …`, saved with the pane's repository or globally; `to`: the tab the command goes to.
 fn sessions(
     app: &Handle,
     pty: u32,
@@ -463,7 +506,7 @@ fn sessions(
     cwd: &str,
     stdin_json: Option<&str>,
 ) -> Res<Reply> {
-    let shelf_here = || shelf(app, &root);
+    let shelves_here = || shelves(app, &root);
     let tab = || {
         let (root, name) = (root.clone(), target(to)?);
         main(app, move |app| {
@@ -471,19 +514,66 @@ fn sessions(
         })
     };
     match op {
-        Sessions::List => Ok(Reply::out(sessions_text(&shelf_here()?.list(), now()))),
-        Sessions::Delete(s) => {
-            shelf_here()?.delete(&s)?;
-            Ok(Reply::out(format!("Deleted session {s}")))
+        Sessions::List => {
+            let (project, global) = shelves_here()?;
+            Ok(Reply::out(sessions_text(
+                &sessions::list_all(&project, &global),
+                now(),
+            )))
+        }
+        Sessions::Delete { name, global } => {
+            let (project, global_shelf) = shelves_here()?;
+            if global {
+                global_shelf.delete(&name)?;
+                Ok(Reply::out(format!("Deleted global session {name}")))
+            } else if project.exists(&name) {
+                project.delete(&name)?;
+                Ok(Reply::out(format!("Deleted session {name}")))
+            } else if global_shelf.exists(&name) {
+                Err(format!(
+                    "Session {name} is global (shared across all projects): pass `--global` to delete it"
+                ))
+            } else {
+                project.delete(&name)?;
+                Ok(Reply::out(format!("Deleted session {name}")))
+            }
+        }
+        Sessions::Scope {
+            name,
+            global,
+            force,
+        } => {
+            let (project, global_shelf) = shelves_here()?;
+            let (from, to_shelf, target_scope) = if global {
+                (&project, &global_shelf, Scope::Global)
+            } else {
+                (&global_shelf, &project, Scope::Project)
+            };
+            if !from.exists(&name) && to_shelf.exists(&name) {
+                let label = if global { "global" } else { "project-scoped" };
+                return Ok(Reply::out(format!("Session {name} is already {label}.")));
+            }
+            let session = from.move_to(&name, to_shelf, force)?;
+            let desc = if target_scope == Scope::Global {
+                "global (available in all projects and worktrees)"
+            } else {
+                "project-only (limited to this repository)"
+            };
+            Ok(Reply::out(format!(
+                "Session {name} is now {desc}: {}.",
+                summary(&session)
+            )))
         }
         Sessions::Import {
             name,
             source,
             origin,
+            global,
             force,
             delete_source,
         } => {
-            let shelf = shelf_here()?;
+            let (project, global_shelf) = shelves_here()?;
+            let target_shelf = if global { &global_shelf } else { &project };
             let (raw, source_path) = if source == "-" {
                 let text = stdin_json.ok_or_else(|| {
                     "Pipe JSON into `session import <name> -`, or pass a file path.".to_string()
@@ -510,7 +600,7 @@ fn sessions(
                 (text, Some(resolved))
             };
             let (session, skipped) = sessions::parse_import_json(&raw, origin.as_deref(), now())?;
-            shelf.save(&name, &session, force)?;
+            target_shelf.save(&name, &session, force)?;
             let mut notes = Vec::new();
             if skipped > 0 {
                 notes.push(format!("{skipped} invalid cookie entries skipped"));
@@ -528,13 +618,19 @@ fn sessions(
             } else {
                 format!(" ({})", notes.join("; "))
             };
+            let scope_tag = if global { " [global]" } else { "" };
             Ok(Reply::out(format!(
-                "Imported session {name} (encrypted at rest): {}.{suffix}",
+                "Imported session {name}{scope_tag} (encrypted at rest): {}.{suffix}",
                 summary(&session)
             )))
         }
         Sessions::Save(s, save) => {
-            let shelf = shelf_here()?;
+            let (project, global_shelf) = shelves_here()?;
+            let (target_shelf, scope) = if save.global {
+                (&global_shelf, Scope::Global)
+            } else {
+                (&project, Scope::Project)
+            };
             let (id, found) = tab()?;
             // The user's tab holds the user's sign-ins: not saved for the agents.
             let (session, left_out) = drive(app, id.clone(), found, |tab| {
@@ -544,23 +640,29 @@ fn sessions(
                 tab.strict()?;
                 Ok(res)
             })?;
-            shelf.save(&s, &session, save.force)?;
-            bind_session(&id, &s);
+            target_shelf.save(&s, &session, save.force)?;
+            bind_session(&id, &s, scope);
+            let scope_tag = if save.global { " [global]" } else { "" };
             Ok(Reply::out(format!(
-                "Saved session {s}: {}.{}",
+                "Saved session {s}{scope_tag}: {}.{}",
                 summary(&session),
                 left_out_text(&left_out)
             )))
         }
-        Sessions::Load(s) => {
-            let session = shelf_here()?.load(&s)?;
+        Sessions::Load { name, global } => {
+            let (project, global_shelf) = shelves_here()?;
+            let (session, scope) = if global {
+                (global_shelf.load(&name)?, Scope::Global)
+            } else {
+                sessions::load_any(&project, &global_shelf, &name)?
+            };
             let (id, found) = tab()?;
             let out = drive(app, id.clone(), found, |tab| {
                 tab.strict()?;
                 tab.yours()?;
-                tab.load_session(&s, &session)
+                tab.load_session(&name, &session)
             })?;
-            bind_session(&id, &s);
+            bind_session(&id, &name, scope);
             Ok(Reply::out(out))
         }
         Sessions::Clear => {
@@ -594,9 +696,11 @@ pub(super) fn close_soon(app: &Handle, id: String) {
     });
 }
 
-fn shelf(app: &Handle, root: &str) -> Res<Shelf> {
+fn shelves(app: &Handle, root: &str) -> Res<(Shelf, Shelf)> {
     let data = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    Ok(Shelf::of(&data, &sessions::repository(root)?))
+    let project = Shelf::of(&data, &sessions::repository(root)?);
+    let global = Shelf::global(&data);
+    Ok((project, global))
 }
 
 fn now() -> u64 {
@@ -617,37 +721,37 @@ struct Memory {
     secrets: Vec<(String, String)>,
     /// Optional answer text for `window.prompt()` set by `dialogs accept <text>`.
     prompt_text: Option<String>,
-    /// Saved session name bound to this tab (loaded, saved, or auto-saved after handoff),
-    /// so `tab close` can persist refreshed cookies without relying on the agent to remember.
-    session_name: Option<String>,
+    /// Saved session name and scope bound to this tab (loaded, saved, or auto-saved after
+    /// handoff), so `tab close` persists refreshed cookies back to the same shelf.
+    session: Option<(String, Scope)>,
 }
 
-fn bind_session(id: &str, name: &str) {
+fn bind_session(id: &str, name: &str, scope: Scope) {
     remember(id, |m| {
-        m.session_name = Some(name.to_string());
+        m.session = Some((name.to_string(), scope));
     });
 }
 
-fn bound_session(id: &str) -> Option<String> {
-    remember(id, |m| m.session_name.clone())
+fn bound_session(id: &str) -> Option<(String, Scope)> {
+    remember(id, |m| m.session.clone())
 }
 
 fn clear_bound_session(id: &str) {
     remember(id, |m| {
-        m.session_name = None;
+        m.session = None;
     });
 }
 
 /// Best-effort automatic session save for a private agent tab (after handoff return or before
 /// `tab close`). Never touches `--shared` tabs, blank pages, or IndexedDB (avoids macOS keychain
-/// prompts). Returns `(saved_name, summary)` on success.
+/// prompts). Returns `(saved_name, scope, summary)` on success.
 fn auto_save_tab(
     app: &Handle,
     id: &str,
     root: &str,
     fallback_tab_name: &str,
-) -> Option<(String, String)> {
-    let shelf = shelf(app, root).ok()?;
+) -> Option<(String, Scope, String)> {
+    let (project, global) = shelves(app, root).ok()?;
     let (session, _) = drive(app, id.to_string(), Found::Open, |tab| {
         tab.strict()?;
         tab.yours()?;
@@ -661,11 +765,35 @@ fn auto_save_tab(
     if session.cookies.is_empty() && session.local.is_empty() && session.session.is_empty() {
         return None;
     }
-    let name = bound_session(id)
-        .unwrap_or_else(|| sessions::auto_session_name(fallback_tab_name, &session.origin));
-    shelf.save(&name, &session, true).ok()?;
-    bind_session(id, &name);
-    Some((name, summary(&session)))
+    let (name, scope) = match bound_session(id) {
+        Some((name, Scope::Project)) if !project.exists(&name) && global.exists(&name) => {
+            // Promoted to global while the tab was open: update the global copy instead of
+            // creating a duplicate project session.
+            (name, Scope::Global)
+        }
+        Some((name, Scope::Global)) if !global.exists(&name) && project.exists(&name) => {
+            (name, Scope::Project)
+        }
+        Some((name, scope)) => (name, scope),
+        None => {
+            let name = sessions::auto_session_name(fallback_tab_name, &session.origin);
+            let scope = if project.exists(&name) {
+                Scope::Project
+            } else if global.exists(&name) || sessions::global_by_default() {
+                Scope::Global
+            } else {
+                Scope::Project
+            };
+            (name, scope)
+        }
+    };
+    let target = match scope {
+        Scope::Project => &project,
+        Scope::Global => &global,
+    };
+    target.save(&name, &session, true).ok()?;
+    bind_session(id, &name, scope);
+    Some((name, scope, summary(&session)))
 }
 
 /// Spawns a background auto-save when the user returns a non-`--wait` handoff tab via the UI.
@@ -673,6 +801,40 @@ pub(crate) fn auto_save_soon(app: Handle, id: String, root: String, tab_name: St
     std::thread::spawn(move || {
         let _ = auto_save_tab(&app, &id, &root, &tab_name);
     });
+}
+
+/// Opens a saved session from the browser toolbar's Sessions menu in a new isolated tab with all
+/// its cookies, storage, and IndexedDB loaded.
+pub(crate) fn open_saved_session(
+    app: &Handle,
+    root: &str,
+    name: &str,
+    scope: Scope,
+) -> Res<String> {
+    let data = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let session = match scope {
+        Scope::Global => Shelf::global(&data).load(name)?,
+        Scope::Project => Shelf::of(&data, &sessions::repository(root)?).load(name)?,
+    };
+    let origin = session.origin.clone();
+    let at = root.to_string();
+    let id = main(app, move |app| {
+        super::agent_open_session_tab(app, &at, &origin)
+    })?;
+    if let Err(e) = load(app, (id.clone(), Found::Made), name, &session) {
+        let gone = id.clone();
+        let _ = main(app, move |_| {
+            super::close(&gone);
+            Ok(())
+        });
+        return Err(e);
+    }
+    bind_session(&id, name, scope);
+    Ok(format!(
+        "Loaded session `{name}` ({} cookies) for {}.",
+        session.cookies.len(),
+        session.origin
+    ))
 }
 
 /// The tab's last few commands with the page as each left it, for the nudge out of a loop.
@@ -2617,14 +2779,19 @@ fn left_out_text(left_out: &[LeftOut]) -> String {
 }
 
 /// `session list` at `now` (seconds since 1970).
-fn sessions_text(saved: &[(String, Session)], now: u64) -> String {
+fn sessions_text(saved: &[(String, Scope, Session)], now: u64) -> String {
     if saved.is_empty() {
-        return "No sessions saved for this repository.".into();
+        return "No sessions saved (project or global).".into();
     }
-    let lines = saved.iter().map(|(name, s)| {
+    let lines = saved.iter().map(|(name, scope, s)| {
         let age = Duration::from_secs(now.saturating_sub(s.saved));
+        let tag = if *scope == Scope::Global {
+            "  [global]"
+        } else {
+            ""
+        };
         format!(
-            "{name}  {}  {} cookies  (saved {})",
+            "{name}{tag}  {}  {} cookies  (saved {})",
             s.origin,
             s.cookies.len(),
             ago(age)
@@ -2740,8 +2907,17 @@ mod tests {
             "{said}"
         );
         assert!(!said.contains("t0ken"));
-        let text = sessions_text(&[("mert".into(), session)], 1_000 + 3 * 3600);
-        assert_eq!(text, "mert  https://app.test  1 cookies  (saved 3h ago)");
+        let text = sessions_text(
+            &[
+                ("mert".into(), Scope::Project, session.clone()),
+                ("gads".into(), Scope::Global, session),
+            ],
+            1_000 + 3 * 3600,
+        );
+        assert_eq!(
+            text,
+            "mert  https://app.test  1 cookies  (saved 3h ago)\ngads  [global]  https://app.test  1 cookies  (saved 3h ago)"
+        );
         assert!(!text.contains("s3cret") && !text.contains("t0ken"));
         assert!(sessions_text(&[], 0).starts_with("No sessions"));
     }

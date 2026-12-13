@@ -355,12 +355,21 @@ fn notify_desktop(id: &str, reason: Option<&str>, cx: &mut App) {
     if cfg!(test) {
         return;
     }
+    let s = gitviber_ui::Settings::get(cx);
+    let sound = s
+        .notify_sound
+        .then(|| s.notify_sound_name.as_str().to_string());
     let body = reason
         .unwrap_or("An agent needs your input in a browser tab.")
         .to_string();
     let target = format!("browser:{id}");
     cx.background_spawn(async move {
-        let _ = gitviber_core::notifications::send("GitViber Browser", &body, Some(&target));
+        let _ = gitviber_core::notifications::send(
+            "GitViber Browser",
+            &body,
+            Some(&target),
+            sound.as_deref(),
+        );
     })
     .detach();
 }
@@ -443,6 +452,7 @@ struct AppliedSettings {
     muted: bool,
     skill: bool,
     autonomous: bool,
+    global_sessions: bool,
 }
 
 /// Settings → Browser, as the views and the socket take it; the skill off the UI thread.
@@ -457,6 +467,7 @@ fn send_settings(was: &mut Option<AppliedSettings>, cx: &mut App) {
         muted: s.browser_mute_agent_tabs,
         skill: s.browser_agent_control && s.browser_agent_skill,
         autonomous: s.browser_agent_autonomous,
+        global_sessions: s.browser_global_sessions,
     };
     if *was == Some(now) {
         return;
@@ -464,6 +475,7 @@ fn send_settings(was: &mut Option<AppliedSettings>, cx: &mut App) {
     let skill_was = was.map(|w| (w.skill, w.autonomous));
     *was = Some(now);
     crate::configure(now.live, now.park, now.drawn, now.console, now.muted);
+    crate::sessions::set_global_by_default(now.global_sessions);
     if let Some(handle) = crate::installed() {
         crate::server::set_enabled(handle, now.control);
     }

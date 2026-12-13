@@ -189,6 +189,8 @@ fn pane_env(root: &std::path::Path, out: &std::path::Path, cx: &mut gpui_kit::Ap
         root.to_string_lossy().into_owned(),
         80,
         24,
+        640,
+        384,
         false,
         None,
         |_| true,

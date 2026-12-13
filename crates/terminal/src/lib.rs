@@ -27,6 +27,7 @@ mod config;
 mod element;
 mod find;
 mod follow;
+mod graphics;
 mod hints;
 mod history;
 mod input;

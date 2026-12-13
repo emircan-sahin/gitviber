@@ -16,6 +16,8 @@ pub fn pty_spawn(
     cwd: String,
     cols: u16,
     rows: u16,
+    pixel_width: u16,
+    pixel_height: u16,
     integration: bool,
     folder: Option<String>,
     output: impl FnMut(&[u8]) -> bool + Send + 'static,
@@ -32,6 +34,8 @@ pub fn pty_spawn(
         Path::new(&cwd),
         cols,
         rows,
+        pixel_width,
+        pixel_height,
         scripts.as_deref(),
         Box::new(output),
         Box::new(exit),
@@ -87,8 +91,15 @@ pub fn keep_dropped(_core: &Core, paths: Vec<String>) -> Vec<String> {
     clipboard::keep_dropped(paths)
 }
 
-pub fn pty_resize(core: &Core, id: u32, cols: u16, rows: u16) -> Res<()> {
-    core.ptys.resize(id, cols, rows)
+pub fn pty_resize(
+    core: &Core,
+    id: u32,
+    cols: u16,
+    rows: u16,
+    pixel_width: u16,
+    pixel_height: u16,
+) -> Res<()> {
+    core.ptys.resize(id, cols, rows, pixel_width, pixel_height)
 }
 
 /// `bytes` of a terminal's output it has parsed, which lets a paused reader go on.
@@ -254,15 +265,22 @@ pub fn notification_request(_core: &Core) -> Res<notifications::Permission> {
     notifications::request()
 }
 
-/// `target`: given back with Event::NotificationClick when the user clicks it. Fails with
+/// `target`: given back with Event::NotificationClick when the user clicks it. `sound`: None for
+/// silent, Some("System") for the OS default, or a macOS chime name like `"Glass"`. Fails with
 /// notifications::UNPOSTED where the app posts them itself.
 pub fn notification_send(
     _core: &Core,
     title: String,
     body: String,
     target: Option<String>,
+    sound: Option<String>,
 ) -> Res<()> {
-    notifications::send(&title, &body, target.as_deref())
+    notifications::send(&title, &body, target.as_deref(), sound.as_deref())
+}
+
+/// Plays a notification sound once (Settings preview).
+pub fn notification_preview_sound(_core: &Core, sound: String) {
+    notifications::play_sound(&sound);
 }
 
 /// At the running app's id: a dev build's bundle may have its own.

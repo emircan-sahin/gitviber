@@ -43,8 +43,6 @@ mod user_downloads;
 
 pub use handle::{install, installed, Event, Handle, Sink};
 #[cfg(target_os = "macos")]
-pub(crate) use macos::agent_handoff;
-#[cfg(target_os = "macos")]
 pub use macos::{
     agent_appearance, agent_chosen, agent_clear_store, agent_close_tab, agent_cookies,
     agent_device, agent_dialog, agent_dialogs, agent_done, agent_find_tab, agent_give_back,
@@ -56,8 +54,8 @@ pub use macos::{
     keep_data_in_memory, key_to_page, navigate, network_log, page_device, pick, place, reader_mode,
     reader_style, set_agent, snapshot, snapshot_then, zoom,
 };
-#[cfg(not(target_os = "macos"))]
-pub(crate) use platform::agent_handoff;
+#[cfg(target_os = "macos")]
+pub(crate) use macos::{agent_handoff, agent_open_session_tab};
 #[cfg(not(target_os = "macos"))]
 pub use platform::{
     agent_appearance, agent_chosen, agent_clear_store, agent_close_tab, agent_cookies,
@@ -70,7 +68,9 @@ pub use platform::{
     keep_data_in_memory, key_to_page, navigate, network_log, page_device, pick, place, reader_mode,
     reader_style, set_agent, snapshot, snapshot_then, zoom,
 };
-pub use sessions::Shelf;
+#[cfg(not(target_os = "macos"))]
+pub(crate) use platform::{agent_handoff, agent_open_session_tab};
+pub use sessions::{Scope, Shelf};
 pub use ui::init;
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -329,6 +329,9 @@ mod other {
         _: Option<&str>,
         _: Option<&str>,
     ) -> Res<(String, Found)> {
+        Err(UNSUPPORTED.into())
+    }
+    pub(crate) fn agent_open_session_tab(_: &Handle, _: &str, _: &str) -> Res<String> {
         Err(UNSUPPORTED.into())
     }
     pub fn agent_new_tab(

@@ -214,6 +214,18 @@ fn a_tab_saves_only_what_it_can_load_again() {
     .unwrap();
     assert!(phone.device.as_ref().is_some_and(|d| d.rotated));
     assert_eq!(Saved::of(&phone.selection()).unwrap(), phone);
+    // A terminal link without a trailing slash (e.g. `http://localhost:5173`) normalizes cleanly
+    // instead of falling back to `about:blank`.
+    let no_slash = Saved::of(&Selection::Browser {
+        id: "c".into(),
+        url: "http://localhost:5173".into(),
+        title: None,
+        device: None,
+        zoom: None,
+        scheme: None,
+    })
+    .unwrap();
+    assert_eq!(no_slash.url, "http://localhost:5173/");
 }
 
 #[test]

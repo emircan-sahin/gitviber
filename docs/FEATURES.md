@@ -56,6 +56,9 @@ Your terminals belong to the window: switching project or worktree leaves every 
 its place, and a new one starts in the project that's open. A terminal can open in another project
 or any folder too; a tab from another project shows its name beside the branch. Drag a terminal's
 tab to reorder them, or use Move Left / Move Right in its menu; the order is kept with the rest.
+Panes support inline terminal images via the Kitty Graphics Protocol and iTerm2 `OSC 1337` (with
+real cell/window pixel dimensions), so image previews render directly inside Codex CLI, Claude
+Code, `kitten icat`, `viu`, `yazi`, and `chafa`.
 
 ### Knowing when an agent needs you
 
@@ -64,7 +67,9 @@ tab to reorder them, or use Move Left / Move Right in its menu; the order is kep
   menu brings you to that terminal.
 - Other agents get the dot when they ring the terminal bell or send a notification.
 - Desktop notifications are off until you turn them on (Settings → Notifications, one switch per kind).
-  On Linux they go to the desktop's notification service; clicking one there doesn't bring
+  Notification sounds stay off by default even when notifications are enabled; turning on **Play sound**
+  lets you pick and preview a chime (`Glass`, `Pop`, `Hero`, `Ping`, `Purr`, `Submarine`, or `System` on
+  macOS). On Linux they go to the desktop's notification service; clicking one there doesn't bring
   GitViber forward.
 - The **Agents menu** in the top bar lists every agent in your terminals, the ones waiting for you
   first, and the Dock icon counts those. A badge on its icon pulses while an agent works and stays
@@ -179,7 +184,8 @@ reading.
   an image, and a folder outside it shows in the file manager. A bare name under a line that names
   its folder (`- p4.png` after `…/onb-c/ içinde:`) opens from that folder, and a path with spaces
   (a macOS screenshot, `~/Desktop/Ekran Resmi 2026-10-15 18.34.46.png`) is one link.
-- A link to a page on this machine (`localhost:3000`) opens in a browser tab, any other in your browser.
+- A link to a page on this machine (`localhost:3000`) opens in a browser tab, any other in your
+  system browser—or change the default for all terminal links in `Settings → Browser → Open terminal links in` (`Local in app`, `Built-in`, or `External`).
 - A commit's SHA opens it in a tab and selects it in History. `#123` or a link to one of the repo's
   pull requests or issues opens it in its own tab.
 - `⌃⇧Space` puts a label on every one of those links on screen, in vim or Claude Code too: type it
@@ -328,10 +334,15 @@ every command, and `gitviber browser help <command>` prints one alone (`help cli
 
 - Each tab has its own cookies and storage, so two tabs can be two accounts of the app you're
   testing. `tab new --shared` uses your logins instead.
-- `session save` keeps a tab's login (cookies, localStorage and sessionStorage) for the repository
-  and its worktrees, and `tab new --session` or `session load` puts it into another tab or another
-  agent's. `--indexeddb` adds the page's IndexedDB, for apps that keep their login there; a database
-  that holds a Blob or is too big is named and left out. Saved sessions are readable by you alone.
+- `session save` keeps a tab's login (cookies, localStorage and sessionStorage) encrypted at rest
+  (AES-256-GCM) for the repository and its worktrees—or globally across every project and worktree
+  with `--global` (or by promoting an existing session via `session scope <name> global` or the
+  browser toolbar's lock menu, which can also open any saved session directly into an isolated tab
+  loaded with its cookies and storage). `tab new --session` and `session load` check the current repository
+  first and fall back to global sessions automatically. `--indexeddb` adds the page's IndexedDB,
+  for apps that keep their login there; a database that holds a Blob or is too big is named and
+  left out. Saved sessions are readable by you alone, and `Settings → Browser → Share auto-saved
+  logins across all projects` lets handoff auto-saves default to global.
 
 **Acting on a page**
 

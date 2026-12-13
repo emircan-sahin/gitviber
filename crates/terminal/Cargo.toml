@@ -29,6 +29,10 @@ alacritty_terminal = "=0.26.0"
 unicode-width = "=0.2.2"
 # A link's host as a browser reads it; core's own version.
 url = "=2.5.8"
+# Inline terminal graphics (Kitty graphics protocol & iTerm2 OSC 1337): all already in the tree.
+base64 = "=0.22.1"
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg"] }
+miniz_oxide = "=0.8.9"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # The Dock badge (NSApp.dockTile), as core's own raw messages.

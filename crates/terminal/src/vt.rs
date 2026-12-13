@@ -40,6 +40,9 @@ struct Tracked {
     keys: [usize; 2],
     titles: usize,
     scheme_notify: bool,
+    reset_all: bool,
+    cleared_main: bool,
+    cleared_alt: bool,
 }
 
 const SCHEME_NOTIFY: PrivateMode = PrivateMode::Unknown(2031);
@@ -83,6 +86,20 @@ impl Parser {
 
     pub fn sync_timeout(&self) -> &StdSyncHandler {
         self.processor.sync_timeout()
+    }
+
+    /// Returns and resets pending screen-clear / reset events observed since the last call:
+    /// `(reset_all, cleared_main, cleared_alt)`.
+    pub fn take_clear_events(&mut self) -> (bool, bool, bool) {
+        let events = (
+            self.tracked.reset_all,
+            self.tracked.cleared_main,
+            self.tracked.cleared_alt,
+        );
+        self.tracked.reset_all = false;
+        self.tracked.cleared_main = false;
+        self.tracked.cleared_alt = false;
+        events
     }
 
     /// A fresh processor in place of one whose buffer grew; the stacks it filled stay counted.
@@ -185,22 +202,44 @@ impl<T: EventListener> Handler for Bounded<'_, T> {
     }
 
     fn reset_state(&mut self) {
-        *self.tracked = Tracked::default();
+        *self.tracked = Tracked {
+            reset_all: true,
+            ..Tracked::default()
+        };
         Handler::reset_state(self.term)
+    }
+
+    fn clear_screen(&mut self, mode: ClearMode) {
+        if matches!(mode, ClearMode::All | ClearMode::Saved) {
+            if self.term.mode().contains(TermMode::ALT_SCREEN) {
+                self.tracked.cleared_alt = true;
+            } else {
+                self.tracked.cleared_main = true;
+            }
+        }
+        Handler::clear_screen(self.term, mode)
     }
 
     fn set_private_mode(&mut self, mode: PrivateMode) {
         if mode == SCHEME_NOTIFY {
             self.tracked.scheme_notify = true;
         }
-        Handler::set_private_mode(self.term, mode)
+        let was_alt = self.term.mode().contains(TermMode::ALT_SCREEN);
+        Handler::set_private_mode(self.term, mode);
+        if self.term.mode().contains(TermMode::ALT_SCREEN) != was_alt {
+            self.tracked.cleared_alt = true;
+        }
     }
 
     fn unset_private_mode(&mut self, mode: PrivateMode) {
         if mode == SCHEME_NOTIFY {
             self.tracked.scheme_notify = false;
         }
-        Handler::unset_private_mode(self.term, mode)
+        let was_alt = self.term.mode().contains(TermMode::ALT_SCREEN);
+        Handler::unset_private_mode(self.term, mode);
+        if self.term.mode().contains(TermMode::ALT_SCREEN) != was_alt {
+            self.tracked.cleared_alt = true;
+        }
     }
 
     /// DECRQM for 2031 says it's honored (alacritty answers "not recognized"): a program that asks
@@ -249,7 +288,6 @@ impl<T: EventListener> Handler for Bounded<'_, T> {
         save_cursor_position();
         restore_cursor_position();
         clear_line(mode: LineClearMode);
-        clear_screen(mode: ClearMode);
         clear_tabs(mode: TabulationClearMode);
         set_tabs(interval: u16);
         reverse_index();

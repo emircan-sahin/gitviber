@@ -2509,6 +2509,7 @@ name = "gitviber-terminal"
 version = "0.1.31"
 dependencies = [
  "alacritty_terminal",
+ "base64 0.22.1",
  "futures",
  "gitviber-core",
  "gitviber-files",
@@ -2518,7 +2519,9 @@ dependencies = [
  "gpui-pre",
  "gpui-pre-apple",
  "gpui-pre-platform",
+ "image",
  "libc",
+ "miniz_oxide 0.8.9",
  "objc2 0.6.4",
  "serde",
  "serde_json",

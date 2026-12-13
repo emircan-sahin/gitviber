@@ -1,7 +1,8 @@
 //! Logins an agent saved from a tab (`session save`), auto-saved on handoff return, or imported
 //! from another browser (`session import`): its cookies, and the storage and IndexedDB of the
 //! page's origin. They hold login tokens: they're encrypted at rest with AES-256-GCM in the app's
-//! data folder, in one folder for each repository, readable by this user alone, and never printed
+//! data folder, either in one folder per repository (`Scope::Project`) or shared across all
+//! repositories and worktrees (`Scope::Global`), readable by this user alone, and never printed
 //! in full nor sent anywhere.
 
 use super::root_key;
@@ -11,7 +12,36 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use url::Url;
+
+/// Whether a saved session belongs to one repository (and its worktrees) or is shared globally
+/// across every project and worktree in GitViber.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Scope {
+    Project,
+    Global,
+}
+
+impl Scope {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Scope::Project => "project",
+            Scope::Global => "global",
+        }
+    }
+}
+
+/// Default scope for newly auto-saved handoff sessions (from Settings → Browser).
+static GLOBAL_BY_DEFAULT: AtomicBool = AtomicBool::new(false);
+
+pub fn set_global_by_default(enabled: bool) {
+    GLOBAL_BY_DEFAULT.store(enabled, Ordering::Relaxed);
+}
+
+pub fn global_by_default() -> bool {
+    GLOBAL_BY_DEFAULT.load(Ordering::Relaxed)
+}
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Session {
@@ -53,7 +83,7 @@ pub struct Cookie {
     pub expires: Option<f64>,
     pub secure: bool,
     pub http_only: bool,
-    /// "lax" or "strict"; None for WebKit's default.
+    /// "lax", "strict", or "none"; None for WebKit's default.
     pub same_site: Option<String>,
 }
 
@@ -77,12 +107,14 @@ pub fn repository(root: &str) -> Result<String, String> {
     }
 }
 
-/// The sessions saved for one repository. Names are one whatever their case, as the Mac's
-/// folders take them.
+/// The sessions saved for one repository (or the shared global shelf). Names are one whatever
+/// their case, as the Mac's folders take them.
 pub struct Shelf {
     dir: PathBuf,
     repo_key: String,
 }
+
+const GLOBAL_SHELF_KEY: &str = "global";
 
 impl Shelf {
     /// `data`: the app's data folder; `repository`: what `repository` gave.
@@ -93,6 +125,20 @@ impl Shelf {
             dir: shelves(data).join(&repo_key),
             repo_key,
         }
+    }
+
+    /// The global shelf shared across every repository and worktree. Its folder name (`global`)
+    /// cannot collide with a repository shelf's 32-hex-char SHA-256 prefix, and its AEAD AAD
+    /// prevents cross-shelf ciphertext transplant.
+    pub fn global(data: &Path) -> Self {
+        Self {
+            dir: shelves(data).join(GLOBAL_SHELF_KEY),
+            repo_key: GLOBAL_SHELF_KEY.to_string(),
+        }
+    }
+
+    pub fn is_global(&self) -> bool {
+        self.repo_key == GLOBAL_SHELF_KEY
     }
 
     fn file(&self, name: &str) -> Result<PathBuf, String> {
@@ -184,13 +230,67 @@ impl Shelf {
         std::fs::remove_file(&path).map_err(|_| format!("No session {name}"))
     }
 
-    /// Every repository's, as Clear Browsing Data empties the browser.
+    /// Moves a saved session from this shelf to `dest`, re-encrypting under `dest`'s AAD.
+    /// Leaves the source untouched if `dest` already has `name` and `!force`.
+    pub fn move_to(&self, name: &str, dest: &Shelf, force: bool) -> Result<Session, String> {
+        let session = self.load(name)?;
+        if self.dir == dest.dir {
+            return Ok(session);
+        }
+        dest.save(name, &session, force)?;
+        let _ = self.delete(name);
+        Ok(session)
+    }
+
+    /// Every repository's (and global's), as Clear Browsing Data empties the browser.
     pub fn clear_all(data: &Path) -> std::io::Result<()> {
         match std::fs::remove_dir_all(shelves(data)) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             done => done,
         }
     }
+}
+
+/// Loads `name` from the project shelf first, falling back to the global shelf when not saved
+/// in the project.
+pub fn load_any(project: &Shelf, global: &Shelf, name: &str) -> Result<(Session, Scope), String> {
+    if project.exists(name) {
+        return project.load(name).map(|s| (s, Scope::Project));
+    }
+    if global.exists(name) {
+        return global.load(name).map(|s| (s, Scope::Global));
+    }
+    // Produce the standard missing/invalid-name error message.
+    project.load(name).map(|s| (s, Scope::Project))
+}
+
+/// Returns which shelf holds `name` (project takes precedence over global).
+pub fn exists_any(project: &Shelf, global: &Shelf, name: &str) -> Option<Scope> {
+    if project.exists(name) {
+        Some(Scope::Project)
+    } else if global.exists(name) {
+        Some(Scope::Global)
+    } else {
+        None
+    }
+}
+
+/// Lists all readable sessions across the project shelf and the global shelf, sorted by name
+/// (project before global when both have the same name).
+pub fn list_all(project: &Shelf, global: &Shelf) -> Vec<(String, Scope, Session)> {
+    let mut all: Vec<(String, Scope, Session)> = project
+        .list()
+        .into_iter()
+        .map(|(n, s)| (n, Scope::Project, s))
+        .chain(
+            global
+                .list()
+                .into_iter()
+                .map(|(n, s)| (n, Scope::Global, s)),
+        )
+        .collect();
+    all.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    all
 }
 
 /// Validates a session name (matching `control::session_name`: 1..=32 ASCII letters, digits,
@@ -593,6 +693,7 @@ fn normalize_same_site(raw: &str) -> Option<String> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "lax" => Some("lax".into()),
         "strict" => Some("strict".into()),
+        "none" | "no_restriction" => Some("none".into()),
         _ => None,
     }
 }
@@ -1026,7 +1127,7 @@ mod tests {
         assert_eq!(s.saved, 1234);
         assert_eq!(s.cookies.len(), 3);
         assert!(s.cookies[0].http_only);
-        assert_eq!(s.cookies[0].same_site, None);
+        assert_eq!(s.cookies[0].same_site.as_deref(), Some("none"));
         assert_eq!(s.cookies[1].expires, None);
         assert_eq!(s.cookies[1].same_site.as_deref(), Some("lax"));
         assert_eq!(s.cookies[2].expires, Some(1_900_000_000.0));
@@ -1057,5 +1158,87 @@ mod tests {
         assert!(parse_import_json(ext_json, Some("file:///etc/passwd"), 0).is_err());
         assert!(parse_import_json("not json", None, 0).is_err());
         assert!(parse_import_json("[]", None, 0).is_err());
+    }
+
+    #[test]
+    fn global_sessions_are_shared_across_repos_with_project_precedence_and_safe_promotion() {
+        let dir = crate::files::ScratchDir::new("sessions-global").unwrap();
+        let proj_a = Shelf::of(dir.path(), "/w/repo-a");
+        let proj_b = Shelf::of(dir.path(), "/w/repo-b");
+        let global = Shelf::global(dir.path());
+        assert!(global.is_global());
+        assert!(!proj_a.is_global());
+
+        let gads = session("https://ads.google.com");
+        let local_a = session("http://localhost:3000");
+
+        // Save in repo-a, then promote to global: repo-b sees it automatically.
+        proj_a.save("gads", &gads, false).unwrap();
+        proj_a.save("admin", &local_a, false).unwrap();
+        assert_eq!(exists_any(&proj_b, &global, "gads"), None);
+
+        proj_a.move_to("gads", &global, false).unwrap();
+        assert!(!proj_a.exists("gads"));
+        assert!(global.exists("gads"));
+        assert_eq!(exists_any(&proj_a, &global, "gads"), Some(Scope::Global));
+        assert_eq!(exists_any(&proj_b, &global, "gads"), Some(Scope::Global));
+        assert_eq!(
+            load_any(&proj_b, &global, "gads"),
+            Ok((gads.clone(), Scope::Global))
+        );
+
+        // Copying raw ciphertext from global into a project shelf must fail AEAD AAD check.
+        let raw_global = std::fs::read_to_string(global.file("gads").unwrap()).unwrap();
+        private_dirs(&proj_b.dir).unwrap();
+        std::fs::write(proj_b.file("gads").unwrap(), &raw_global).unwrap();
+        assert!(proj_b.load("gads").is_err());
+        proj_b.delete("gads").unwrap();
+
+        // Project session of the same name overrides global in that project without touching global.
+        let override_s = session("https://sandbox.ads.google.com");
+        proj_a.save("gads", &override_s, false).unwrap();
+        assert_eq!(
+            load_any(&proj_a, &global, "gads"),
+            Ok((override_s.clone(), Scope::Project))
+        );
+        assert_eq!(
+            load_any(&proj_b, &global, "gads"),
+            Ok((gads.clone(), Scope::Global))
+        );
+
+        // move_to refuses overwrite unless force is true, leaving source intact.
+        assert!(proj_a.move_to("gads", &global, false).is_err());
+        assert!(proj_a.exists("gads"));
+        assert_eq!(global.load("gads"), Ok(gads));
+        proj_a.move_to("gads", &global, true).unwrap();
+        assert!(!proj_a.exists("gads"));
+        assert_eq!(global.load("gads"), Ok(override_s.clone()));
+
+        // list_all combines project + global sorted deterministically.
+        let listed: Vec<(String, Scope)> = list_all(&proj_a, &global)
+            .into_iter()
+            .map(|(n, sc, _)| (n, sc))
+            .collect();
+        assert_eq!(
+            listed,
+            vec![
+                ("admin".into(), Scope::Project),
+                ("gads".into(), Scope::Global),
+            ]
+        );
+
+        // Demote back from global to repo-b: disappears from global and repo-a.
+        global.move_to("gads", &proj_b, false).unwrap();
+        assert!(!global.exists("gads"));
+        assert_eq!(exists_any(&proj_a, &global, "gads"), None);
+        assert_eq!(
+            load_any(&proj_b, &global, "gads"),
+            Ok((override_s, Scope::Project))
+        );
+
+        // Clear Browsing Data wipes both project and global shelves.
+        Shelf::clear_all(dir.path()).unwrap();
+        assert!(list_all(&proj_a, &global).is_empty());
+        assert!(list_all(&proj_b, &global).is_empty());
     }
 }

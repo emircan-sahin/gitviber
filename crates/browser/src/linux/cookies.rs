@@ -137,6 +137,7 @@ unsafe fn read_cookie(api: &Api, c: Ptr) -> Cookie {
     let same_site = match (api.soup_cookie_get_same_site_policy)(c) {
         wpe::SOUP_SAME_SITE_LAX => Some("lax".into()),
         wpe::SOUP_SAME_SITE_STRICT => Some("strict".into()),
+        wpe::SOUP_SAME_SITE_NONE => Some("none".into()),
         _ => None,
     };
     Cookie {
@@ -224,7 +225,7 @@ mod tests {
                 expires: None,
                 secure: false,
                 http_only: false,
-                same_site: None,
+                same_site: Some("none".into()),
                 ..saved.clone()
             };
             let raw = make_cookie(api, &plain).unwrap();

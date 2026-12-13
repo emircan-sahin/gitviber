@@ -23,6 +23,12 @@ pub enum Found {
     XtVersion,
     /// CSI ? 996 n: is the background dark or light.
     ColorScheme,
+    /// CSI 16 t: cell size in pixels.
+    CellSizePixels,
+    /// Kitty Graphics Protocol APC (`ESC _ G <payload> ESC \`).
+    KittyGraphics(Vec<u8>),
+    /// iTerm2 Inline Images Protocol OSC (`ESC ] 1337;File=<payload> BEL|ST`).
+    ItermImage(Vec<u8>),
     /// An OSC past MAX_OSC: cancel it in the parser and skip what's left of it.
     CutOsc,
     /// The cut OSC ended here; `esc`: an ESC that ended it, to feed first.
@@ -42,6 +48,11 @@ enum State {
     OscEsc,
     Skip,
     SkipEsc,
+    ApcFirst,
+    Apc,
+    ApcEsc,
+    ApcSkip,
+    ApcSkipEsc,
 }
 
 /// Longer than our zsh's marks (its command line is cut at 200 characters, encoded); fish's command
@@ -52,6 +63,8 @@ const MAX_CSI: usize = 16;
 pub const MAX_OSC: usize = 1_500_000;
 /// Past this an OSC's buffer is worth giving back.
 const BIG_OSC: usize = 64 * 1024;
+/// Maximum single Kitty Graphics APC payload kept (8 MiB; chunked payloads are typically 4 KiB).
+pub const MAX_APC: usize = 8 * 1024 * 1024;
 
 pub struct Scanner {
     state: State,
@@ -60,6 +73,8 @@ pub struct Scanner {
     keep: bool,
     /// An OSC 133 that grew past MAX_KEPT: its start is kept, the rest passed over.
     cut: bool,
+    /// An OSC 1337;File= inline image payload: kept up to MAX_OSC.
+    iterm_file: bool,
     /// This OSC's length so far.
     osc_len: usize,
 }
@@ -71,6 +86,7 @@ impl Default for Scanner {
             buf: Vec::new(),
             keep: true,
             cut: false,
+            iterm_file: false,
             osc_len: 0,
         }
     }
@@ -94,12 +110,14 @@ impl Scanner {
                     self.state = match b {
                         b'[' => State::Csi,
                         b']' => State::Osc,
+                        b'_' => State::ApcFirst,
                         0x1b => State::Esc,
                         _ => State::Ground,
                     };
                     self.buf.clear();
                     self.keep = true;
                     self.cut = false;
+                    self.iterm_file = false;
                     self.osc_len = 0;
                 }
                 State::Csi => match b {
@@ -107,6 +125,7 @@ impl Scanner {
                         match (b, &self.buf[..]) {
                             (b'q', b">" | b">0") => out.push((i + 1, Found::XtVersion)),
                             (b'n', b"?996") => out.push((i + 1, Found::ColorScheme)),
+                            (b't', b"16") => out.push((i + 1, Found::CellSizePixels)),
                             _ => {}
                         }
                         self.state = State::Ground;
@@ -186,6 +205,71 @@ impl Scanner {
                         continue;
                     }
                 }
+                State::ApcFirst => match b {
+                    b'G' => self.state = State::Apc,
+                    0x1b => self.state = State::ApcSkipEsc,
+                    0x18 | 0x1a => self.state = State::Ground,
+                    _ => self.state = State::ApcSkip,
+                },
+                State::Apc => match b {
+                    0x1b => self.state = State::ApcEsc,
+                    0x18 | 0x1a => {
+                        self.buf = Vec::new();
+                        self.state = State::Ground;
+                    }
+                    _ => {
+                        let room = MAX_APC.saturating_sub(self.buf.len());
+                        let rest = &bytes[i..bytes.len().min(i + room)];
+                        match rest.iter().position(|&c| matches!(c, 0x1b | 0x18 | 0x1a)) {
+                            Some(at) => {
+                                self.buf.extend_from_slice(&rest[..at]);
+                                i += at;
+                            }
+                            None => {
+                                self.buf.extend_from_slice(rest);
+                                i += rest.len();
+                                if self.buf.len() >= MAX_APC {
+                                    self.buf = Vec::new();
+                                    self.state = State::ApcSkip;
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                },
+                State::ApcEsc => {
+                    if b == b'\\' {
+                        let data = std::mem::take(&mut self.buf);
+                        out.push((i + 1, Found::KittyGraphics(data)));
+                        self.state = State::Ground;
+                    } else {
+                        self.buf = Vec::new();
+                        self.state = State::Esc;
+                        continue;
+                    }
+                }
+                State::ApcSkip => match bytes[i..]
+                    .iter()
+                    .position(|&c| matches!(c, 0x1b | 0x18 | 0x1a))
+                {
+                    Some(at) => {
+                        i += at;
+                        if bytes[i] == 0x1b {
+                            self.state = State::ApcSkipEsc;
+                        } else {
+                            self.state = State::Ground;
+                        }
+                    }
+                    None => return,
+                },
+                State::ApcSkipEsc => {
+                    if b == b'\\' {
+                        self.state = State::Ground;
+                    } else {
+                        self.state = State::Esc;
+                        continue;
+                    }
+                }
             }
             i += 1;
         }
@@ -193,6 +277,14 @@ impl Scanner {
 
     /// Stops keeping a payload once its number isn't one we read, or it's grown past any mark.
     fn check_number(&mut self) {
+        if self.iterm_file {
+            if self.osc_len >= MAX_OSC {
+                self.keep = false;
+                self.iterm_file = false;
+                self.buf = Vec::new();
+            }
+            return;
+        }
         if self.buf.len() > MAX_KEPT {
             // A C mark's command line can be any length: its start names the command.
             if self.buf.starts_with(b"133;") {
@@ -206,7 +298,18 @@ impl Scanner {
         let number_done = self.buf.last() == Some(&b';') || self.buf.len() > 4;
         if number_done {
             let number = self.buf.split(|&b| b == b';').next().unwrap_or(&[]);
-            if !matches!(number, b"133" | b"7" | b"9" | b"777" | b"99" | b"7501") {
+            if number == b"1337" {
+                const PREFIX: &[u8] = b"1337;File=";
+                if self.buf.len() >= PREFIX.len() {
+                    if self.buf.starts_with(PREFIX) {
+                        self.iterm_file = true;
+                    } else {
+                        self.keep = false;
+                    }
+                } else if !PREFIX.starts_with(&self.buf) {
+                    self.keep = false;
+                }
+            } else if !matches!(number, b"133" | b"7" | b"9" | b"777" | b"99" | b"7501") {
                 self.keep = false;
             }
         }
@@ -218,6 +321,16 @@ impl Scanner {
             out.push((end, Found::BigOscEnded));
         }
         if !self.keep {
+            self.iterm_file = false;
+            return;
+        }
+        if self.iterm_file {
+            self.iterm_file = false;
+            const PREFIX_LEN: usize = b"1337;File=".len();
+            if self.buf.len() > PREFIX_LEN {
+                out.push((end, Found::ItermImage(self.buf[PREFIX_LEN..].to_vec())));
+            }
+            self.buf = Vec::new();
             return;
         }
         if self.cut
@@ -463,5 +576,21 @@ mod tests {
         big.push(0x07);
         let found = scan(&[&big]);
         assert_eq!(found, vec![(0, big.len(), Found::BigOscEnded)]);
+    }
+
+    #[test]
+    fn kitty_apc_iterm_image_and_cell_size_query_are_found_across_chunks() {
+        let found = scan(&[
+            b"\x1b[16t\x1b_Gi=31,a=q;",
+            b"AAAA\x1b\\\x1b_Xignored\x1b\\\x1b]1337;File=inline=1:AQID\x07\x1b]1337;SetMark\x07",
+        ]);
+        assert_eq!(
+            found,
+            vec![
+                (0, 5, Found::CellSizePixels),
+                (1, 6, Found::KittyGraphics(b"i=31,a=q;AAAA".to_vec())),
+                (1, 44, Found::ItermImage(b"inline=1:AQID".to_vec())),
+            ]
+        );
     }
 }

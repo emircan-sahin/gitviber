@@ -140,11 +140,7 @@ impl Saved {
         };
         Some(Self {
             id: id.clone(),
-            url: if url::is_page_url(url) {
-                url.clone()
-            } else {
-                BLANK.into()
-            },
+            url: url::canonical_page_url(url).unwrap_or_else(|| BLANK.into()),
             title: title.clone(),
             // A name no longer in devices.json shows the page as itself.
             device: device
@@ -1415,29 +1411,45 @@ impl BrowserTab {
         cx.notify();
     }
 
-    /// Reads the saved encrypted sessions for this tab's repository off the UI thread:
-    /// `(name, origin, cookie_count)`.
-    fn read_sessions(&self, cx: &Context<Self>) -> Task<Vec<(String, String, usize)>> {
+    /// Reads the saved encrypted sessions for this tab's repository and the global shelf off the
+    /// UI thread: `(name, scope, origin, cookie_count)`.
+    fn read_sessions(
+        &self,
+        cx: &Context<Self>,
+    ) -> Task<Vec<(String, crate::Scope, String, usize)>> {
         let root = self.root.clone();
         let data = handle().and_then(|h| h.path().app_data_dir().ok());
         cx.background_spawn(async move {
             let Some(data) = data else {
                 return vec![];
             };
-            let Ok(repo) = crate::sessions::repository(&root) else {
-                return vec![];
+            let global = crate::Shelf::global(&data);
+            let list = match crate::sessions::repository(&root) {
+                Ok(repo) => {
+                    let project = crate::Shelf::of(&data, &repo);
+                    crate::sessions::list_all(&project, &global)
+                }
+                Err(_) => global
+                    .list()
+                    .into_iter()
+                    .map(|(n, s)| (n, crate::Scope::Global, s))
+                    .collect(),
             };
-            crate::Shelf::of(&data, &repo)
-                .list()
-                .into_iter()
-                .map(|(name, s)| (name, s.origin, s.cookies.len()))
+            list.into_iter()
+                .map(|(name, scope, s)| (name, scope, s.origin, s.cookies.len()))
                 .collect()
         })
     }
 
     /// Opens a native file picker to import browser cookies JSON (Chrome, Safari, Firefox, Edge,
-    /// Brave, Arc, Playwright) and saves it encrypted with AES-256-GCM to this repository's shelf.
-    fn import_session_from_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Brave, Arc, Playwright) and saves it encrypted with AES-256-GCM to either this
+    /// repository's shelf or the global shelf.
+    fn import_session_from_dialog(
+        &mut self,
+        scope: crate::Scope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(data) = handle().and_then(|h| h.path().app_data_dir().ok()) else {
             self.toast(
                 Toast::error("App data folder isn't available.").title("Could not import session"),
@@ -1479,8 +1491,14 @@ impl BrowserTab {
                     let (session, skipped) = crate::sessions::parse_import_json(&text, None, now)?;
                     let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("t1");
                     let name = crate::sessions::auto_session_name(stem, &session.origin);
-                    let repo = crate::sessions::repository(&root)?;
-                    crate::Shelf::of(&data, &repo).save(&name, &session, true)?;
+                    let shelf = match scope {
+                        crate::Scope::Global => crate::Shelf::global(&data),
+                        crate::Scope::Project => {
+                            let repo = crate::sessions::repository(&root)?;
+                            crate::Shelf::of(&data, &repo)
+                        }
+                    };
+                    shelf.save(&name, &session, true)?;
                     Ok((name, session.origin, session.cookies.len(), skipped))
                 })
                 .await;
@@ -1491,9 +1509,14 @@ impl BrowserTab {
                     } else {
                         String::new()
                     };
+                    let scope_note = if scope == crate::Scope::Global {
+                        " · global (all projects)"
+                    } else {
+                        ""
+                    };
                     this.toast(
                         Toast::success(format!(
-                            "{count} cookies for {origin}, encrypted at rest{extra}"
+                            "{count} cookies for {origin}, encrypted at rest{scope_note}{extra}"
                         ))
                         .title(format!("Imported session `{name}`")),
                         window,
@@ -1512,8 +1535,92 @@ impl BrowserTab {
         .detach();
     }
 
-    /// Deletes a saved session from this repository's shelf off the UI thread.
-    fn delete_session(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) {
+    /// Opens a saved session in a new isolated browser tab with its cookies and storage loaded.
+    fn open_saved_session(
+        &mut self,
+        name: String,
+        scope: crate::Scope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(handle) = handle().cloned() else {
+            return;
+        };
+        let root = self.root.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let opened = cx
+                .background_spawn(async move {
+                    crate::agent::open_saved_session(&handle, &root, &name, scope)
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| match opened {
+                Ok(msg) => this.toast(Toast::success(msg), window, cx),
+                Err(e) => this.toast(
+                    Toast::error(e).title("Could not open saved session"),
+                    window,
+                    cx,
+                ),
+            });
+        })
+        .detach();
+    }
+
+    /// Moves a saved session between this repository's shelf and the global shelf off the UI
+    /// thread, re-encrypting under the destination shelf's AAD.
+    fn set_session_scope(
+        &mut self,
+        name: String,
+        to: crate::Scope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(data) = handle().and_then(|h| h.path().app_data_dir().ok()) else {
+            return;
+        };
+        let root = self.root.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let moved = cx
+                .background_spawn(async move {
+                    let repo = crate::sessions::repository(&root)?;
+                    let project = crate::Shelf::of(&data, &repo);
+                    let global = crate::Shelf::global(&data);
+                    match to {
+                        crate::Scope::Global => project.move_to(&name, &global, true)?,
+                        crate::Scope::Project => global.move_to(&name, &project, true)?,
+                    };
+                    Ok::<_, String>(name)
+                })
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| match moved {
+                Ok(name) => {
+                    let msg = match to {
+                        crate::Scope::Global => format!(
+                            "Session `{name}` is now global (available in all projects & worktrees)."
+                        ),
+                        crate::Scope::Project => {
+                            format!("Session `{name}` is now limited to this project.")
+                        }
+                    };
+                    this.toast(Toast::success(msg), window, cx);
+                }
+                Err(e) => this.toast(
+                    Toast::error(e).title("Could not change session scope"),
+                    window,
+                    cx,
+                ),
+            });
+        })
+        .detach();
+    }
+
+    /// Deletes a saved session from its shelf off the UI thread.
+    fn delete_session(
+        &mut self,
+        name: String,
+        scope: crate::Scope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(data) = handle().and_then(|h| h.path().app_data_dir().ok()) else {
             return;
         };
@@ -1521,17 +1628,30 @@ impl BrowserTab {
         cx.spawn_in(window, async move |this, cx| {
             let deleted = cx
                 .background_spawn(async move {
-                    let repo = crate::sessions::repository(&root)?;
-                    crate::Shelf::of(&data, &repo).delete(&name)?;
+                    let shelf = match scope {
+                        crate::Scope::Global => crate::Shelf::global(&data),
+                        crate::Scope::Project => {
+                            let repo = crate::sessions::repository(&root)?;
+                            crate::Shelf::of(&data, &repo)
+                        }
+                    };
+                    shelf.delete(&name)?;
                     Ok::<_, String>(name)
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| match deleted {
-                Ok(name) => this.toast(
-                    Toast::success(format!("Deleted saved session `{name}`.")),
-                    window,
-                    cx,
-                ),
+                Ok(name) => {
+                    let kind = if scope == crate::Scope::Global {
+                        "global session"
+                    } else {
+                        "saved session"
+                    };
+                    this.toast(
+                        Toast::success(format!("Deleted {kind} `{name}`.")),
+                        window,
+                        cx,
+                    );
+                }
                 Err(e) => this.toast(
                     Toast::error(e).title("Could not delete session"),
                     window,

@@ -14,12 +14,12 @@ use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::term::color::Colors;
 use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor, Rgb};
 use gpui::{
-    App, BorderStyle, Bounds, CursorStyle as MouseCursor, DispatchPhase, Element, ElementId,
-    ElementInputHandler, Entity, Font, FontFeatures, FontStyle, FontWeight, GlobalElementId,
-    Hitbox, HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, Rgba, ScrollWheelEvent,
-    ShapedLine, SharedString, Style, TextAlign, TextRun, Window, fill, outline, point, px,
-    relative, size,
+    App, BorderStyle, Bounds, Corners, CursorStyle as MouseCursor, DispatchPhase, Element,
+    ElementId, ElementInputHandler, Entity, Font, FontFeatures, FontStyle, FontWeight,
+    GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PinchEvent, Pixels, RenderImage,
+    Rgba, ScrollWheelEvent, ShapedLine, SharedString, Style, TextAlign, TextRun, Window, fill,
+    outline, point, px, relative, size,
 };
 
 use crate::boxdraw::{self, Glyph};
@@ -87,6 +87,9 @@ pub(crate) struct Frame {
     metrics: Metrics,
     background: Hsla,
     rows: Vec<(Pixels, Rc<RowShape>)>,
+    /// Inline graphics (Kitty / iTerm2) painted behind text (`z < 0`) and above text (`z >= 0`).
+    behind_images: Vec<(Bounds<Pixels>, Arc<RenderImage>)>,
+    front_images: Vec<(Bounds<Pixels>, Arc<RenderImage>)>,
     highlights: Vec<(Bounds<Pixels>, Hsla)>,
     cursor: Option<CursorPaint>,
     cursor_color: Hsla,
@@ -546,6 +549,14 @@ impl Element for TerminalElement {
             bounds,
             origin,
             cell: size(cell_w, cell_h),
+            cell_px: (
+                (f32::from(cell_w) * scale)
+                    .round()
+                    .clamp(1., f32::from(u16::MAX)) as u16,
+                (f32::from(cell_h) * scale)
+                    .round()
+                    .clamp(1., f32::from(u16::MAX)) as u16,
+            ),
             cols: (room_w / f32::from(cell_w)).floor().max(0.) as usize,
             rows: (room_h / f32::from(cell_h)).floor().max(0.) as usize,
         };
@@ -555,7 +566,8 @@ impl Element for TerminalElement {
         });
 
         let pane = self.pane.read(cx);
-        let emu = pane.session.emu.lock();
+        let mut emu = pane.session.emu.lock();
+        let retired = emu.graphics.take_retired();
         let term = &emu.term;
         let grid = term.grid();
         let mode = *term.mode();
@@ -578,11 +590,13 @@ impl Element for TerminalElement {
             colors: *term.colors(),
         };
 
-        // The shapes depend on the font, the cell size and a program's palette changes too.
+        // The shapes depend on the font, the cell size, grid width, scale, and palette changes.
         let mut key: u64 = 0xcbf29ce484222325;
         let mut mix = |v: u64| key = (key ^ v).wrapping_mul(0x100000001b3);
         mix(f32::from(cell_w).to_bits() as u64);
         mix(config.font_size.to_bits() as u64);
+        mix(scale.to_bits() as u64);
+        mix(cols as u64);
         for i in 0..alacritty_terminal::term::color::COUNT {
             if let Some(c) = term.colors()[i] {
                 mix((i as u64) << 24 | (c.r as u64) << 16 | (c.g as u64) << 8 | c.b as u64);
@@ -789,6 +803,46 @@ impl Element for TerminalElement {
         });
 
         let takes_mouse = mode.intersects(TermMode::MOUSE_MODE);
+        let alt_screen = mode.contains(TermMode::ALT_SCREEN);
+        let mut behind_images = Vec::new();
+        let mut front_images = Vec::new();
+        if !emu.graphics.placements().is_empty() {
+            let mut visible: Vec<_> = emu
+                .graphics
+                .placements()
+                .iter()
+                .filter(|p| p.alt_screen == alt_screen)
+                .filter_map(|p| {
+                    let screen_row = if alt_screen {
+                        p.anchor_line
+                    } else {
+                        p.anchor_line - emu.scrolled as i64 + i64::from(offset)
+                    };
+                    if screen_row + p.rows as i64 <= 0 || screen_row >= shown as i64 {
+                        return None;
+                    }
+                    let box_w = f32::from(cell_w) * p.cols as f32;
+                    let box_h = f32::from(cell_h) * p.rows as f32;
+                    let img_w = p.pixel_size.0.max(1) as f32;
+                    let img_h = p.pixel_size.1.max(1) as f32;
+                    let fit = (box_w / img_w).min(box_h / img_h);
+                    let at = point(
+                        origin.x + cell_w * p.col as f32 + px(p.cell_offset.0 as f32 / scale),
+                        top + cell_h * screen_row as f32 + px(p.cell_offset.1 as f32 / scale),
+                    );
+                    let img_bounds = Bounds::new(at, size(px(img_w * fit), px(img_h * fit)));
+                    Some((p.z_index, img_bounds, p.render.clone()))
+                })
+                .collect();
+            visible.sort_by_key(|(z, _, _)| *z);
+            for (z, img_bounds, render) in visible {
+                if z < 0 {
+                    behind_images.push((img_bounds, render));
+                } else {
+                    front_images.push((img_bounds, render));
+                }
+            }
+        }
         let clip = if shift > px(0.) {
             Bounds::new(
                 point(bounds.origin.x, origin.y),
@@ -813,6 +867,9 @@ impl Element for TerminalElement {
         }
         cache.rows = next;
         drop(cache);
+        for image in retired {
+            cx.defer(move |cx| cx.drop_image(image, None));
+        }
         let rows: Vec<(Pixels, Rc<RowShape>)> = rows
             .into_iter()
             .map(|(y, shape)| (y, shape.unwrap_or_default()))
@@ -822,6 +879,8 @@ impl Element for TerminalElement {
             metrics,
             background: theme.background,
             rows,
+            behind_images,
+            front_images,
             highlights,
             cursor,
             cursor_color: theme.cursor,
@@ -879,6 +938,16 @@ impl Element for TerminalElement {
             {
                 window.paint_quad(fill(c.bounds, frame.cursor_color));
             }
+            for (img_bounds, image) in &frame.behind_images {
+                let _ = window.paint_image(
+                    *img_bounds,
+                    *img_bounds,
+                    Corners::default(),
+                    image.clone(),
+                    0,
+                    false,
+                );
+            }
             for (y, row) in &frame.rows {
                 for (col, line) in &row.texts {
                     let at = point(m.origin.x + cw * *col as f32, *y);
@@ -902,6 +971,16 @@ impl Element for TerminalElement {
                         window,
                     );
                 }
+            }
+            for (img_bounds, image) in &frame.front_images {
+                let _ = window.paint_image(
+                    *img_bounds,
+                    *img_bounds,
+                    Corners::default(),
+                    image.clone(),
+                    0,
+                    false,
+                );
             }
             if let Some(c) = frame.cursor.as_ref() {
                 let b = c.bounds;

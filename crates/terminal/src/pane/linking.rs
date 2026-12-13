@@ -59,14 +59,24 @@ impl ShownLink {
     }
 
     /// What ⌘-click does, for the hover.
-    pub fn hint(&self) -> String {
+    pub fn hint(&self, open_links: gitviber_ui::settings::OpenLinksIn) -> String {
         let does = match &self.target {
             Target::External { dir: true, .. } => "Show in the file manager".to_string(),
             Target::External { .. } => "Open file".into(),
             Target::Commit(_) => "Show in History".into(),
             Target::Item { number, .. } => format!("Open #{number}"),
-            Target::Url(u) if is_local_url(u) => "Open in a browser tab".into(),
-            Target::Url(_) => "Follow link".into(),
+            Target::Url(u) => {
+                let in_app = match open_links {
+                    gitviber_ui::settings::OpenLinksIn::BuiltIn => true,
+                    gitviber_ui::settings::OpenLinksIn::External => false,
+                    gitviber_ui::settings::OpenLinksIn::LocalInApp => is_local_url(u),
+                };
+                if in_app {
+                    "Open in a browser tab".into()
+                } else {
+                    "Open in system browser".into()
+                }
+            }
             Target::Path { dir: true, .. } => "Show folder".into(),
             Target::Path { .. } => "Open file".into(),
         };
