@@ -2,16 +2,18 @@
 //! without restarting PTYs or agents, and docks them back into the main window on demand or safe
 //! close.
 
+use gitviber_ui::actions::view;
+use gitviber_ui::keymap::ROOT_CONTEXT;
 use gitviber_ui::memory::Live;
-use gitviber_ui::{ActiveAppTheme as _, windows};
+use gitviber_ui::{ActiveAppTheme as _, Settings, windows};
 use gpui::{
     AnyWindowHandle, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    MouseButton, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _,
-    Subscription, WeakEntity, Window, div, prelude::FluentBuilder as _, px, size,
+    ParentElement as _, Render, Styled as _, Subscription, WeakEntity, Window, div,
+    prelude::FluentBuilder as _, px, rems, size,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Icon, Sizable as _, h_flex};
+use gpui_kit::component::{Icon, Sizable as _, TitleBar, h_flex};
 
 use super::{DetachedTerminal, PanelEvent, TerminalPanel};
 
@@ -39,8 +41,16 @@ impl PopoutTerminalWindow {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut subs = gitviber_ui::theme::attach(window, cx);
-        let panel = cx
-            .new(|cx| TerminalPanel::from_detached(detached, source_window, workspace, window, cx));
+        let panel = cx.new(|cx| {
+            TerminalPanel::from_detached(
+                detached,
+                source_panel.clone(),
+                source_window,
+                workspace,
+                window,
+                cx,
+            )
+        });
         subs.push(cx.observe(&panel, |_, _, cx| cx.notify()));
         subs.push(
             cx.subscribe_in(&panel, window, |this, _, e: &PanelEvent, window, cx| {
@@ -106,9 +116,14 @@ impl PopoutTerminalWindow {
     }
 
     fn kill_and_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_without_dock = true;
-        self.panel.update(cx, |p, cx| p.close_all(cx));
-        window.remove_window();
+        if !self.panel.read(cx).has_terminals() {
+            self.close_without_dock = true;
+            window.remove_window();
+            return;
+        }
+        // Reuses the docked kill confirmation path: asks first if any command or agent is busy,
+        // and closes this window via `PanelEvent::Empty` once all panes are gone.
+        self.panel.update(cx, |p, cx| p.kill_all(window, cx));
     }
 }
 
@@ -126,108 +141,124 @@ impl Render for PopoutTerminalWindow {
             self.title = win_title;
         }
         let can_dock = self.source_panel.upgrade().is_some();
-        let pressed = window.use_keyed_state("popout-term-drag", cx, |_, _| false);
-        let (down, moved) = (pressed.clone(), pressed);
-        let titlebar = h_flex()
-            .id("popout-terminal-titlebar")
-            .h(windows::TOP_BAR_HEIGHT)
-            .w_full()
-            .flex_none()
-            .items_center()
-            .gap_2()
-            .when(cfg!(target_os = "macos"), |d| d.pl(px(80.)))
-            .when(!cfg!(target_os = "macos"), |d| d.pl_3())
-            .pr_2()
+        let left_pad = if window.is_fullscreen() || !cfg!(target_os = "macos") {
+            px(12.)
+        } else {
+            px(80.)
+        };
+        let weak_close = cx.weak_entity();
+        let titlebar = TitleBar::new()
+            .h(t.scaled(40.).max(windows::TOP_BAR_HEIGHT))
+            .pl(left_pad)
             .bg(t.chrome(t.panel))
-            .border_b_1()
             .border_color(t.border)
-            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                down.update(cx, |p, _| *p = true);
-            })
-            .on_mouse_move(move |e, window, cx| {
-                if *moved.read(cx) {
-                    moved.update(cx, |p, _| *p = false);
-                    if e.dragging() {
-                        window.start_window_move();
-                    }
-                }
-            })
-            .on_click(|e, window, _| {
-                if e.click_count() == 2 {
-                    window.titlebar_double_click();
-                }
+            .on_close_window(move |_, window, cx| {
+                let _ = weak_close.update(cx, |this, cx| {
+                    this.dock_back_and_close(window, cx);
+                });
             })
             .child(
-                Icon::new(IconName::SquareTerminal)
-                    .small()
-                    .text_color(t.muted_foreground),
-            )
-            .child(
-                div()
+                h_flex()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .text_size(px(12.5))
-                    .font_weight(t.medium())
-                    .text_color(t.foreground)
-                    .child(tab_title),
+                    .items_center()
+                    .gap_2()
+                    .overflow_hidden()
+                    .child(
+                        Icon::new(IconName::SquareTerminal)
+                            .small()
+                            .text_color(t.muted_foreground),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_nowrap()
+                            .truncate()
+                            .text_size(rems(0.78125))
+                            .font_weight(t.medium())
+                            .text_color(t.foreground)
+                            .child(gitviber_ui::widgets::single_line(&tab_title)),
+                    ),
             )
-            .when(can_dock, |d| {
-                d.child(
-                    Button::new("popout-term-dock-back")
-                        .ghost()
-                        .xsmall()
-                        .icon(Icon::new(IconName::PanelBottom))
-                        .label("Dock Back")
-                        .tooltip("Return this terminal to the main window")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.dock_back_and_close(window, cx);
-                        })),
-                )
-            })
             .child(
-                Button::new("popout-term-kill")
-                    .ghost()
-                    .xsmall()
-                    .icon(Icon::new(IconName::Trash))
-                    .tooltip("Kill terminal and close window")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.kill_and_close(window, cx);
-                    })),
+                h_flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_1()
+                    .pr_2()
+                    .when(can_dock, |d| {
+                        d.child(
+                            Button::new("popout-term-dock-back")
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(IconName::PanelBottom))
+                                .label("Dock Back")
+                                .tooltip("Return this terminal to the main window")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.dock_back_and_close(window, cx);
+                                })),
+                        )
+                    })
+                    .child(
+                        Button::new("popout-term-kill")
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(IconName::Trash))
+                            .tooltip("Kill terminal and close window")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.kill_and_close(window, cx);
+                            })),
+                    ),
             );
 
         div()
             .id("popout-terminal-window")
+            .key_context(ROOT_CONTEXT)
             .size_full()
             .flex()
             .flex_col()
             .bg(t.terminal_background())
             .text_color(t.foreground)
+            .on_action(|_: &view::ZoomIn, _, cx| Settings::step_ui_scale(cx, 1))
+            .on_action(|_: &view::ZoomOut, _, cx| Settings::step_ui_scale(cx, -1))
+            .on_action(|_: &view::ZoomReset, _, cx| Settings::step_ui_scale(cx, 0))
             .child(titlebar)
             .child(div().flex_1().min_w_0().min_h_0().child(self.panel.clone()))
     }
 }
 
 /// Opens a detached terminal tab/pane in its own native GPUI window.
+/// Deferred so `windows::popout_bounds` can read `bounds_window.display(cx)` without re-entering
+/// a currently borrowed window update.
 pub(super) fn open(
     detached: DetachedTerminal,
     source_panel: WeakEntity<TerminalPanel>,
     source_window: AnyWindowHandle,
+    bounds_window: AnyWindowHandle,
     workspace: Option<WeakEntity<gitviber_ui::workspace::Workspace>>,
     cx: &mut App,
-) -> bool {
-    let default_size = size(px(DEFAULT_SIZE.0), px(DEFAULT_SIZE.1));
-    let min_size = size(px(MIN_SIZE.0), px(MIN_SIZE.1));
-    let bounds = windows::popout_bounds(source_window, default_size, min_size, cx);
-    let options = windows::options(Some(bounds), default_size, min_size, cx);
-    gpui_kit::open_window(options, cx, move |window, cx| {
-        cx.new(|cx| {
-            PopoutTerminalWindow::new(detached, source_panel, source_window, workspace, window, cx)
-        })
-    })
-    .is_ok()
+) {
+    cx.defer(move |cx| {
+        let default_size = size(px(DEFAULT_SIZE.0), px(DEFAULT_SIZE.1));
+        let min_size = size(px(MIN_SIZE.0), px(MIN_SIZE.1));
+        let bounds = windows::popout_bounds(bounds_window, default_size, min_size, cx);
+        let options = windows::options(Some(bounds), default_size, min_size, cx);
+        let _ = gpui_kit::open_window(options, cx, move |window, cx| {
+            cx.new(|cx| {
+                PopoutTerminalWindow::new(
+                    detached,
+                    source_panel,
+                    source_window,
+                    workspace,
+                    window,
+                    cx,
+                )
+            })
+        });
+    });
 }
 
 #[cfg(test)]
@@ -331,6 +362,189 @@ mod tests {
         }
 
         cx.update(|cx| cx.assert_no_new_leaks(&snapshot));
+        cx.update(|cx| main_panel.update(cx, |p, cx| p.close_all(cx)));
+        let _ = main_handle.update(cx, |_, w, _| w.remove_window());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn popout_receives_settings_leaves_main_dock_open_routes_paste_and_forwards_nested_root(
+        cx: &mut TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        cx.executor().forbid_parking();
+        gitviber_ui::test_support::config_dir("popout-terminal-parity-test");
+        cx.update(gitviber_ui::init);
+        let core = Arc::new(gitviber_core::Core::new(Arc::new(|_| {})));
+        let dir = std::env::temp_dir();
+
+        struct WsHost(Entity<gitviber_ui::workspace::Workspace>);
+        impl Render for WsHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+            }
+        }
+        let (ws_host, main_cx) =
+            cx.add_window_view(|_, cx| WsHost(cx.new(gitviber_ui::workspace::Workspace::new)));
+        let ws = ws_host.read_with(main_cx, |h, _| h.0.clone());
+        let main_handle: AnyWindowHandle = main_cx.window_handle();
+        let main_panel = main_cx.update(|window, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.set_open(gitviber_ui::workspace::Slot::Bottom, true, cx);
+            });
+            cx.new(|cx| {
+                let mut p = TerminalPanel::new(
+                    core.clone(),
+                    dir.clone(),
+                    TerminalConfig::default(),
+                    TerminalTheme::dark(),
+                    window,
+                    cx,
+                );
+                p.bound = Some(super::super::Bound {
+                    workspace: ws.downgrade(),
+                    _project: Vec::new(),
+                    _subscriptions: Vec::new(),
+                });
+                p.open_terminal(dir.clone(), None, window, cx);
+                p.split(Dir::Row, None, window, cx);
+                p.split(Dir::Row, None, window, cx);
+                p
+            })
+        });
+        cx.run_until_parked();
+
+        let (p2, p3) = cx.update(|cx| {
+            let p = main_panel.read(cx);
+            (p.tabs.groups[0].panes[1], p.tabs.groups[0].panes[2])
+        });
+
+        // Pop out p2 into popout #1 with the main workspace attached.
+        let detached = cx
+            .update(|cx| main_panel.update(cx, |p, cx| p.detach_pane_for_popout(p2, cx)))
+            .unwrap();
+        let mut pop1_view = None;
+        let pop1_win = cx.add_window(|window, cx| {
+            let v = cx.new(|cx| {
+                PopoutTerminalWindow::new(
+                    detached,
+                    main_panel.downgrade(),
+                    main_handle,
+                    Some(ws.downgrade()),
+                    window,
+                    cx,
+                )
+            });
+            pop1_view = Some(v.clone());
+            gpui_kit::base::Root::new(v, window, cx)
+        });
+        let pop1_handle: AnyWindowHandle = pop1_win.into();
+        let pop1_view = pop1_view.unwrap();
+        cx.run_until_parked();
+
+        // 1. Settings update propagates via sync_look to the popped-out panel.
+        cx.update(|cx| {
+            Settings::update(cx, |s| s.terminal_font_size = 16.0);
+        });
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let font_size = pop1_view.read(cx).panel.read(cx).config.font_size;
+            assert!((font_size - 16.0).abs() < 0.01);
+        });
+
+        // 3. paste_to_agent routes cleanly to the popped-out panel's own_window.
+        let pop1_panel = cx.update(|cx| pop1_view.read(cx).panel.clone());
+        cx.update(|cx| {
+            pop1_panel.update(cx, |p, _| {
+                if let Some(slot) = p.panes.get_mut(&p2) {
+                    slot.agent = Some(crate::agent::PaneAgent {
+                        name: "Claude Code".into(),
+                        command: Some("claude".into()),
+                        session: None,
+                        cwd: None,
+                        state: Some(crate::agent::AgentState::Waiting),
+                    });
+                }
+            });
+        });
+        let pasted = main_handle
+            .update(cx, |_, window, cx| {
+                crate::paste_to_agent(&dir, "hello", window, cx)
+            })
+            .unwrap();
+        assert!(
+            pasted,
+            "paste_to_agent must find and route to popped-out agent pane"
+        );
+        cx.run_until_parked();
+
+        // 4. Nested pop-out forwards root source_panel & source_window (not pop1).
+        let nested = cx
+            .update(|cx| pop1_panel.update(cx, |p, cx| p.detach_pane_for_popout(p2, cx)))
+            .unwrap();
+        // 2. Detaching the last pane in pop1 must NOT close Slot::Bottom on the main workspace!
+        cx.update(|cx| {
+            assert!(
+                ws.read(cx).is_open(gitviber_ui::workspace::Slot::Bottom),
+                "emptying a pop-out terminal must not collapse the main window's terminal dock"
+            );
+            let p1 = pop1_view.read(cx).panel.read(cx);
+            assert_eq!(p1.source_window, Some(main_handle));
+            assert_eq!(
+                p1.source_panel.as_ref().and_then(|w| w.upgrade()),
+                Some(main_panel.clone())
+            );
+        });
+
+        // Close pop1 and host nested in pop2 using root source_panel/source_window.
+        let root_source = cx.update(|cx| {
+            pop1_view
+                .read(cx)
+                .panel
+                .read(cx)
+                .source_panel
+                .clone()
+                .unwrap()
+        });
+        let root_win = cx.update(|cx| pop1_view.read(cx).panel.read(cx).source_window.unwrap());
+        drop(pop1_view);
+        let _ = pop1_handle.update(cx, |_, w, _| w.remove_window());
+        cx.run_until_parked();
+
+        let mut pop2_view = None;
+        let pop2_win = cx.add_window(|window, cx| {
+            let v = cx.new(|cx| {
+                PopoutTerminalWindow::new(
+                    nested,
+                    root_source,
+                    root_win,
+                    Some(ws.downgrade()),
+                    window,
+                    cx,
+                )
+            });
+            pop2_view = Some(v.clone());
+            gpui_kit::base::Root::new(v, window, cx)
+        });
+        let pop2_handle: AnyWindowHandle = pop2_win.into();
+        let pop2_view = pop2_view.unwrap();
+        cx.run_until_parked();
+
+        // Closing the last pane in pop2 via close_pane also must NOT close main Slot::Bottom.
+        let pop2_panel = cx.update(|cx| pop2_view.read(cx).panel.clone());
+        let _ = pop2_handle.update(cx, |_, window, cx| {
+            pop2_panel.update(cx, |p, cx| p.close_pane(p2, window, cx));
+        });
+        drop(pop2_view);
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert!(
+                ws.read(cx).is_open(gitviber_ui::workspace::Slot::Bottom),
+                "closing last pane in a pop-out terminal must not collapse main Slot::Bottom"
+            );
+            assert!(main_panel.read(cx).panes.contains_key(&p3));
+        });
+
         cx.update(|cx| main_panel.update(cx, |p, cx| p.close_all(cx)));
         let _ = main_handle.update(cx, |_, w, _| w.remove_window());
         cx.run_until_parked();
