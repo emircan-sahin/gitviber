@@ -312,6 +312,14 @@ impl<T> Tabs<T> {
         self.closed.pop()
     }
 
+    /// Records a closed tab on the reopen stack (e.g. one closed from a secondary split).
+    pub fn push_closed(&mut self, key: SharedString, index: usize) {
+        self.closed.retain(|c| c.key != key);
+        self.closed.push(ClosedTab { key, index });
+        let overflow = self.closed.len().saturating_sub(CLOSED_CAP);
+        self.closed.drain(..overflow);
+    }
+
     /// Puts a reopened tab back at `index` (as far as the list reaches), kept and active.
     pub fn insert(&mut self, index: usize, key: SharedString, item: T) {
         if self.position(&key).is_none() {

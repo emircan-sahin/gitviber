@@ -35,7 +35,7 @@ pub fn segmented(segments: impl IntoIterator<Item = Button>, cx: &App) -> Div {
         .flex()
         .flex_none()
         .items_center()
-        .h(px(28.))
+        .h_7()
         .rounded(px(4.))
         .overflow_hidden()
         .border_1()
