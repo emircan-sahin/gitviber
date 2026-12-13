@@ -166,6 +166,16 @@ impl DiffStyle {
         (self.font_size * self.line_height).round()
     }
 
+    /// UI zoom derived from `ui_font_size` (12px at 100%).
+    pub(crate) fn ui_scale(&self) -> f32 {
+        (f32::from(self.ui_font_size) / 12.).max(0.5)
+    }
+
+    /// Scales a 1x UI bar/row height by `ui_scale`, rounded to whole pixels.
+    pub(crate) fn scaled(&self, base: f32) -> Pixels {
+        px((base * self.ui_scale()).round())
+    }
+
     /// The code font at Settings → Editor's weight, with ligatures as it has them (off: `->` and
     /// `!=` draw as their characters).
     pub fn code_font(&self, cx: &App) -> Font {

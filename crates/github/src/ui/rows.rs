@@ -9,8 +9,16 @@ use gpui_kit::{
 
 use gitviber_ui::widgets::{Ends, list_step};
 
-/// A PR's or issue's row, every one as tall.
-pub const ROW: f32 = 44.;
+/// A PR's or issue's row at 100% zoom, every one as tall: 6px above and below a 16px title line,
+/// 2px, and a 16px meta line whose bordered label chips fit inside it. Drawn `scaled` by the UI
+/// zoom, with room to spare so the chips never clip at 80% or 150%.
+pub const ROW: f32 = 48.;
+
+/// The row's height as drawn at the current UI zoom.
+pub fn row_height(cx: &App) -> Pixels {
+    cx.try_global::<gitviber_ui::AppTheme>()
+        .map_or(px(ROW), |t| t.scaled(ROW))
+}
 
 pub struct Rows {
     pub focus: FocusHandle,
@@ -50,14 +58,15 @@ impl Rows {
     /// Row `ix`'s right-click menu from the keyboard. One scrolled out of view is brought in
     /// first; next-frame callbacks run before that frame's draw, so the second one sees it there.
     pub fn open_menu(&self, ix: usize, window: &mut Window, cx: &mut App) {
-        if let Some(row) = shown_row(&self.scroll, ix) {
+        let height = row_height(cx);
+        if let Some(row) = shown_row(&self.scroll, ix, height) {
             return gitviber_refs::ui::open_row_menu(row, window, cx);
         }
         self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
         let scroll = self.scroll.clone();
         window.on_next_frame(move |window, _| {
             window.on_next_frame(move |window, cx| {
-                if let Some(row) = shown_row(&scroll, ix) {
+                if let Some(row) = shown_row(&scroll, ix, height) {
                     gitviber_refs::ui::open_row_menu(row, window, cx);
                 }
             })
@@ -65,12 +74,26 @@ impl Rows {
     }
 }
 
-/// Where row `ix` was last drawn, when all of it is in view.
-fn shown_row(scroll: &UniformListScrollHandle, ix: usize) -> Option<Bounds<Pixels>> {
+/// Where row `ix` was last drawn, rows `height` tall, when all of it is in view.
+fn shown_row(
+    scroll: &UniformListScrollHandle,
+    ix: usize,
+    height: Pixels,
+) -> Option<Bounds<Pixels>> {
     let s = scroll.0.borrow();
-    let list = s.base_handle.bounds();
-    let top = list.origin.y + s.base_handle.offset().y + px(ROW) * ix as f32;
-    let row = Bounds::new(point(list.origin.x, top), size(list.size.width, px(ROW)));
+    row_in_view(s.base_handle.bounds(), s.base_handle.offset().y, ix, height)
+}
+
+/// Row `ix` of a list drawn in `list`, scrolled by `offset`, rows `height` tall: its bounds when
+/// all of it is in view.
+fn row_in_view(
+    list: Bounds<Pixels>,
+    offset: Pixels,
+    ix: usize,
+    height: Pixels,
+) -> Option<Bounds<Pixels>> {
+    let top = list.origin.y + offset + height * ix as f32;
+    let row = Bounds::new(point(list.origin.x, top), size(list.size.width, height));
     (list.size.height > px(0.) && row.top() >= list.top() && row.bottom() <= list.bottom())
         .then_some(row)
 }
@@ -152,5 +175,20 @@ mod tests {
             row_key(&key("enter"), Some(1), 5, false),
             Some(RowKey::Keep)
         );
+    }
+
+    /// Zoomed in, ⇧F10's menu opens on the row drawn there, not where a 100% row would be.
+    #[test]
+    fn a_zoomed_rows_menu_lands_on_the_row_drawn() {
+        let list = Bounds::new(point(px(0.), px(100.)), size(px(300.), px(400.)));
+        let zoomed = px((ROW * 1.5).round());
+        let row = row_in_view(list, px(0.), 3, zoomed).unwrap();
+        assert_eq!(row.top(), px(100.) + zoomed * 3.);
+        assert_eq!(row.size.height, zoomed);
+        // Row 5 ends past the list at 150% (100 + 6 × 72 > 500), though not at 100%.
+        assert!(row_in_view(list, px(0.), 5, zoomed).is_none());
+        assert!(row_in_view(list, px(0.), 5, px(ROW)).is_some());
+        // Scrolled up by two rows, row 5 is in view again.
+        assert!(row_in_view(list, -zoomed * 2., 5, zoomed).is_some());
     }
 }

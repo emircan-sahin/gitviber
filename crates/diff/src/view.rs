@@ -2107,7 +2107,7 @@ impl DiffView {
             .id("diff-header")
             .overflow_x_scroll()
             .track_scroll(&self.header_scroll)
-            .h(px(34.))
+            .h(style.scaled(36.))
             .flex_none()
             .w_full()
             .gap(gap)
@@ -2119,12 +2119,20 @@ impl DiffView {
             .text_size(style.ui_font_size)
             .text_color(c.foreground)
             .when_some(dir.clone(), |el, dir| {
-                el.child(div().min_w_0().truncate().text_color(c.subtle).child(dir))
+                el.child(
+                    div()
+                        .min_w_0()
+                        .whitespace_nowrap()
+                        .truncate()
+                        .text_color(c.subtle)
+                        .child(dir),
+                )
             })
             // Its own item, so it can't shrink; flush against its folder, past the bar's gap.
             .child(
                 div()
                     .flex_none()
+                    .whitespace_nowrap()
                     .when(dir.is_some(), |d| d.ml(-gap))
                     .child(name),
             )
@@ -2135,6 +2143,8 @@ impl DiffView {
             .when_some(self.source.old_path.clone(), |el, old| {
                 el.child(
                     div()
+                        .min_w_0()
+                        .whitespace_nowrap()
                         .text_color(c.subtle)
                         .truncate()
                         .child(format!("← {old}")),

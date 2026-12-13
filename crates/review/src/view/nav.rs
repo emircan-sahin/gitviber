@@ -77,7 +77,8 @@ impl GuideView {
             .map(|d| {
                 if chip {
                     d.flex_none()
-                        .h(px(24.))
+                        .h(t.scaled(24.))
+                        .overflow_hidden()
                         .px(px(8.))
                         .rounded_full()
                         .border_1()
@@ -101,8 +102,9 @@ impl GuideView {
             .child(
                 div()
                     .min_w_0()
+                    .whitespace_nowrap()
                     .truncate()
-                    .when(chip, |d| d.max_w(px(160.)))
+                    .when(chip, |d| d.max_w(t.scaled(160.)))
                     .child(title),
             )
             .child(icon(
@@ -139,7 +141,8 @@ impl GuideView {
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .h(px(24.))
+                    .h(t.scaled(24.))
+                    .overflow_hidden()
                     .pl(px(8. + depth as f32 * INDENT))
                     .pr(px(8.))
                     .text_size(rems(0.75))
@@ -149,7 +152,7 @@ impl GuideView {
                         let name = path.rsplit('/').next().unwrap_or(&path).to_string();
                         line.text_color(t.muted_foreground)
                             .child(gitviber_ui::widgets::FileIcon::folder(&name, true))
-                            .child(div().min_w_0().truncate().child(label))
+                            .child(div().min_w_0().whitespace_nowrap().truncate().child(label))
                             .into_any_element()
                     }
                     NavRow::File { path, name, .. } => {
@@ -256,7 +259,8 @@ impl GuideView {
         div()
             .id("guide-nav-chips")
             .flex_none()
-            .h(px(36.))
+            .h(t.scaled(36.))
+            .overflow_hidden()
             .px(px(12.))
             .flex()
             .items_center()

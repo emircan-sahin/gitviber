@@ -106,9 +106,9 @@ impl ChangesPanel {
     }
 
     /// Rows a PgUp / PgDn moves: as many as fit, one kept for context.
-    fn page_rows(&self) -> usize {
+    fn page_rows(&self, cx: &App) -> usize {
         let height = self.scroll.0.borrow().base_handle.bounds().size.height;
-        ((height / px(ROW)) as usize).saturating_sub(1).max(1)
+        page_step(height, cx.app_theme().scaled(ROW))
     }
 
     pub(super) fn nav_move(
@@ -125,7 +125,7 @@ impl ChangesPanel {
         let at = self
             .cursor_ix(cx)
             .and_then(|ix| nav.iter().position(|n| *n == ix));
-        let page = self.page_rows();
+        let page = self.page_rows(cx);
         let to = match (at, m) {
             (_, Move::Home) => 0,
             (_, Move::End) => last,
@@ -265,7 +265,8 @@ impl ChangesPanel {
         let Some(ix) = self.cursor_ix(cx) else {
             return;
         };
-        if let Some(row) = shown_row(&self.scroll, ix) {
+        let row_h = cx.app_theme().scaled(ROW);
+        if let Some(row) = shown_row(&self.scroll, ix, row_h) {
             return gitviber_refs::ui::open_row_menu(row, window, cx);
         }
         self.scroll
@@ -273,7 +274,7 @@ impl ChangesPanel {
         let scroll = self.scroll.clone();
         window.on_next_frame(move |window, _| {
             window.on_next_frame(move |window, cx| {
-                if let Some(row) = shown_row(&scroll, ix) {
+                if let Some(row) = shown_row(&scroll, ix, row_h) {
                     gitviber_refs::ui::open_row_menu(row, window, cx);
                 }
             })
@@ -282,18 +283,54 @@ impl ChangesPanel {
     }
 }
 
-/// Where row `ix` was last drawn, when all of it is in view.
+/// Where row `ix` was last drawn, rows `row_h` tall, when all of it is in view.
 fn shown_row(
     scroll: &UniformListScrollHandle,
     ix: usize,
+    row_h: gpui_kit::Pixels,
 ) -> Option<gpui_kit::Bounds<gpui_kit::Pixels>> {
     let s = scroll.0.borrow();
-    let list = s.base_handle.bounds();
-    let top = list.origin.y + s.base_handle.offset().y + px(ROW) * ix as f32;
+    row_in_view(s.base_handle.bounds(), s.base_handle.offset().y, ix, row_h)
+}
+
+fn row_in_view(
+    list: gpui_kit::Bounds<gpui_kit::Pixels>,
+    offset: gpui_kit::Pixels,
+    ix: usize,
+    row_h: gpui_kit::Pixels,
+) -> Option<gpui_kit::Bounds<gpui_kit::Pixels>> {
+    let top = list.origin.y + offset + row_h * ix as f32;
     let row = gpui_kit::Bounds::new(
         gpui_kit::point(list.origin.x, top),
-        gpui_kit::size(list.size.width, px(ROW)),
+        gpui_kit::size(list.size.width, row_h),
     );
     (list.size.height > px(0.) && row.top() >= list.top() && row.bottom() <= list.bottom())
         .then_some(row)
+}
+
+fn page_step(list_height: gpui_kit::Pixels, row_h: gpui_kit::Pixels) -> usize {
+    ((list_height / row_h) as usize).saturating_sub(1).max(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn zoomed_row_bounds_and_page_step_follow_scaled_row_height() {
+        let list = gpui_kit::Bounds::new(
+            gpui_kit::point(px(0.), px(40.)),
+            gpui_kit::size(px(280.), px(260.)),
+        );
+        let at_1x = px(ROW);
+        let at_15x = px((ROW * 1.5).round()); // 39px
+        assert_eq!(page_step(list.size.height, at_1x), 9);
+        assert_eq!(page_step(list.size.height, at_15x), 5);
+        let r = row_in_view(list, px(0.), 4, at_15x).unwrap();
+        assert_eq!(r.top(), px(40.) + at_15x * 4.);
+        assert_eq!(r.size.height, at_15x);
+        // Row 7 overflows 260px at 150% (8 * 39 = 312 > 260), though fits at 100% (8 * 26 = 208).
+        assert!(row_in_view(list, px(0.), 7, at_15x).is_none());
+        assert!(row_in_view(list, px(0.), 7, at_1x).is_some());
+    }
 }

@@ -354,7 +354,8 @@ impl SearchPanel {
         let n = self.items.len();
         let i = self.cursor.filter(|c| *c < n).unwrap_or(0);
         let height = f32::from(self.scroll.0.borrow().base_handle.bounds().size.height);
-        let page = ((height / ROW_HEIGHT) as usize).saturating_sub(1).max(1);
+        let row_h = f32::from(cx.app_theme().scaled(ROW_HEIGHT));
+        let page = ((height / row_h) as usize).saturating_sub(1).max(1);
         let to = match ks.key.as_str() {
             "down" => Some((i + 1).min(n - 1)),
             "up" => Some(i.saturating_sub(1)),

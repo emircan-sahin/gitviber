@@ -441,15 +441,23 @@ impl VaultTab {
             .flex()
             .items_center()
             .gap_2()
-            .h(px(30.))
+            .h(t.scaled(32.))
+            .overflow_hidden()
             .px_3()
             .border_b_1()
             .border_color(t.border)
-            .text_size(px(12.))
-            .child(div().text_color(t.foreground).child(name))
+            .text_size(t.ui_text())
+            .child(
+                div()
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .text_color(t.foreground)
+                    .child(name),
+            )
             .child(
                 div()
                     .min_w_0()
+                    .whitespace_nowrap()
                     .truncate()
                     .text_color(t.subtle)
                     .child(shown_dir),

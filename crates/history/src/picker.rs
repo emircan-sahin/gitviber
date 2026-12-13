@@ -205,7 +205,8 @@ impl Render for RefPicker {
                 div()
                     .id(("point", i))
                     .flex()
-                    .h(px(28.))
+                    .h(t.scaled(28.))
+                    .overflow_hidden()
                     .items_center()
                     .gap_2()
                     .px_2()
@@ -221,7 +222,8 @@ impl Render for RefPicker {
                     .child(
                         div()
                             .flex_none()
-                            .max_w(px(220.))
+                            .max_w(t.scaled(220.))
+                            .whitespace_nowrap()
                             .truncate()
                             .font_family(t.fonts.code.clone())
                             .child(row.point.label.clone()),
@@ -241,6 +243,7 @@ impl Render for RefPicker {
                             div()
                                 .min_w_0()
                                 .flex_1()
+                                .whitespace_nowrap()
                                 .truncate()
                                 .text_size(rems(0.6875))
                                 .opacity(0.7)
