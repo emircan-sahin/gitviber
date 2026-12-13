@@ -950,9 +950,18 @@ impl Workspace {
         self.tabs.get(&key)?.item.view()
     }
 
-    /// Closes `keys`. Tabs with unsaved edits stay open when a close guard is set: it's handed
-    /// them to ask about, and closes them with `force_close_tabs`.
+    /// Closes `keys`. Non-closable tabs are skipped; tabs with unsaved edits stay open when a
+    /// close guard is set: it's handed them to ask about, and closes them with `force_close_tabs`.
     pub fn close_tabs(&mut self, keys: &[SharedString], cx: &mut Context<Self>) {
+        let app: &App = cx;
+        let keys: Vec<SharedString> = keys
+            .iter()
+            .filter(|k| self.tabs.get(k).is_some_and(|t| t.item.closable(app)))
+            .cloned()
+            .collect();
+        if keys.is_empty() {
+            return;
+        }
         let guard = cx
             .try_global::<CloseGuardGlobal>()
             .and_then(|g| g.0.clone());
@@ -971,10 +980,13 @@ impl Workspace {
                     .collect();
                 let weak = cx.weak_entity();
                 cx.defer(move |cx| guard(dirty, weak, cx));
-                return self.force_close_tabs(&clean, cx);
+                if !clean.is_empty() {
+                    self.force_close_tabs(&clean, cx);
+                }
+                return;
             }
         }
-        self.force_close_tabs(keys, cx);
+        self.force_close_tabs(&keys, cx);
     }
 
     /// The tabs under `keys` with unsaved edits, for a switch or a close that needs to ask first.
@@ -1022,17 +1034,39 @@ impl Workspace {
     }
 
     pub fn close_active_tab(&mut self, cx: &mut Context<Self>) {
-        if let Some(key) = self.tabs.active_key().cloned() {
+        let app: &App = cx;
+        if let Some(tab) = self.tabs.active()
+            && !tab.item.hidden(app)
+            && tab.item.closable(app)
+        {
+            let key = tab.key.clone();
             self.close_tabs(&[key], cx);
         }
     }
 
-    /// Close Others, to the Left, to the Right, All, around the active tab.
+    /// Close Others, to the Left, to the Right, All, around the active tab (visible, closable tabs
+    /// only — hidden agent tabs stay untouched).
     pub fn close_group(&mut self, which: TabGroup, cx: &mut Context<Self>) {
-        let Some(at) = self.tabs.active_index() else {
-            return;
+        let app: &App = cx;
+        let keys = match which {
+            TabGroup::All => self
+                .tabs
+                .tabs()
+                .iter()
+                .filter(|t| !t.item.hidden(app) && t.item.closable(app))
+                .map(|t| t.key.clone())
+                .collect(),
+            _ => {
+                let Some(at) = self.tabs.active_index() else {
+                    return;
+                };
+                if self.tabs.tabs()[at].item.hidden(app) {
+                    return;
+                }
+                self.tabs
+                    .group_matching(at, which, |t| !t.hidden(app) && t.closable(app))
+            }
         };
-        let keys = self.tabs.group(at, which);
         self.close_tabs(&keys, cx);
     }
 
@@ -1095,8 +1129,10 @@ impl Workspace {
     }
 
     pub fn move_active_tab(&mut self, dir: isize, cx: &mut Context<Self>) {
-        self.tabs.move_active(dir);
-        self.changed(WorkspaceEvent::TabsChanged, cx);
+        let app: &App = cx;
+        if self.tabs.move_active_visible(dir, |t| t.hidden(app)) {
+            self.changed(WorkspaceEvent::TabsChanged, cx);
+        }
     }
 
     fn focus_active_tab(&self, window: &mut Window, cx: &mut App) {
@@ -2064,6 +2100,65 @@ mod tests {
                     ws.tabs().active_key().is_none(),
                     "only the agent's page is left"
                 );
+            })
+        });
+    }
+
+    struct PinnedPage;
+    impl Render for PinnedPage {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+    impl TabItem for PinnedPage {
+        fn tab_title(&self, _: &App) -> SharedString {
+            "pinned".into()
+        }
+        fn closable(&self, _: &App) -> bool {
+            false
+        }
+    }
+
+    #[gpui_kit::test]
+    fn bulk_close_and_move_skip_hidden_and_respect_closable(cx: &mut TestAppContext) {
+        setup(cx);
+        let (host, cx) = cx.add_window_view(|_, cx| Host(cx.new(Workspace::new)));
+        let ws = host.read_with(cx, |h, _| h.0.clone());
+        register_file_opener(cx, std::rc::Rc::new(std::cell::Cell::new(0)));
+        let key = |path: &str| SharedString::from(selection_key(&file_tab(path)));
+        cx.update(|window, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.open_project(PathBuf::from("/tmp/gitviber-project-142"), window, cx);
+                let pinned = cx.new(|_| PinnedPage);
+                ws.add_tab("pinned", pinned, None, cx);
+                ws.open(file_tab("a"), false, window, cx);
+                let hidden = cx.new(|_| AgentPage);
+                ws.add_tab("agent", hidden, None, cx);
+                ws.open(file_tab("b"), false, window, cx);
+                // Active is "b". MoveLeft jumps over the hidden "agent" tab past "a".
+                ws.move_active_tab(-1, cx);
+                let visible = |ws: &Workspace, cx: &App| -> Vec<SharedString> {
+                    ws.tabs()
+                        .tabs()
+                        .iter()
+                        .filter(|t| !t.item.hidden(cx))
+                        .map(|t| t.key.clone())
+                        .collect()
+                };
+                assert_eq!(visible(ws, cx), ["pinned".into(), key("b"), key("a")]);
+                // Close Others keeps active ("b"), non-closable ("pinned"), and hidden ("agent").
+                ws.close_group(TabGroup::Others, cx);
+                let all: Vec<_> = ws.tabs().tabs().iter().map(|t| t.key.clone()).collect();
+                assert_eq!(all, ["pinned".into(), key("b"), "agent".into()]);
+                // Close All closes visible closable ("b"), keeping "pinned" and hidden "agent".
+                ws.close_group(TabGroup::All, cx);
+                let all: Vec<_> = ws.tabs().tabs().iter().map(|t| t.key.clone()).collect();
+                assert_eq!(all, ["pinned", "agent"]);
+                // Closing a non-closable active tab is ignored.
+                ws.activate_tab("pinned", window, cx);
+                ws.close_active_tab(cx);
+                ws.close_tab("pinned", cx);
+                assert!(ws.tabs().get("pinned").is_some());
             })
         });
     }

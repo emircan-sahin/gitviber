@@ -300,14 +300,27 @@ impl<T> Tabs<T> {
 
     /// The keys `which` names around the tab at `index`.
     pub fn group(&self, index: usize, which: TabGroup) -> Vec<SharedString> {
+        self.group_matching(index, which, |_| true)
+    }
+
+    /// The keys `which` names around `index`, keeping only entries that pass `include`.
+    pub fn group_matching(
+        &self,
+        index: usize,
+        which: TabGroup,
+        include: impl Fn(&T) -> bool,
+    ) -> Vec<SharedString> {
         self.tabs
             .iter()
             .enumerate()
-            .filter(|(j, _)| match which {
-                TabGroup::Others => *j != index,
-                TabGroup::Left => *j < index,
-                TabGroup::Right => *j > index,
-                TabGroup::All => true,
+            .filter(|(j, t)| {
+                include(&t.item)
+                    && match which {
+                        TabGroup::Others => *j != index,
+                        TabGroup::Left => *j < index,
+                        TabGroup::Right => *j > index,
+                        TabGroup::All => true,
+                    }
             })
             .map(|(_, t)| t.key.clone())
             .collect()
@@ -347,12 +360,30 @@ impl<T> Tabs<T> {
 
     /// The active tab one place left (-1) or right (1).
     pub fn move_active(&mut self, dir: isize) {
-        if let Some(at) = self.active_index() {
-            let to = at as isize + dir;
-            if to >= 0 && (to as usize) < self.tabs.len() {
-                self.move_tab(at, to as usize);
-            }
+        self.move_active_visible(dir, |_| false);
+    }
+
+    /// Moves the active tab past any hidden tabs to the previous (-1) or next (1) visible slot.
+    /// Returns true if it moved.
+    pub fn move_active_visible(&mut self, dir: isize, hidden: impl Fn(&T) -> bool) -> bool {
+        let Some(at) = self.active_index() else {
+            return false;
+        };
+        if hidden(&self.tabs[at].item) {
+            return false;
         }
+        let target = if dir < 0 {
+            (0..at).rev().find(|&i| !hidden(&self.tabs[i].item))
+        } else if dir > 0 {
+            ((at + 1)..self.tabs.len()).find(|&i| !hidden(&self.tabs[i].item))
+        } else {
+            None
+        };
+        let Some(to) = target else {
+            return false;
+        };
+        self.move_tab(at, to);
+        true
     }
 
     pub fn items(&self) -> impl Iterator<Item = &T> {
@@ -578,5 +609,48 @@ mod tests {
         assert_eq!(tabs.active_key().unwrap(), "b");
         tabs.go_to_last();
         assert_eq!(tabs.active_key().unwrap(), "d");
+    }
+
+    #[test]
+    fn move_active_visible_jumps_over_hidden_tabs_and_group_matching_excludes_them() {
+        let hidden = |v: &u32| *v == 99;
+        let mut tabs: Tabs<u32> = Tabs::default();
+        tabs.open(k("a"), false, || 1);
+        tabs.open(k("h1"), false, || 99);
+        tabs.open(k("h2"), false, || 99);
+        tabs.open(k("b"), false, || 2);
+        tabs.open(k("h3"), false, || 99);
+        tabs.activate("a");
+
+        assert_eq!(
+            tabs.group_matching(0, TabGroup::Right, |v| !hidden(v)),
+            [k("b")]
+        );
+        assert_eq!(
+            tabs.group_matching(0, TabGroup::Others, |v| !hidden(v)),
+            [k("b")]
+        );
+        assert!(
+            tabs.group_matching(0, TabGroup::Left, |v| !hidden(v))
+                .is_empty()
+        );
+
+        // Moving left at the first visible tab is a no-op.
+        assert!(!tabs.move_active_visible(-1, hidden));
+        // Moving right jumps over h1 and h2 past b.
+        assert!(tabs.move_active_visible(1, hidden));
+        let visible = |t: &Tabs<u32>| -> Vec<String> {
+            t.tabs()
+                .iter()
+                .filter(|e| !hidden(&e.item))
+                .map(|e| e.key.to_string())
+                .collect()
+        };
+        assert_eq!(visible(&tabs), ["b", "a"]);
+        // Moving right again is a no-op even though h3 sits to the right.
+        assert!(!tabs.move_active_visible(1, hidden));
+        // Moving left swaps back with b.
+        assert!(tabs.move_active_visible(-1, hidden));
+        assert_eq!(visible(&tabs), ["a", "b"]);
     }
 }

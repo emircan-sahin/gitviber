@@ -255,7 +255,6 @@ pub fn tab_strip(
         keys.drawn = active_key;
     }
     let ring = keys.focus.is_focused(window) && window.last_input_was_keyboard();
-    let count = ws.tabs().len();
     let entries: Vec<_> = ws
         .tabs()
         .tabs()
@@ -279,8 +278,12 @@ pub fn tab_strip(
         .collect();
     // Two files of one name (a/index.ts, b/index.ts) show their folders.
     let folders = Selection::folders_apart(entries.iter().filter_map(|e| e.9.as_ref()));
-    let tabs = entries.into_iter().map(
-        |(i, key, preview, title, detail, tab_icon, tooltip, closable, dirty, selection)| {
+    let closables: Vec<bool> = entries.iter().map(|e| e.7).collect();
+    let tabs = entries.into_iter().enumerate().map(
+        |(
+            vis_i,
+            (i, key, preview, title, detail, tab_icon, tooltip, closable, dirty, selection),
+        )| {
             let is_active = active == Some(i);
             let folder = selection
                 .as_ref()
@@ -298,8 +301,9 @@ pub fn tab_strip(
             let key_close = key.clone();
             let key_middle = key.clone();
             let key_menu = key.clone();
-            // Close Others / to the Left / to the Right / All: off when they'd close nothing.
-            let (left, right) = (i > 0, i + 1 < count);
+            // Close Others / to the Left / to the Right / All: off when they'd close nothing
+            // among visible closable tabs.
+            let (has_others, has_left, has_right, has_all) = strip_close_flags(&closables, vis_i);
             let close_color = if is_active {
                 t.muted_foreground
             } else {
@@ -425,7 +429,9 @@ pub fn tab_strip(
                     });
                 })
                 .on_mouse_down(MouseButton::Middle, move |_, _, cx| {
-                    ws_middle.update(cx, |ws, cx| ws.close_tab(&key_middle, cx));
+                    if closable {
+                        ws_middle.update(cx, |ws, cx| ws.close_tab(&key_middle, cx));
+                    }
                 })
                 .on_mouse_down(MouseButton::Right, move |_, window, cx| {
                     ws_menu.update(cx, |ws, cx| ws.activate_tab(&key_menu, window, cx));
@@ -444,10 +450,18 @@ pub fn tab_strip(
                 .context_menu(move |menu, _, _| {
                     let menu = menu
                         .menu_with_disabled("Close", Box::new(tab::Close), !closable)
-                        .menu_with_disabled("Close Others", Box::new(tab::CloseOthers), count < 2)
-                        .menu_with_disabled("Close to the Left", Box::new(tab::CloseLeft), !left)
-                        .menu_with_disabled("Close to the Right", Box::new(tab::CloseRight), !right)
-                        .menu("Close All", Box::new(tab::CloseAll));
+                        .menu_with_disabled("Close Others", Box::new(tab::CloseOthers), !has_others)
+                        .menu_with_disabled(
+                            "Close to the Left",
+                            Box::new(tab::CloseLeft),
+                            !has_left,
+                        )
+                        .menu_with_disabled(
+                            "Close to the Right",
+                            Box::new(tab::CloseRight),
+                            !has_right,
+                        )
+                        .menu_with_disabled("Close All", Box::new(tab::CloseAll), !has_all);
                     tab_menu(menu, preview, selection.as_ref(), &ws_items, &key)
                 })
         },
@@ -473,9 +487,18 @@ pub fn tab_strip(
         .into_any_element()
 }
 
+/// Enablement for `(others, left, right, all)` close actions for visible tab `at`.
+fn strip_close_flags(closables: &[bool], at: usize) -> (bool, bool, bool, bool) {
+    let left = closables[..at].iter().any(|&c| c);
+    let right = closables[at + 1..].iter().any(|&c| c);
+    let others = left || right;
+    let all = closables[at] || others;
+    (others, left, right, all)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{StripKey, stepped, strip_key};
+    use super::{StripKey, stepped, strip_close_flags, strip_key};
     use gpui_kit::{KeyDownEvent, Keystroke};
 
     fn key(s: &str) -> KeyDownEvent {
@@ -514,5 +537,23 @@ mod tests {
         assert_eq!(stepped(&shown, Some(1), 1), Some(2));
         assert_eq!(stepped(&shown, Some(1), -1), Some(0));
         assert_eq!(stepped(&[4], Some(4), 1), None);
+    }
+
+    #[test]
+    fn strip_close_flags_ignore_unclosable_and_absent_neighbors() {
+        // Single visible closable tab (even if hidden tabs exist elsewhere).
+        assert_eq!(strip_close_flags(&[true], 0), (false, false, false, true));
+        // Single unclosable tab: nothing can close.
+        assert_eq!(strip_close_flags(&[false], 0), (false, false, false, false));
+        // [pinned, a, b]: for "a", left has only pinned so Close Left is disabled.
+        assert_eq!(
+            strip_close_flags(&[false, true, true], 1),
+            (true, false, true, true)
+        );
+        // For "b", left has closable "a", right is empty.
+        assert_eq!(
+            strip_close_flags(&[false, true, true], 2),
+            (true, true, false, true)
+        );
     }
 }
