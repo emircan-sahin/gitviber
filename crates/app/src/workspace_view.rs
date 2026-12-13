@@ -1764,41 +1764,51 @@ impl WorkspaceView {
                 .on_action(cx.listener(|this, _: &tab::Next, w, cx| this.step_shown(1, w, cx)))
                 .on_action(cx.listener(|this, _: &tab::Prev, w, cx| this.step_shown(-1, w, cx)))
                 .on_action(cx.listener(|this, _: &tab::MoveLeft, w, cx| {
-                    let sec_move = {
+                    let (sec_focused, sec_move) = {
                         let ws = this.workspace.read(cx);
-                        if ws.has_secondary() && ws.secondary_focus().contains_focused(w, cx) {
-                            ws.secondary_tabs()
-                                .active_index()
-                                .filter(|&at| at > 0)
-                                .map(|at| (at, at - 1))
-                        } else {
-                            None
-                        }
+                        let focused =
+                            ws.has_secondary() && ws.secondary_focus().contains_focused(w, cx);
+                        let mv = focused
+                            .then(|| {
+                                ws.secondary_tabs()
+                                    .active_index()
+                                    .filter(|&at| at > 0)
+                                    .map(|at| (at, at - 1))
+                            })
+                            .flatten();
+                        (focused, mv)
                     };
-                    if let Some((from, to)) = sec_move {
-                        this.workspace
-                            .update(cx, |ws, cx| ws.move_secondary_tab(from, to, cx));
+                    if sec_focused {
+                        if let Some((from, to)) = sec_move {
+                            this.workspace
+                                .update(cx, |ws, cx| ws.move_secondary_tab(from, to, cx));
+                        }
                     } else {
                         this.workspace
                             .update(cx, |ws, cx| ws.move_active_tab(-1, cx));
                     }
                 }))
                 .on_action(cx.listener(|this, _: &tab::MoveRight, w, cx| {
-                    let sec_move = {
+                    let (sec_focused, sec_move) = {
                         let ws = this.workspace.read(cx);
-                        if ws.has_secondary() && ws.secondary_focus().contains_focused(w, cx) {
-                            let len = ws.secondary_tabs().tabs().len();
-                            ws.secondary_tabs()
-                                .active_index()
-                                .filter(|&at| at + 1 < len)
-                                .map(|at| (at, at + 1))
-                        } else {
-                            None
-                        }
+                        let focused =
+                            ws.has_secondary() && ws.secondary_focus().contains_focused(w, cx);
+                        let mv = focused
+                            .then(|| {
+                                let len = ws.secondary_tabs().tabs().len();
+                                ws.secondary_tabs()
+                                    .active_index()
+                                    .filter(|&at| at + 1 < len)
+                                    .map(|at| (at, at + 1))
+                            })
+                            .flatten();
+                        (focused, mv)
                     };
-                    if let Some((from, to)) = sec_move {
-                        this.workspace
-                            .update(cx, |ws, cx| ws.move_secondary_tab(from, to, cx));
+                    if sec_focused {
+                        if let Some((from, to)) = sec_move {
+                            this.workspace
+                                .update(cx, |ws, cx| ws.move_secondary_tab(from, to, cx));
+                        }
                     } else {
                         this.workspace
                             .update(cx, |ws, cx| ws.move_active_tab(1, cx));
@@ -3479,6 +3489,25 @@ mod tests {
                 cx.update(|_, cx| ws.read(cx).tabs().active_key().cloned()),
                 Some(gpui_kit::SharedString::from("p2")),
                 "Primary active tab must stay untouched"
+            );
+
+            // MoveLeft at the left edge of Secondary must be a no-op (never move Primary tabs).
+            cx.dispatch_action(tab::MoveLeft);
+            let primary_keys: Vec<_> = cx.update(|_, cx| {
+                ws.read(cx)
+                    .tabs()
+                    .tabs()
+                    .iter()
+                    .map(|t| t.key.clone())
+                    .collect()
+            });
+            assert_eq!(
+                primary_keys,
+                vec![
+                    gpui_kit::SharedString::from("p1"),
+                    gpui_kit::SharedString::from("p2")
+                ],
+                "MoveLeft at Secondary edge must not reorder Primary"
             );
 
             cx.dispatch_action(tab::Next);
