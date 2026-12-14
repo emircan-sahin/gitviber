@@ -1176,10 +1176,19 @@ impl Render for WorkspaceView {
         self.drawn = true;
         let status = status_bar(&ctx, &self.open_in, window, cx);
         let viewport = window.viewport_size();
-        let (ws_has_project, left_shown, right_shown, bottom_open, maximized, terminal_dock) = {
+        let (
+            ws_has_project,
+            ws_has_tabs,
+            left_shown,
+            right_shown,
+            bottom_open,
+            maximized,
+            terminal_dock,
+        ) = {
             let ws = self.workspace.read(cx);
             (
                 ws.project().is_some(),
+                !ws.tabs().is_empty() || !ws.secondary_tabs().is_empty(),
                 ws.is_shown(Slot::Left),
                 ws.is_shown(Slot::Right),
                 ws.is_open(Slot::Bottom),
@@ -1192,7 +1201,7 @@ impl Render for WorkspaceView {
             - f32::from(t.scaled(STATUS_BAR_HEIGHT));
         // Its first height, or the one a double click on its edge asked for: from the column
         // now, kept in points from then on.
-        if ws_has_project
+        if (ws_has_project || ws_has_tabs)
             && bottom_open
             && terminal_dock == TerminalDock::Bottom
             && self.sizes.bottom.size.is_none()
@@ -1201,7 +1210,7 @@ impl Render for WorkspaceView {
             self.save_sizes(cx);
         }
         self.drawn_sides = (None, None);
-        let body: AnyElement = if !ws_has_project {
+        let body: AnyElement = if !ws_has_project && !ws_has_tabs {
             match crate::dialogs::needs_git::missing(cx) {
                 Some(info) => crate::dialogs::needs_git::screen(info, cx),
                 // Not before the launch said whether a project opens: it would flash first.
@@ -1210,6 +1219,32 @@ impl Render for WorkspaceView {
                     .bg(t.code(t.background))
                     .into_any_element(),
                 None => welcome::no_project(window, cx),
+            }
+        } else if !ws_has_project {
+            // Standalone external tabs open without a repository: show the center tab area (and
+            // terminal if open) without repo sidebars.
+            if bottom_open {
+                let bottom_h = layout::fit_bottom(column, self.sizes.bottom.size.unwrap_or(0.));
+                div()
+                    .id("column")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .child(self.center(window, cx))
+                    .child(self.bottom(TerminalDock::Bottom, Some(bottom_h), window, cx))
+                    .into_any_element()
+            } else {
+                div()
+                    .id("column")
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .child(self.center(window, cx))
+                    .into_any_element()
             }
         } else {
             let (left_w, right_w) = layout::fit_sides(

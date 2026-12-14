@@ -143,6 +143,12 @@ pub struct ExplorerPanel {
     )>,
     /// The list's height when last drawn, for a page of PgUp/PgDn and the section's divider.
     list_height: Rc<Cell<Pixels>>,
+    /// Floating ⌘-hover preview card for hovered files.
+    hover_preview: Entity<crate::HoverPreview>,
+    /// File row currently under the pointer (repo-relative path) and last window mouse position.
+    hovered_file: Option<(SharedString, gpui_kit::Point<Pixels>)>,
+    /// Whether the primary link-preview modifier (⌘ on macOS, Ctrl elsewhere) is held.
+    primary_held: bool,
     /// Drawn under the files (`set_section`).
     section: Option<PanelHandle>,
     scroll: UniformListScrollHandle,
@@ -207,6 +213,14 @@ impl ExplorerPanel {
             .try_global::<SectionHook>()
             .map(|h| h.0.clone())
             .map(|build| build(ctx, list_height.clone(), window, cx));
+        let hover_preview = cx.new(crate::HoverPreview::new);
+        subs.push(cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() {
+                this.primary_held = false;
+                this.hovered_file = None;
+                this.hover_preview.update(cx, |p, cx| p.clear(cx));
+            }
+        }));
         let mut panel = ExplorerPanel {
             workspace: ctx.workspace.clone(),
             root,
@@ -228,6 +242,9 @@ impl ExplorerPanel {
             discardable: HashSet::new(),
             kb_menu: None,
             list_height: list_height.clone(),
+            hover_preview,
+            hovered_file: None,
+            primary_held: false,
             section,
             scroll: UniformListScrollHandle::new(),
             focus: cx.focus_handle(),
@@ -247,6 +264,19 @@ impl ExplorerPanel {
             crate::quick_open::warm(&panel.root, revision, cx);
         }
         panel
+    }
+
+    fn sync_hover_preview(&mut self, cx: &mut Context<Self>) {
+        if self.primary_held
+            && let Some((rel, pos)) = &self.hovered_file
+        {
+            let target = crate::PreviewTarget::repo(self.root.clone(), rel.to_string(), None);
+            let anchor = gpui_kit::point(pos.x + px(16.), pos.y + px(16.));
+            self.hover_preview
+                .update(cx, |p, cx| p.set_target(Some(target), anchor, cx));
+        } else {
+            self.hover_preview.update(cx, |p, cx| p.clear(cx));
+        }
     }
 
     /// Lists every open folder again and reads git's status.
@@ -1640,8 +1670,25 @@ impl ExplorerPanel {
             _ => 0,
         };
         let menu_node = node.clone();
+        let hover_path = (!node.is_dir).then(|| node.path.clone());
         let me = cx.weak_entity();
         base.cursor_pointer()
+            .when_some(hover_path, |d, row_path| {
+                d.on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
+                    this.primary_held = preview_modifier(&window.modifiers());
+                    if *hovered {
+                        this.hovered_file = Some((row_path.clone(), window.mouse_position()));
+                        this.sync_hover_preview(cx);
+                    } else if this
+                        .hovered_file
+                        .as_ref()
+                        .is_some_and(|(p, _)| p == &row_path)
+                    {
+                        this.hovered_file = None;
+                        this.sync_hover_preview(cx);
+                    }
+                }))
+            })
             .when(is_active || picked, |d| d.bg(t.primary.opacity(0.15)))
             .when(!(is_active || picked), |d| d.hover(|s| s.bg(t.hover)))
             .when(selected && focused, |d| {
@@ -1732,6 +1779,14 @@ impl ExplorerPanel {
                 None => menu,
             })
             .into_any_element()
+    }
+}
+
+fn preview_modifier(m: &gpui_kit::Modifiers) -> bool {
+    if cfg!(target_os = "macos") {
+        m.platform && !m.control && !m.alt
+    } else {
+        m.control && !m.platform && !m.alt
     }
 }
 
@@ -1865,6 +1920,35 @@ impl Render for ExplorerPanel {
                     this.open_filter(window, cx)
                 }),
             )
+            .on_modifiers_changed(cx.listener(
+                |this, e: &gpui_kit::ModifiersChangedEvent, window, cx| {
+                    let held = preview_modifier(&e.modifiers);
+                    if held != this.primary_held {
+                        this.primary_held = held;
+                        if let Some((_, pos)) = this.hovered_file.as_mut() {
+                            *pos = window.mouse_position();
+                        }
+                        this.sync_hover_preview(cx);
+                    }
+                },
+            ))
+            .on_mouse_move(cx.listener(|this, e: &gpui_kit::MouseMoveEvent, _, cx| {
+                let held = preview_modifier(&e.modifiers);
+                let changed = held != this.primary_held;
+                this.primary_held = held;
+                if let Some((_, pos)) = this.hovered_file.as_mut() {
+                    *pos = e.position;
+                }
+                if changed || (held && this.hovered_file.is_some()) {
+                    this.sync_hover_preview(cx);
+                }
+            }))
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if !*hovered {
+                    this.hovered_file = None;
+                    this.hover_preview.update(cx, |p, cx| p.clear(cx));
+                }
+            }))
             .children(self.filter.as_ref().map(|f| {
                 let input = f.input.clone();
                 div()
@@ -2010,6 +2094,7 @@ impl Render for ExplorerPanel {
                 )
                 .with_priority(1)
             }))
+            .children(crate::HoverPreview::overlay(&self.hover_preview, cx))
             // Anywhere off a row: the repo root's menu.
             .context_menu(move |menu, window, cx| match me.upgrade() {
                 Some(this) => Self::build_menu(&this, None, menu, window, cx),

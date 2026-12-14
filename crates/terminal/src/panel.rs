@@ -218,6 +218,8 @@ pub struct TerminalPanel {
     split_bounds: SplitBounds,
     /// Target pane and edge highlighted while dragging a `DraggedPane` over a split.
     pane_drop: Option<(PaneId, layout::DropSide)>,
+    /// Spring-loaded tab activation when hovering a `DraggedPane` over another tab (~350ms).
+    spring_load: Option<(u64, Task<()>)>,
     /// The pane header that took the first click, so a double-click on a header button that moves
     /// a newly split pane's header under the pointer doesn't rename it.
     last_header_click: Option<PaneId>,
@@ -632,6 +634,7 @@ impl TerminalPanel {
             divider: None,
             split_bounds: Rc::default(),
             pane_drop: None,
+            spring_load: None,
             last_header_click: None,
             killing: false,
             focus: cx.focus_handle(),
@@ -1076,6 +1079,9 @@ impl TerminalPanel {
                         let open = ws.read(cx).is_open(Slot::Bottom);
                         self.leave_home(home, open, window, cx);
                     }
+                } else {
+                    self.worktrees.clear();
+                    self.update_links(cx);
                 }
                 let sub = project
                     .as_ref()
@@ -1199,8 +1205,13 @@ impl TerminalPanel {
                     .and_then(|s| s.web_url.clone().flatten()),
             );
         }
+        let root = if self.bound.is_some() && project.is_none() {
+            String::new()
+        } else {
+            self.root.to_string_lossy().into_owned()
+        };
         LinkSite {
-            root: self.root.to_string_lossy().into_owned(),
+            root,
             worktrees: Arc::new(worktrees),
             revision: project.map_or(0, |p| p.read(cx).revision()),
             repos,
@@ -2521,12 +2532,14 @@ impl TerminalPanel {
                 .children(dots)
         });
         // The strip's bottom line is drawn by everything but the open tab, which it would cut.
-        // Dropping a dragged pane onto the trailing space detaches it into a new tab.
+        // Dropping a dragged pane onto the trailing space detaches it into a new tab at the end;
+        // dropping a dragged tab moves it to the end.
         let tail_accent = t.primary;
         let tabs = tabs.child(
             div()
                 .id("terminal-tab-strip-tail")
                 .flex_1()
+                .min_w(px(36.))
                 .h_full()
                 .border_b_1()
                 .border_color(t.border)
@@ -2537,9 +2550,16 @@ impl TerminalPanel {
                 })
                 .on_drop(
                     cx.listener(|this, pane: &reorder::DraggedPane, window, cx| {
-                        this.detach_pane_to_new_group(pane.pane, window, cx);
+                        this.detach_pane_to_new_group_at(pane.pane, true, window, cx);
                     }),
-                ),
+                )
+                .drag_over::<reorder::DraggedTerminal>(move |s, _, _, _| {
+                    s.border_l_2().border_color(tail_accent)
+                })
+                .on_drop(cx.listener(|this, tab: &reorder::DraggedTerminal, _, cx| {
+                    let last = this.tabs.groups.len().saturating_sub(1);
+                    this.move_group_to(tab.gid, last, cx);
+                })),
         );
         let docked = self.source_window.is_none();
         let app_theme = cx.app_theme().clone();
@@ -2559,12 +2579,27 @@ impl TerminalPanel {
                     .gap_0p5()
                     .px_1p5()
                     .child(
-                        Self::icon_button(
-                            "new-terminal",
-                            IconName::Plus,
-                            format!("New terminal in {root_name}"),
-                        )
-                        .on_click(cx.listener(|this, _, w, cx| this.new_terminal(w, cx))),
+                        div()
+                            .id("new-terminal-drop")
+                            .rounded_sm()
+                            .drag_over::<reorder::DraggedPane>(move |s, _, _, _| {
+                                s.bg(tail_accent.opacity(0.2))
+                                    .border_1()
+                                    .border_color(tail_accent)
+                            })
+                            .on_drop(cx.listener(
+                                |this, pane: &reorder::DraggedPane, window, cx| {
+                                    this.detach_pane_to_new_group_at(pane.pane, true, window, cx);
+                                },
+                            ))
+                            .child(
+                                Self::icon_button(
+                                    "new-terminal",
+                                    IconName::Plus,
+                                    format!("New terminal in {root_name}"),
+                                )
+                                .on_click(cx.listener(|this, _, w, cx| this.new_terminal(w, cx))),
+                            ),
                     )
                     .child(
                         Self::icon_button(
@@ -2828,6 +2863,13 @@ impl TerminalPanel {
             look_tip.as_deref(),
         );
         let focused = g.focused;
+        let other_tabs: Vec<(u64, String)> = self
+            .tabs
+            .groups
+            .iter()
+            .filter(|other| other.id != gid)
+            .map(|other| (other.id, self.group_title(other.id, cx)))
+            .collect();
         // A split's panes by number, each in its agent's look; else the tab's one dot.
         let dots = if order.len() > 1 {
             let panes: Vec<_> = order
@@ -2840,7 +2882,7 @@ impl TerminalPanel {
                     label: lines.get(i).cloned().unwrap_or_default(),
                 })
                 .collect();
-            Some(tab_dots::split_dots(gid, active, &panes, cx))
+            Some(tab_dots::split_dots(gid, active, &panes, &other_tabs, cx))
         } else {
             look.map(|l| attention::look_dot(l, cx))
         };
@@ -2853,13 +2895,6 @@ impl TerminalPanel {
             let app = cx.app_theme();
             (app.ring, app.medium())
         };
-        let other_tabs: Vec<(u64, String)> = self
-            .tabs
-            .groups
-            .iter()
-            .filter(|other| other.id != gid)
-            .map(|other| (other.id, self.group_title(other.id, cx)))
-            .collect();
         div()
             .id(("terminal-tab", gid))
             .debug_selector(move || format!("terminal-tab-{gid}"))
@@ -2960,8 +2995,24 @@ impl TerminalPanel {
                     s
                 }
             })
+            .on_drag_move(cx.listener(
+                move |this, e: &gpui::DragMoveEvent<reorder::DraggedPane>, window, cx| {
+                    let dragged = e.drag(cx);
+                    if dragged.from_group == gid {
+                        return;
+                    }
+                    if e.bounds.contains(&e.event.position) {
+                        if this.tabs.active != Some(gid) {
+                            this.schedule_spring_load(gid, window, cx);
+                        }
+                    } else if this.spring_load.as_ref().is_some_and(|(g, _)| *g == gid) {
+                        this.spring_load = None;
+                    }
+                },
+            ))
             .on_drop(
                 cx.listener(move |this, dragged: &reorder::DraggedPane, window, cx| {
+                    this.spring_load = None;
                     if dragged.from_group != gid {
                         this.move_pane_to_group(dragged.pane, gid, None, window, cx);
                     }
@@ -3118,7 +3169,14 @@ impl TerminalPanel {
                 };
                 let view =
                     AnyView::from(slot.view.clone()).cached(StyleRefinement::default().size_full());
-                let header = (split && !path.is_empty()).then(|| self.render_header(gid, *id, cx));
+                let zoomed = self
+                    .tabs
+                    .groups
+                    .iter()
+                    .find(|g| g.id == gid)
+                    .is_some_and(|g| g.zoomed && g.panes.len() > 1);
+                let header = (split && (!path.is_empty() || zoomed))
+                    .then(|| self.render_header(gid, *id, zoomed, cx));
                 let flash = self.flash.as_ref().filter(|(f, _)| f == id).map(|_| {
                     let g = self.active_group();
                     let order = g.map(|g| layout::pane_order(&g.layout)).unwrap_or_default();
@@ -3363,9 +3421,49 @@ impl TerminalPanel {
             .into_any_element()
     }
 
-    /// A split pane's title bar: its number, its name or what runs there, and its own split and
-    /// kill.
-    fn render_header(&self, gid: u64, id: PaneId, cx: &mut Context<Self>) -> AnyElement {
+    /// Spring-loads tab `gid` after hovering a dragged pane over it for ~350 ms so the user can
+    /// glide into the tab's viewport and drop onto any specific pane edge.
+    fn schedule_spring_load(&mut self, gid: u64, window: &mut Window, cx: &mut Context<Self>) {
+        if self.spring_load.as_ref().is_some_and(|(g, _)| *g == gid) {
+            return;
+        }
+        let task = cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(350))
+                .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if this.spring_load.as_ref().is_some_and(|(g, _)| *g == gid) {
+                    this.spring_load = None;
+                    if cx.has_active_drag() && this.tabs.active != Some(gid) {
+                        this.activate_group(gid, window, cx);
+                    }
+                }
+            });
+        });
+        self.spring_load = Some((gid, task));
+    }
+
+    /// Subtle 2×3 dot grip handle indicating a split pane header can be dragged individually.
+    fn drag_grip(color: gpui::Hsla) -> AnyElement {
+        let dot = move || div().size(px(2.)).rounded_full().bg(color);
+        v_flex()
+            .flex_none()
+            .gap(px(2.))
+            .py(px(2.))
+            .pr(px(2.))
+            .children((0..3).map(|_| h_flex().gap(px(2.)).child(dot()).child(dot())))
+            .into_any_element()
+    }
+
+    /// A split pane's title bar: its drag grip, number, name or what runs there, and its own split
+    /// and kill.
+    fn render_header(
+        &self,
+        gid: u64,
+        id: PaneId,
+        zoomed: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = &self.theme;
         let g = self.tabs.groups.iter().find(|g| g.id == gid);
         let order = g.map(|g| layout::pane_order(&g.layout)).unwrap_or_default();
@@ -3430,10 +3528,11 @@ impl TerminalPanel {
             .border_color(t.border)
             .bg(t.panel)
             .text_size(gpui::rems(0.71875))
-            .cursor_pointer()
             .when(renaming.is_none(), |d| {
-                d.on_drag(dragged_pane, |p, _, _, cx| cx.new(|_| p.clone()))
+                d.cursor_grab()
+                    .on_drag(dragged_pane, |p, _, _, cx| cx.new(|_| p.clone()))
             })
+            .when(renaming.is_some(), |d| d.cursor_pointer())
             .when(focused, |d| {
                 d.child(
                     div()
@@ -3457,6 +3556,11 @@ impl TerminalPanel {
                     this.focus_active(window, cx);
                 }
             }))
+            .child(Self::drag_grip(if focused {
+                t.muted_foreground
+            } else {
+                t.subtle
+            }))
             .child(
                 div()
                     .flex_none()
@@ -3471,6 +3575,19 @@ impl TerminalPanel {
                     })
                     .child(n.to_string()),
             )
+            .when(zoomed, |d| {
+                d.child(
+                    Button::new(gpui::ElementId::Name(format!("unzoom-{id}").into()))
+                        .ghost()
+                        .xsmall()
+                        .label("Zoomed")
+                        .tooltip("Restore split panes")
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            cx.stop_propagation();
+                            this.toggle_zoom(w, cx);
+                        })),
+                )
+            })
             .child(match renaming {
                 Some(input) => Self::rename_field(&input, 180.),
                 None => div()
@@ -3684,6 +3801,7 @@ impl Render for TerminalPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !cx.has_active_drag() {
             self.pane_drop = None;
+            self.spring_load = None;
         }
         let t = self.theme.clone();
         let toolbar = self.render_toolbar(window, cx);
@@ -3699,7 +3817,7 @@ impl Render for TerminalPanel {
                 } else {
                     layout
                 };
-                self.render_node(gid, &node, vec![], n > 1 && !zoomed, cx)
+                self.render_node(gid, &node, vec![], n > 1, cx)
             }
             None => v_flex()
                 .size_full()
@@ -5552,6 +5670,79 @@ mod tests {
             assert_eq!(p.tabs.groups.len(), 3);
             assert!(p.panes.contains_key(&p1));
             assert!(p.panes.contains_key(&p2));
+        });
+
+        panel.update(cx, |p, cx| p.close_all(cx));
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn moving_one_pane_between_two_split_tabs_updates_dims_and_tail_detach_appends(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (panel, _focus, cx) = beside(cx);
+        cx.simulate_resize(gpui::size(px(1000.), px(500.)));
+        let dir = std::env::temp_dir();
+        // Tab 1: [p1, p2], Tab 2: [p3, p4]
+        panel.update_in(cx, |p, w, cx| {
+            p.open_terminal(dir.clone(), None, w, cx);
+            p.split(Dir::Row, None, w, cx);
+            p.open_terminal(dir.clone(), None, w, cx);
+            p.split(Dir::Row, None, w, cx);
+        });
+        draw(cx);
+        let (tab1, p1, p2, tab2, p3, p4) = panel.read_with(cx, |p, _| {
+            let g1 = &p.tabs.groups[0];
+            let g2 = &p.tabs.groups[1];
+            (
+                g1.id,
+                g1.panes[0],
+                g1.panes[1],
+                g2.id,
+                g2.panes[0],
+                g2.panes[1],
+            )
+        });
+        // Focus p1 in Tab 1 so p2 starts dimmed.
+        panel.update_in(cx, |p, w, cx| {
+            p.activate_group(tab1, w, cx);
+            p.focus_pane(p1, cx);
+            p.focus_active(w, cx);
+        });
+        draw(cx);
+        panel.read_with(cx, |p, cx| {
+            assert_eq!(p.panes[&p1].view.read(cx).dim, 0.0);
+            assert!(p.panes[&p2].view.read(cx).dim > 0.0);
+        });
+
+        // Move single dimmed pane p2 from Tab 1 directly onto the Left of p3 in Tab 2.
+        panel.update_in(cx, |p, w, cx| {
+            p.move_pane_to_group(p2, tab2, Some((p3, layout::DropSide::Left)), w, cx);
+        });
+        draw(cx);
+        panel.read_with(cx, |p, cx| {
+            assert_eq!(p.tabs.groups.len(), 2);
+            assert_eq!(p.tabs.groups[0].panes, [p1]);
+            assert_eq!(p.tabs.groups[1].panes, [p2, p3, p4]);
+            assert_eq!(p.tabs.active, Some(tab2));
+            // Moved pane is focused & undimmed; other panes in Tab 2 are dimmed; sole pane in Tab 1 undimmed.
+            assert_eq!(p.panes[&p2].view.read(cx).dim, 0.0);
+            assert!(p.panes[&p3].view.read(cx).dim > 0.0);
+            assert!(p.panes[&p4].view.read(cx).dim > 0.0);
+            assert_eq!(p.panes[&p1].view.read(cx).dim, 0.0);
+        });
+
+        // Detaching p4 onto the tab-strip tail appends the new tab at the end.
+        panel.update_in(cx, |p, w, cx| {
+            p.detach_pane_to_new_group_at(p4, true, w, cx);
+        });
+        draw(cx);
+        panel.read_with(cx, |p, cx| {
+            assert_eq!(p.tabs.groups.len(), 3);
+            assert_eq!(p.tabs.groups[2].panes, [p4]);
+            assert_eq!(p.tabs.active, Some(p.tabs.groups[2].id));
+            assert_eq!(p.panes[&p4].view.read(cx).dim, 0.0);
         });
 
         panel.update(cx, |p, cx| p.close_all(cx));

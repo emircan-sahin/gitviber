@@ -14,6 +14,7 @@ mod compare;
 mod edit;
 pub mod explorer;
 pub mod file_view;
+pub mod hover_preview;
 pub mod language;
 pub mod media;
 #[cfg(target_os = "macos")]
@@ -39,6 +40,7 @@ pub use code::{CodeBlock, CodeEvent, CodeView};
 pub use compare::CompareTab;
 pub use explorer::ExplorerPanel;
 pub use file_view::{FileSource, FileView, set_code_attacher};
+pub use hover_preview::{HoverPreview, PreviewTarget};
 pub use media::MediaView;
 pub use raster::ImagePreview;
 pub use search::SearchPanel;

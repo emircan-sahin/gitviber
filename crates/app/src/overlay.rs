@@ -266,7 +266,9 @@ impl ShortcutOverlay {
                     // Not over a dialog (⌘P, ⌘K): it would show behind it.
                     let _ = this.update_in(cx, |this, window, cx| {
                         this.hold = None;
-                        if !window.has_active_dialog(cx) {
+                        if !window.has_active_dialog(cx)
+                            && !gitviber_files::hover_preview::is_active(cx)
+                        {
                             this.set(Some(Shown::Held), cx);
                         }
                     });

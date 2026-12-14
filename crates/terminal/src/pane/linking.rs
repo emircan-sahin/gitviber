@@ -222,9 +222,61 @@ impl TerminalPane {
     pub(crate) fn clear_hover(&mut self, cx: &mut Context<Self>) {
         self.link_task = None;
         self.hover_ask = None;
+        self.link_preview.update(cx, |p, cx| p.clear(cx));
         if self.hover.take().is_some() {
             cx.notify();
         }
+    }
+
+    pub(crate) fn sync_link_preview(&mut self, cx: &mut Context<Self>) {
+        let preview_target = if self.link_primary
+            && let Some(link) = self.hovered_link()
+        {
+            match &link.target {
+                Target::Path {
+                    path,
+                    line,
+                    dir: false,
+                    ..
+                } => self
+                    .links
+                    .as_ref()
+                    .filter(|ctx| !ctx.site.root.is_empty())
+                    .map(|ctx| {
+                        gitviber_files::PreviewTarget::repo(
+                            std::path::PathBuf::from(&ctx.site.root),
+                            path.clone(),
+                            *line,
+                        )
+                    }),
+                Target::External {
+                    path,
+                    line,
+                    dir: false,
+                    ..
+                } => {
+                    let label = std::path::Path::new(path)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .map(str::to_string)
+                        .unwrap_or_else(|| path.clone());
+                    Some(gitviber_files::PreviewTarget::external(
+                        std::path::PathBuf::from(path),
+                        label,
+                        *line,
+                    ))
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let anchor = self
+            .link_pos
+            .map(|p| gpui::point(p.x + gpui::px(14.), p.y + gpui::px(18.)))
+            .unwrap_or_else(|| gpui::point(gpui::px(0.), gpui::px(0.)));
+        self.link_preview
+            .update(cx, |p, cx| p.set_target(preview_target, anchor, cx));
     }
 
     /// The pointer at `pos`, `primary` held or not: the links of the line under it, asked of the
@@ -254,10 +306,13 @@ impl TerminalPane {
         let key = h.finish();
         if let Some(hover) = self.hover.as_mut().filter(|h| h.key == key) {
             let at = hover.links.iter().position(|l| l.covers(line, col));
-            if at != hover.at {
+            let changed = at != hover.at;
+            if changed {
                 hover.at = at;
                 cx.notify();
             }
+            drop(emu);
+            self.sync_link_preview(cx);
             return;
         }
         if self.hover_ask == Some(key) {
@@ -311,6 +366,7 @@ impl TerminalPane {
                         .collect();
                     let at = (!links.is_empty()).then_some(0);
                     pane.hover = Some(Hover { key, links, at });
+                    pane.sync_link_preview(cx);
                     cx.notify();
                 });
             }));
@@ -369,6 +425,7 @@ impl TerminalPane {
                     .collect();
                 let at = links.iter().position(|l| l.covers(line, col));
                 pane.hover = Some(Hover { key, links, at });
+                pane.sync_link_preview(cx);
                 cx.notify();
             });
         }));

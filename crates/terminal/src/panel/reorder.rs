@@ -109,6 +109,7 @@ impl TerminalPanel {
         cx: &mut Context<Self>,
     ) {
         self.pane_drop = None;
+        self.spring_load = None;
         let Some(group) = self.tabs.groups.iter_mut().find(|g| g.id == gid) else {
             return;
         };
@@ -120,6 +121,7 @@ impl TerminalPanel {
         group.focused = pane;
         group.zoomed = false;
         self.tabs.active = Some(gid);
+        self.apply_dims(cx);
         self.focus_active(window, cx);
         self.save_soon(cx);
         cx.notify();
@@ -136,6 +138,7 @@ impl TerminalPanel {
         cx: &mut Context<Self>,
     ) {
         self.pane_drop = None;
+        self.spring_load = None;
         let Some(from_idx) = self
             .tabs
             .groups
@@ -189,6 +192,7 @@ impl TerminalPanel {
             dst.zoomed = false;
         }
         self.tabs.active = Some(target_gid);
+        self.apply_dims(cx);
         self.focus_active(window, cx);
         self.save_soon(cx);
         cx.notify();
@@ -201,7 +205,20 @@ impl TerminalPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.detach_pane_to_new_group_at(pane, false, window, cx);
+    }
+
+    /// Detaches `pane` out of a split tab into a brand-new tab either right beside its source tab
+    /// (`at_end = false`) or at the end of the tab strip (`at_end = true`), keeping its PTY alive.
+    pub(super) fn detach_pane_to_new_group_at(
+        &mut self,
+        pane: PaneId,
+        at_end: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.pane_drop = None;
+        self.spring_load = None;
         let Some(from_idx) = self
             .tabs
             .groups
@@ -229,8 +246,13 @@ impl TerminalPanel {
         self.refresh_outside_for(from_gid, cx);
         let name = self.panes.get(&pane).and_then(|s| s.name.clone());
         let new_gid = fresh_id();
+        let insert_at = if at_end {
+            self.tabs.groups.len()
+        } else {
+            from_idx + 1
+        };
         self.tabs.groups.insert(
-            from_idx + 1,
+            insert_at,
             Group {
                 id: new_gid,
                 name,
@@ -242,6 +264,7 @@ impl TerminalPanel {
         );
         self.tabs.active = Some(new_gid);
         self.refresh_outside_for(new_gid, cx);
+        self.apply_dims(cx);
         self.focus_active(window, cx);
         self.save_soon(cx);
         cx.notify();
@@ -260,6 +283,7 @@ impl TerminalPanel {
         cx: &mut Context<Self>,
     ) {
         self.pane_drop = None;
+        self.spring_load = None;
         if from_gid == target_gid {
             return;
         }
@@ -291,6 +315,7 @@ impl TerminalPanel {
             dst.zoomed = false;
         }
         self.tabs.active = Some(target_gid);
+        self.apply_dims(cx);
         self.focus_active(window, cx);
         self.save_soon(cx);
         cx.notify();
@@ -306,6 +331,7 @@ impl TerminalPanel {
         cx: &mut Context<Self>,
     ) {
         self.pane_drop = None;
+        self.spring_load = None;
         if from_gid == target_gid {
             return;
         }
@@ -325,6 +351,7 @@ impl TerminalPanel {
             dst.zoomed = false;
         }
         self.tabs.active = Some(target_gid);
+        self.apply_dims(cx);
         self.focus_active(window, cx);
         self.save_soon(cx);
         cx.notify();

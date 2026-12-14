@@ -165,11 +165,12 @@ pub fn act(found: Found, request: Request, cx: &mut App) {
         ),
         Found::Denied(words) => toast(denied(&request.folder, &words), cx),
         // A file's folder isn't one to make a project of (a file dropped from the desktop would
-        // open the desktop), unless the plain project open is where it is.
+        // open the desktop): open it inside the open plain project if it's there, otherwise as a
+        // standalone read-only external tab without switching projects.
         Found::NotARepo | Found::TooWide if request.file.is_some() => {
             match in_open_folder(&request, cx) {
                 Some((root, file)) => show(root, Some(file), cx),
-                None => toast(Toast::info(format!("{name} isn't in a git repository")), cx),
+                None => open_standalone_file(&request, cx),
             }
         }
         Found::NotARepo => {
@@ -203,6 +204,37 @@ fn in_open_folder(request: &Request, cx: &mut App) -> Option<(PathBuf, (String, 
     let folder = request.folder.canonicalize().ok()?;
     let rel = folder.strip_prefix(&root).ok()?.join(name);
     Some((root, (rel.to_string_lossy().into_owned(), reveal)))
+}
+
+/// Opens a file outside any git repository in the main window as a read-only external tab,
+/// keeping whatever project (or welcome screen) is currently open.
+fn open_standalone_file(request: &Request, cx: &mut App) {
+    let Some((name, reveal)) = request.file.clone() else {
+        return;
+    };
+    let full = request.folder.join(&name);
+    let abs = full.canonicalize().unwrap_or(full);
+    let Some(handle) = crate::workspace_view::main_window(cx) else {
+        return;
+    };
+    let path = abs.to_string_lossy().into_owned();
+    let _ = handle.update(cx, |_, window, cx| {
+        window.activate_window();
+        let Some(ws) = Workspace::for_window(window, cx) else {
+            return;
+        };
+        gitviber_files::open_external(
+            &ws.downgrade(),
+            &path,
+            OpenOptions {
+                preview: false,
+                reveal,
+                focus: true,
+            },
+            window,
+            cx,
+        );
+    });
 }
 
 /// `root` in the main window, brought forward, and `file` in it. Another repository drops the
@@ -500,6 +532,49 @@ mod tests {
             ws.project().map(|p| p.read(cx).root().to_path_buf())
         });
         assert_eq!(root, Some(plain));
+    }
+
+    /// Opening a standalone file outside any git repository (e.g. `/tmp/shot.png`) opens it as a
+    /// read-only external tab even when no project is open.
+    #[gpui_kit::test]
+    fn a_standalone_external_file_opens_without_a_project(cx: &mut TestAppContext) {
+        let dir = gitviber_ui::test_support::temp_dir("open-standalone-ext");
+        let file = dir.join("note.txt");
+        std::fs::write(&file, "hello external\n").unwrap();
+        let dir_real = dir.canonicalize().unwrap();
+        if git::toplevel(&dir_real).is_ok() {
+            return;
+        }
+        gitviber_ui::test_support::config_dir("open-standalone-ext-config");
+        cx.update(|cx| {
+            gitviber_ui::init(cx);
+            gitviber_ui::install_core(cx);
+            crate::placeholders::register(cx);
+            register_opener(cx, "external", |_, _, cx| {
+                Some(TabHandle::new(cx.new(|_| Typed(Rc::default()))))
+            });
+        });
+        let window: AnyWindowHandle = cx
+            .add_window(|window, cx| {
+                let view = crate::workspace_view::main_view(None, window, cx);
+                gpui_kit::base::Root::new(view, window, cx)
+            })
+            .into();
+        let cx = &mut VisualTestContext::from_window(window, cx);
+        cx.run_until_parked();
+        let ws = cx.update(|window, cx| Workspace::for_window(window, cx).unwrap());
+        assert!(ws.read_with(cx, |ws, _| ws.project().is_none()));
+        let request = Request {
+            folder: dir_real.clone(),
+            file: Some(("note.txt".into(), None)),
+        };
+        app(cx).update(|cx| act(look(&request.folder), request, cx));
+        cx.run_until_parked();
+        let ext = Selection::External {
+            path: dir_real.join("note.txt").to_string_lossy().into_owned(),
+        };
+        assert!(ws.read_with(cx, |ws, _| ws.tab_for(&ext).is_some()));
+        assert!(ws.read_with(cx, |ws, _| ws.project().is_none()));
     }
 
     /// A saved project whose folder is gone leaves the open one as it was and says so, off the

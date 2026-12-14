@@ -6,6 +6,17 @@ on GitHub are its section below.
 
 ## [Unreleased]
 
+### Added
+
+- **⌘+Hover (Ctrl+Hover on Linux) rich file & media previews in Terminal and Explorer.** Hold `⌘` (or `Ctrl` on Linux) and hover any file link in the terminal or any file row in the Explorer to preview it in a floating, window-snapped card without clicking: raster images, live animated GIF/WebP/APNG, SVGs, aspect- and file-size-aware video previews (AVFoundation poster + looping storyboard for videos up to 100 MB, instant poster keyframe for larger recordings on macOS), PDF first-page thumbnails, and short code/text snippets centered on `:line` targets — while suppressing the hold-⌘ shortcut overlay during preview.
+- **Reveal in Finder, Open in Default App, and Copy Path right on open file & image tabs.** Added header action buttons to every open file/media tab (including read-only external files in `/tmp` or other folders) and a right-click context menu on `ImagePreview`.
+- **Single-pane (agent) dragging from split tab dots & spring-loaded cross-tab drops.** Drag any individual split pane dot directly off a terminal tab (or right-click a dot for Move to New Tab / Move to Tab / Pop Out / Kill Pane), hover a dragged pane over another tab (~350 ms) to spring-load it open for exact Left/Right/Top/Bottom split placement, drag zoomed split panes via their header grip, or drop a pane onto the `+` button / trailing tab strip space to detach it into a new tab at the end.
+
+### Fixed
+
+- **Opening files outside the selected repository or with no project open.** Terminal link resolution now resolves relative paths when the shell's `cwd` is outside the open repository, `../` paths climbing above the repo root, sibling-project paths, symlinked `cwd`s (`/tmp` vs `/private/tmp`), and external OSC 8 `file://` hyperlinks into read-only tabs; opening standalone files outside a git repo (CLI / Finder / drop) opens them as read-only tabs and renders them even when no project is open instead of hiding them behind the welcome screen.
+- **Moved or detached terminal panes no longer stay dimmed.** Moving a split pane within a tab, across tabs, into a new tab, or merging tabs now refreshes pane focus dimming immediately, and the trailing tab-strip drop zone stays reachable even when tabs overflow.
+
 ## [0.1.33] - 2026-12-14
 
 ### Added

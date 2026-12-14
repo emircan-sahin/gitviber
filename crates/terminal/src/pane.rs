@@ -230,6 +230,7 @@ pub struct TerminalPane {
     link_task: Option<Task<()>>,
     link_pos: Option<Point<Pixels>>,
     link_primary: bool,
+    link_preview: Entity<gitviber_files::HoverPreview>,
     pub(crate) hints: Option<linking::HintsShown>,
     hint_task: Option<Task<()>>,
     /// Output (or a resize) since the session save last took its history, and when it last came.
@@ -368,6 +369,7 @@ impl TerminalPane {
             link_task: None,
             link_pos: None,
             link_primary: false,
+            link_preview: cx.new(gitviber_files::HoverPreview::new),
             hints: None,
             hint_task: None,
             dirty: false,
@@ -1358,7 +1360,9 @@ impl TerminalPane {
                 .hovered_link()
                 .filter(|l| l.covers(row as i32 - offset, col))
         {
-            cx.emit(PaneEvent::OpenLink(link.target.clone()));
+            let target = link.target.clone();
+            self.link_preview.update(cx, |p, cx| p.clear(cx));
+            cx.emit(PaneEvent::OpenLink(target));
             cx.stop_propagation();
             return;
         }
@@ -2085,7 +2089,9 @@ impl TerminalPane {
                     .into_any_element(),
             );
         }
-        if let Some(link) = self.hovered_link()
+        if let Some(overlay) = gitviber_files::HoverPreview::overlay(&self.link_preview, cx) {
+            out.push(overlay);
+        } else if let Some(link) = self.hovered_link()
             && let Some((x, y)) = at(link.start.0, link.start.1)
         {
             let (x, y) = (px(PAD_LEFT) + x, px(PAD_TOP) + y);

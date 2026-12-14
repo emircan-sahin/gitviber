@@ -12,7 +12,7 @@ use gitviber_core::fs::Kind;
 
 use crate::links::{
     FileIndex, Link, LinkKind, Target, disk_candidates, disk_target, github_item,
-    outside_candidate, resolve_terminal_link, slashes, split_position,
+    outside_candidates, resolve_terminal_link, slashes, split_position,
 };
 
 /// What the panel tells its panes links resolve against.
@@ -69,10 +69,25 @@ impl LinkCache {
     }
 }
 
+fn canonical_slashes(p: &str) -> String {
+    if p.is_empty() {
+        return String::new();
+    }
+    let resolved = std::path::Path::new(p)
+        .canonicalize()
+        .ok()
+        .map(|pb| pb.to_string_lossy().into_owned())
+        .unwrap_or_else(|| p.to_string());
+    slashes(&resolved)
+}
+
 /// Where a shell in `cwd` is in the repo: its folder ("" the root; None outside it), and whether
 /// paths may fall back to the root (not from a worktree inside this one, another checkout).
 fn place(site: &LinkSite, cwd: &str) -> (Option<String>, bool) {
-    let (root, from) = (slashes(&site.root), slashes(cwd));
+    let (root, from) = (canonical_slashes(&site.root), canonical_slashes(cwd));
+    if root.is_empty() {
+        return (None, false);
+    }
     let dir = if from == root {
         Some(String::new())
     } else {
@@ -80,11 +95,44 @@ fn place(site: &LinkSite, cwd: &str) -> (Option<String>, bool) {
     };
     let nested = dir.is_some()
         && site.worktrees.iter().any(|w| {
-            let at = slashes(w);
+            let at = canonical_slashes(w);
             at.starts_with(&format!("{root}/"))
                 && (from == at || from.starts_with(&format!("{at}/")))
         });
     (dir.clone(), dir.is_some() && !nested)
+}
+
+/// Builds a Target from a canonical external hit: promotes to a repo `Target::Path` when the
+/// resolved file actually sits inside `real_root` (not in `.git`), else `Target::External`.
+fn external_or_repo_target(
+    real: String,
+    is_dir: bool,
+    line: Option<u32>,
+    column: Option<u32>,
+    real_root: &str,
+) -> Option<Target> {
+    if is_dir && line.is_some() {
+        return None;
+    }
+    let norm = slashes(&real);
+    if !real_root.is_empty()
+        && let Some(rel) = norm.strip_prefix(&format!("{real_root}/"))
+        && !rel.is_empty()
+        && !rel.split('/').any(|p| p.eq_ignore_ascii_case(".git"))
+    {
+        return Some(Target::Path {
+            path: rel.to_string(),
+            line: if is_dir { None } else { line },
+            column: if is_dir { None } else { column },
+            dir: is_dir,
+        });
+    }
+    Some(Target::External {
+        path: real,
+        line: if is_dir { None } else { line },
+        column: if is_dir { None } else { column },
+        dir: is_dir,
+    })
 }
 
 /// What `found` go to (None: nowhere), each with its link: paths by the shell's folder `cwd`, from
@@ -166,6 +214,8 @@ fn resolve_all(
 ) -> Vec<Option<Target>> {
     let (dir, root_too) = place(site, cwd);
     let root = slashes(&site.root);
+    let real_root = canonical_slashes(&site.root);
+    let real_cwd = canonical_slashes(cwd);
     let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
     c.for_site(site);
     let index = if found.iter().any(|l| l.kind == LinkKind::File) && !root.is_empty() {
@@ -245,20 +295,22 @@ fn resolve_all(
             targets[i] = disk_target(&found[i].spec, &path, is_dir);
         }
     }
-    // Absolute and ~ paths no repo file or folder answered to: a file or folder elsewhere.
-    let outside: Vec<(usize, String)> = found
+    // Absolute, ~, outside-cwd relative, escaping `../`, and sibling-project paths that no repo
+    // file or folder answered to: a file or folder elsewhere on disk.
+    let outside: Vec<(usize, Vec<String>)> = found
         .iter()
         .enumerate()
         .filter(|(i, _)| targets[*i].is_none())
-        .filter_map(|(i, l)| outside_candidate(l).map(|p| (i, p)))
+        .map(|(i, l)| (i, outside_candidates(l, &real_cwd, &real_root)))
+        .filter(|(_, paths)| !paths.is_empty())
         .collect();
     let ask: Vec<String> = outside
         .iter()
-        .map(|(_, p)| p.clone())
+        .flat_map(|(_, paths)| paths.iter().cloned())
         .filter(|p| !c.outside.contains_key(p))
         .collect::<std::collections::BTreeSet<_>>()
         .into_iter()
-        .take(50)
+        .take(64)
         .collect();
     if !ask.is_empty() {
         let hits = files::external_find(core, ask.clone()).unwrap_or_default();
@@ -269,24 +321,10 @@ fn resolve_all(
             }
         }
     }
-    for (i, path) in outside {
-        if let Some((real, is_dir)) = c.outside.get(&path).cloned() {
+    for (i, paths) in outside {
+        if let Some((real, is_dir)) = paths.iter().find_map(|p| c.outside.get(p).cloned()) {
             let (_, line, column) = split_position(&found[i].spec);
-            if !is_dir {
-                targets[i] = Some(Target::External {
-                    path: real,
-                    line,
-                    column,
-                    dir: false,
-                });
-            } else if line.is_none() {
-                targets[i] = Some(Target::External {
-                    path: real,
-                    line: None,
-                    column: None,
-                    dir: true,
-                });
-            }
+            targets[i] = external_or_repo_target(real, is_dir, line, column, &real_root);
         }
     }
     drop(c);
@@ -326,14 +364,38 @@ fn resolve_all(
     targets
 }
 
-/// An OSC 8 file:// link's file or folder in the repo, from the list or else the disk; the repo's
-/// own folder has no row in the explorer, so it shows in the file manager.
+/// An OSC 8 file:// link's file or folder in the repo (from the list or else the disk) or
+/// elsewhere on disk (verified via `external_find`); the repo's own folder has no row in the
+/// explorer, so it shows in the file manager.
 pub fn hyperlink_file(
     core: &Core,
     cache: &SharedCache,
     site: &LinkSite,
     target: Target,
 ) -> Option<Target> {
+    if let Target::External {
+        path, line, column, ..
+    } = target
+    {
+        let real_root = canonical_slashes(&site.root);
+        let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
+        c.for_site(site);
+        let hit = match c.outside.get(&path).cloned() {
+            Some(hit) => Some(hit),
+            None => {
+                let found = files::external_find(core, vec![path.clone()])
+                    .ok()?
+                    .pop()
+                    .flatten();
+                found.map(|f| {
+                    let entry = (f.path, matches!(f.kind, Kind::Dir));
+                    c.outside.insert(path, entry.clone());
+                    entry
+                })
+            }
+        }?;
+        return external_or_repo_target(hit.0, hit.1, line, column, &real_root);
+    }
     let Target::Path {
         path, line, column, ..
     } = target
@@ -470,6 +532,128 @@ mod tests {
                 })
             );
         }
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn resolves_relative_outside_cwd_escaping_sibling_and_external_osc8() {
+        let base = std::env::temp_dir().join(format!("gv-link-ext-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let repo = base.join("solo-browser");
+        let sibling = base.join("pixel_chars");
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        std::fs::create_dir_all(sibling.join("assets")).unwrap();
+        std::fs::write(repo.join("src/main.rs"), "fn main() {}").unwrap();
+        std::fs::write(sibling.join("assets/shot.png"), b"png").unwrap();
+        std::fs::write(sibling.join("README.md"), "# pixel_chars").unwrap();
+        let git = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&repo)
+            .status()
+            .unwrap();
+        assert!(git.success());
+
+        let core = Core::new(Arc::new(|_| {}));
+        let root = gitviber_core::api::repo::open_repo(&core, repo.to_string_lossy().into())
+            .unwrap()
+            .root;
+        let site = LinkSite {
+            root: root.clone(),
+            ..Default::default()
+        };
+        let cache = SharedCache::default();
+        let shot_real = sibling
+            .join("assets/shot.png")
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let readme_real = sibling
+            .join("README.md")
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+
+        // 1. Shell cwd is in `pixel_chars` (outside open `solo-browser`): relative paths resolve.
+        let line: Vec<char> = "wrote assets/shot.png and README.md:4".chars().collect();
+        let found = crate::links::find_terminal_links(&line, None);
+        let resolved: Vec<Target> = resolve_links(
+            &core,
+            &cache,
+            &site,
+            &sibling.to_string_lossy(),
+            &found,
+            &[],
+        )
+        .into_iter()
+        .map(|(_, _, t)| t)
+        .collect();
+        assert_eq!(
+            resolved,
+            vec![
+                Target::External {
+                    path: shot_real.clone(),
+                    line: None,
+                    column: None,
+                    dir: false,
+                },
+                Target::External {
+                    path: readme_real.clone(),
+                    line: Some(4),
+                    column: None,
+                    dir: false,
+                },
+            ]
+        );
+
+        // 2. Shell cwd is in `solo-browser`: `../pixel_chars/...` and sibling `pixel_chars/...` resolve.
+        let line2: Vec<char> = "see ../pixel_chars/assets/shot.png and pixel_chars/README.md"
+            .chars()
+            .collect();
+        let found2 = crate::links::find_terminal_links(&line2, None);
+        let resolved2: Vec<Target> = resolve_links(&core, &cache, &site, &root, &found2, &[])
+            .into_iter()
+            .map(|(_, _, t)| t)
+            .collect();
+        assert_eq!(
+            resolved2,
+            vec![
+                Target::External {
+                    path: shot_real.clone(),
+                    line: None,
+                    column: None,
+                    dir: false,
+                },
+                Target::External {
+                    path: readme_real.clone(),
+                    line: None,
+                    column: None,
+                    dir: false,
+                },
+            ]
+        );
+
+        // 3. External OSC 8 file:// hyperlink resolves (even with empty root).
+        let osc = crate::links::hyperlink_target(&format!("file://{shot_real}"), "").unwrap();
+        let empty_site = LinkSite::default();
+        assert_eq!(
+            hyperlink_file(&core, &cache, &empty_site, osc),
+            Some(Target::External {
+                path: shot_real,
+                line: None,
+                column: None,
+                dir: false,
+            })
+        );
+        // Non-existent OSC 8 file:// hyperlink is rejected.
+        let missing = crate::links::hyperlink_target(
+            &format!("file://{}/nope.png", sibling.to_string_lossy()),
+            &root,
+        )
+        .unwrap();
+        assert_eq!(hyperlink_file(&core, &cache, &site, missing), None);
+
         let _ = std::fs::remove_dir_all(&base);
     }
 }

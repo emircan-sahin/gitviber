@@ -12,9 +12,12 @@ use std::time::{Duration, SystemTime};
 use gitviber_diff::model::zoom::{FIT, Frame, Zoom};
 use gitviber_diff::raster::{self, Next, Player, Probe};
 use gitviber_ui::memory::Live;
+use gitviber_ui::workspace::Toast;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::{
-    App, AppContext as _, Context, FocusHandle, IntoElement, ParentElement as _, Render,
-    RenderImage, SharedString, Task, Window,
+    App, AppContext as _, ClipboardItem, Context, FocusHandle, IntoElement, ParentElement as _,
+    Render, RenderImage, SharedString, Task, Window,
 };
 
 use crate::zoom::{self, Drawn, Zoomable, Zoomer};
@@ -350,6 +353,8 @@ impl Render for ImagePreview {
                 None => format!("{w} × {h}"),
             }
         });
+        let path = self.path.clone();
+        let weak = cx.weak_entity();
         zoom::root(self, cx)
             .child(zoom::stage(
                 self,
@@ -358,6 +363,47 @@ impl Render for ImagePreview {
                 cx,
             ))
             .child(zoom::bar(self, details, cx))
+            .context_menu(move |menu, _, _| {
+                let reveal_path = path.clone();
+                let open_path = path.clone();
+                let copy_path = path.clone();
+                let reset = weak.clone();
+                menu.item(
+                    PopupMenuItem::new(
+                        gitviber_ui::keymap::command("file.reveal")
+                            .map(|c| c.title)
+                            .unwrap_or("Reveal"),
+                    )
+                    .icon(IconName::FolderSearch)
+                    .on_click(move |_, _, cx| {
+                        let core = crate::backend::core(cx);
+                        let p = reveal_path.to_string_lossy().into_owned();
+                        cx.background_spawn(async move {
+                            _ = gitviber_core::api::files::external_reveal(&core, p);
+                        })
+                        .detach();
+                    }),
+                )
+                .item(
+                    PopupMenuItem::new("Open in Default App")
+                        .icon(IconName::ExternalLink)
+                        .on_click(move |_, _, cx| cx.open_with_system(&open_path)),
+                )
+                .item(
+                    PopupMenuItem::new("Copy Path")
+                        .icon(IconName::Copy)
+                        .on_click(move |_, window, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                copy_path.to_string_lossy().into_owned(),
+                            ));
+                            Toast::info("Path copied").show(window, cx);
+                        }),
+                )
+                .separator()
+                .item(PopupMenuItem::new("Fit to View").on_click(move |_, _, cx| {
+                    _ = reset.update(cx, |this, cx| this.set_zoom(FIT, cx));
+                }))
+            })
     }
 }
 

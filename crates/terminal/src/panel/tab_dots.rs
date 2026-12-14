@@ -97,16 +97,19 @@ fn active_caret(id: PaneId, color: gpui::Hsla) -> AnyElement {
 }
 
 /// `panes`: each pane in the split's layout order. Clicking any dot activates its tab and focuses
-/// that pane; on the active tab, the focused pane carries a steady halo and upward caret pointer.
+/// that pane; dragging a dot moves that single pane independently to another tab, split edge, or
+/// new tab; right-clicking offers Move to New Tab / Move to Tab / Pop Out / Kill Pane.
 pub(super) fn split_dots(
     gid: u64,
     tab_active: bool,
     panes: &[PaneDot],
+    other_tabs: &[(u64, String)],
     cx: &mut Context<TerminalPanel>,
 ) -> AnyElement {
     let t = cx.app_theme().clone();
     let looks: Vec<Option<Look>> = panes.iter().map(|p| p.look).collect();
     if panes.len() <= MAX_DOTS {
+        let weak = cx.entity().downgrade();
         let mut row = h_flex()
             .id(("terminal-tab-dots", gid))
             .h_full()
@@ -115,7 +118,10 @@ pub(super) fn split_dots(
         for pane in panes {
             let id = pane.id;
             let active_focus = tab_active && pane.focused;
-            let tip = pane.label.clone();
+            let tip = format!("{} · Drag to move", pane.label);
+            let dragged = reorder::DraggedPane::new(id, gid, pane.label.clone());
+            let other_tabs = other_tabs.to_vec();
+            let weak_menu = weak.clone();
             let dot = match pane.look {
                 Some(l) => attention::look_dot(l, cx),
                 None => idle_dot(pane.focused, tab_active, &t),
@@ -141,7 +147,8 @@ pub(super) fn split_dots(
                     .h_full()
                     .items_center()
                     .justify_center()
-                    .cursor_pointer()
+                    .cursor_grab()
+                    .on_drag(dragged, |p, _, _, cx| cx.new(|_| p.clone()))
                     .tooltip(move |window, cx| {
                         gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
                     })
@@ -152,6 +159,53 @@ pub(super) fn split_dots(
                         this.focus_active(window, cx);
                         this.show_switch(id, cx);
                     }))
+                    .context_menu(move |menu, window, cx| {
+                        let weak = weak_menu.clone();
+                        let item = |label: &'static str,
+                                    run: fn(
+                            &mut TerminalPanel,
+                            PaneId,
+                            &mut Window,
+                            &mut Context<TerminalPanel>,
+                        )| {
+                            let weak = weak.clone();
+                            PopupMenuItem::new(label).on_click(move |_, window, cx| {
+                                let _ = weak.update(cx, |this, cx| run(this, id, window, cx));
+                            })
+                        };
+                        let mut menu = menu
+                            .item(item("Move to New Tab", |this, id, w, cx| {
+                                this.detach_pane_to_new_group(id, w, cx)
+                            }))
+                            .when(!other_tabs.is_empty(), |menu| {
+                                let targets = other_tabs.clone();
+                                let weak = weak.clone();
+                                menu.submenu("Move to Tab", window, cx, move |sub, _, _| {
+                                    targets.iter().fold(sub, |sub, (target_gid, name)| {
+                                        let target_gid = *target_gid;
+                                        let weak = weak.clone();
+                                        sub.item(PopupMenuItem::new(name.clone()).on_click(
+                                            move |_, w, cx| {
+                                                let _ = weak.update(cx, |this, cx| {
+                                                    this.move_pane_to_group(
+                                                        id, target_gid, None, w, cx,
+                                                    )
+                                                });
+                                            },
+                                        ))
+                                    })
+                                })
+                            });
+                        menu = menu
+                            .item(item("Pop Out to Window", |this, id, w, cx| {
+                                this.pop_out_pane(id, w, cx)
+                            }))
+                            .separator()
+                            .item(item("Kill Pane", |this, id, w, cx| {
+                                this.kill(vec![id], "this terminal", w, cx)
+                            }));
+                        menu
+                    })
                     .child(halo)
                     .when(active_focus, |d| {
                         d.child(

@@ -262,7 +262,8 @@ fn file_token(s: &[char], i: usize) -> Option<usize> {
     }
     let body = |from: usize| -> Option<usize> {
         let first = *s.get(from)?;
-        if !(is_word(first) || "@+-".contains(first)) {
+        let dotfile = first == '.' && s.get(from + 1).is_some_and(|&c| is_word(c));
+        if !(is_word(first) || "@+-".contains(first) || dotfile) {
             return None;
         }
         let mut j = from + 1;
@@ -892,6 +893,40 @@ pub fn disk_target(spec: &str, path: &str, dir: bool) -> Option<Target> {
     })
 }
 
+/// Joins a relative path onto an absolute base folder, resolving `.` and `..`.
+pub fn join_abs(base: &str, rel: &str) -> Option<String> {
+    let base = slashes(base);
+    let drive_base =
+        base.len() >= 2 && base.as_bytes()[1] == b':' && base.as_bytes()[0].is_ascii_alphabetic();
+    if !base.starts_with('/') && !drive_base {
+        return None;
+    }
+    let rel = slashes(rel);
+    let (prefix, rest) = if drive_base {
+        (&base[..2], base[2..].trim_start_matches('/'))
+    } else {
+        ("", base.trim_start_matches('/'))
+    };
+    let mut parts: Vec<&str> = rest.split('/').filter(|p| !p.is_empty()).collect();
+    for p in rel.split('/') {
+        match p {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            _ => parts.push(p),
+        }
+    }
+    if parts.is_empty() {
+        return if prefix.is_empty() {
+            Some("/".into())
+        } else {
+            Some(format!("{prefix}/"))
+        };
+    }
+    Some(format!("{prefix}/{}", parts.join("/")))
+}
+
 /// Whether `spec` is an absolute or home path elsewhere on disk worth asking about.
 pub fn outside_candidate(link: &Link) -> Option<String> {
     if link.kind != LinkKind::File {
@@ -905,18 +940,65 @@ pub fn outside_candidate(link: &Link) -> Option<String> {
     (absolute && !path.chars().all(|c| c.is_ascii_digit() || c == '/')).then_some(path)
 }
 
-/// Where an OSC 8 hyperlink goes: an http(s) page, or a file:// path in `root` by its repo-relative
-/// path ("" for `root` itself), at `:12` or `#L12` when it names a line. Other schemes, other
-/// machines' files, and files outside the repo or in .git go nowhere.
+/// External paths on disk a link may point to when no repo file answered to it:
+/// - absolute or `~/` paths directly;
+/// - relative paths resolved against `cwd` (when `cwd` is outside the repo or the path climbs
+///   out via `..`);
+/// - sibling-folder paths (`pixel_chars/foo.rs` relative to `cwd`'s or `root`'s parent) and
+///   `tmp/...` fallback to `/tmp/...`.
+pub fn outside_candidates(link: &Link, cwd: &str, root: &str) -> Vec<String> {
+    if link.kind != LinkKind::File {
+        return vec![];
+    }
+    if let Some(abs) = outside_candidate(link) {
+        return vec![abs];
+    }
+    let raw = slashes(&split_position(&link.spec).0);
+    if raw.is_empty()
+        || shortened(&raw).is_some()
+        || raw.chars().all(|c| c.is_ascii_digit() || c == '/')
+    {
+        return vec![];
+    }
+    let mut out = Vec::new();
+    let mut push = |p: String| {
+        if !out.contains(&p) {
+            out.push(p);
+        }
+    };
+    if let Some(joined) = join_abs(cwd, &raw) {
+        push(joined);
+    }
+    // A path naming another project or folder beside the open one (`pixel_chars/src/main.rs`).
+    if raw.contains('/') && !raw.starts_with('.') {
+        for base in [cwd, root] {
+            let b = slashes(base);
+            if let Some(parent) = std::path::Path::new(&b).parent()
+                && let Some(parent_str) = parent.to_str()
+                && !parent_str.is_empty()
+                && parent_str != "/"
+                && let Some(joined) = join_abs(parent_str, &raw)
+            {
+                push(joined);
+            }
+        }
+        if raw.starts_with("tmp/") {
+            push(format!("/{raw}"));
+        }
+    }
+    out
+}
+
+/// Where an OSC 8 hyperlink goes: an http(s) page, a file:// path in `root` by its repo-relative
+/// path ("" for `root` itself), or an external file:// path outside `root` (or with no repo open),
+/// at `:12` or `#L12` when it names a line. Other schemes, other machines' files, and .git go
+/// nowhere.
 pub fn hyperlink_target(uri: &str, root: &str) -> Option<Target> {
     let lower = uri.to_ascii_lowercase();
     if lower.starts_with("http://") || lower.starts_with("https://") {
         return Some(Target::Url(uri.to_string()));
     }
     let rest = uri.strip_prefix("file://")?;
-    if root.is_empty() {
-        return None;
-    }
     let slash = rest.find('/')?;
     let host = &rest[..slash];
     // ls --hyperlink, eza, fd and rg name this machine.
@@ -954,21 +1036,30 @@ pub fn hyperlink_target(uri: &str, root: &str) -> Option<Target> {
     } else {
         path
     };
-    let base = slashes(root);
-    if file == base {
-        return Some(Target::Path {
-            path: String::new(),
-            line: None,
-            column: None,
-            dir: true,
-        });
-    }
-    let rel = file.strip_prefix(&format!("{base}/"))?;
-    if rel.split('/').any(|p| p.eq_ignore_ascii_case(".git")) {
+    if file.split('/').any(|p| p.eq_ignore_ascii_case(".git")) {
         return None;
     }
-    Some(Target::Path {
-        path: rel.to_string(),
+    let base = slashes(root);
+    if !base.is_empty() {
+        if file == base {
+            return Some(Target::Path {
+                path: String::new(),
+                line: None,
+                column: None,
+                dir: true,
+            });
+        }
+        if let Some(rel) = file.strip_prefix(&format!("{base}/")) {
+            return Some(Target::Path {
+                path: rel.to_string(),
+                line,
+                column,
+                dir: false,
+            });
+        }
+    }
+    Some(Target::External {
+        path: file,
         line,
         column,
         dir: false,
@@ -1808,7 +1899,24 @@ mod tests {
         );
         assert_eq!(t("file:///Users/me/repo/src/"), path("src", None, None));
         assert_eq!(t("file:///Users/me/repo"), dir(""));
-        assert_eq!(t("file:///Users/me/repo-other/a.ts"), None);
+        assert_eq!(
+            t("file:///Users/me/repo-other/a.ts"),
+            Some(Target::External {
+                path: "/Users/me/repo-other/a.ts".into(),
+                line: None,
+                column: None,
+                dir: false,
+            })
+        );
+        assert_eq!(
+            hyperlink_target("file:///tmp/shot.png", ""),
+            Some(Target::External {
+                path: "/tmp/shot.png".into(),
+                line: None,
+                column: None,
+                dir: false,
+            })
+        );
         assert_eq!(t("file:///Users/me/repo/../secret"), None);
         assert_eq!(t("file:///Users/me/repo/a%2F..%2F..%2Fsecret"), None);
         assert_eq!(t("file:///Users/me/repo/a%E0.ts"), None);
@@ -1838,7 +1946,15 @@ mod tests {
             hyperlink_target("file:///C:/repo/src/a.ts:4", "C:\\repo"),
             path("src/a.ts", Some(4), None)
         );
-        assert_eq!(t("file:///etc/passwd"), None);
+        assert_eq!(
+            t("file:///etc/passwd"),
+            Some(Target::External {
+                path: "/etc/passwd".into(),
+                line: None,
+                column: None,
+                dir: false,
+            })
+        );
         assert_eq!(t("javascript:alert(1)"), None);
         assert_eq!(t("vscode://file/Users/me/repo/a.ts"), None);
         assert_eq!(t("not a url"), None);

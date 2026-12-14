@@ -880,6 +880,21 @@ impl FileView {
         cx.notify();
     }
 
+    fn reveal_in_file_manager(&self, cx: &Context<Self>) {
+        let abs = self.abs_path();
+        let core = self.core.clone();
+        let rel = self.source.path().to_string();
+        let external = matches!(self.source, FileSource::External(_));
+        cx.background_spawn(async move {
+            _ = if external {
+                api::files::external_reveal(&core, abs.to_string_lossy().into_owned())
+            } else {
+                api::files::reveal_path(&core, rel)
+            };
+        })
+        .detach();
+    }
+
     fn header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.app_theme();
         let path = self.source.path().to_string();
@@ -1040,6 +1055,41 @@ impl FileView {
                     d.child(segmented(modes, cx))
                 },
             )
+            .child(
+                Button::new("file-copy-path")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Copy)
+                    .tooltip("Copy path")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        let full = this.abs_path().to_string_lossy().into_owned();
+                        cx.write_to_clipboard(ClipboardItem::new_string(full));
+                        Toast::info("Path copied").show(window, cx);
+                    })),
+            )
+            .child(
+                Button::new("file-reveal")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::FolderSearch)
+                    .tooltip(
+                        gitviber_ui::keymap::command("file.reveal")
+                            .map(|c| c.title)
+                            .unwrap_or("Reveal"),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.reveal_in_file_manager(cx))),
+            )
+            .child(
+                Button::new("file-open-default")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::ExternalLink)
+                    .tooltip("Open in Default App")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let abs = this.abs_path();
+                        cx.open_with_system(&abs);
+                    })),
+            )
     }
 }
 
@@ -1167,7 +1217,6 @@ impl Render for FileView {
                     .child(code.clone())
                     .into_any_element(),
             };
-        let path = self.source.path().to_string();
         let ws = self.workspace.clone();
         div()
             .id("file-view")
@@ -1183,19 +1232,8 @@ impl Render for FileView {
                     }
                 }),
             )
-            .on_action(cx.listener(move |this, _: &file::Reveal, _, cx| {
-                let abs = this.abs_path();
-                let core = this.core.clone();
-                let rel = path.clone();
-                let external = matches!(this.source, FileSource::External(_));
-                cx.background_spawn(async move {
-                    _ = if external {
-                        api::files::external_reveal(&core, abs.to_string_lossy().into_owned())
-                    } else {
-                        api::files::reveal_path(&core, rel)
-                    };
-                })
-                .detach();
+            .on_action(cx.listener(|this, _: &file::Reveal, _, cx| {
+                this.reveal_in_file_manager(cx);
             }))
             .on_action(
                 cx.listener(|this, _: &editor::CopyGitHubLink, _, cx| this.github_link(false, cx)),

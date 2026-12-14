@@ -167,13 +167,16 @@ reading.
 
 ### Splits and panes
 
-- Each pane of a split has a numbered title bar with its name, or the title its program sets.
-  `⇧⌘←` / `⇧⌘→` page through them, and `⌘R` names one.
+- Each pane of a split has a numbered title bar with a drag grip, its name, or the title its
+  program sets (kept visible with a `Zoomed` restore button even when zoomed). `⇧⌘←` / `⇧⌘→` page
+  through them, and `⌘R` names one.
 - A split's tab shows a dot per pane in its agent's state, so an agent at work in another pane
   stays in sight; the active tab marks its focused pane dot with a steady accent halo and upward
-  caret pointer (click any dot to focus that pane), hover the dots for a count ("2 agents working,
-  1 waiting for you"), and past six panes they turn into a count per state. Zoomed to one pane
-  (`⇧⌘↵`), the toolbar shows which one it is.
+  caret pointer (click any dot to focus that pane, drag any individual dot or pane header to move
+  just that pane to another tab, split edge, or new tab—hovering over another tab spring-loads it
+  open—or right-click a dot for Move / Pop Out / Kill), hover the dots for a count ("2 agents
+  working, 1 waiting for you"), and past six panes they turn into a count per state. Zoomed to one
+  pane (`⇧⌘↵`), the toolbar shows which one it is.
 - Toggling the left or right sidebar (`⌘B` / `⌥⌘B`) while the terminal is maximized opens the
   sidebar beside the full-height terminal; focusing the code view or opening a file or diff tab
   exits maximize.
@@ -186,11 +189,16 @@ reading.
 ### Links
 
 - `⌘`-click a path it prints to open the file at that line, or a folder to show it in the explorer.
-  A path that a program like Claude Code wrapped over two rows is still one link. A file outside
-  the repo (an agent's screenshot in `/tmp`, `~/notes.md`) opens read-only in a tab, an image as
-  an image, and a folder outside it shows in the file manager. A bare name under a line that names
-  its folder (`- p4.png` after `…/onb-c/ içinde:`) opens from that folder, and a path with spaces
-  (a macOS screenshot, `~/Desktop/Ekran Resmi 2026-10-15 18.34.46.png`) is one link.
+  Hold `⌘` (or `Ctrl` on Linux) and hover a file link—or a file in the Explorer—for a floating
+  preview card of images, animated GIFs, SVGs, videos (fitted to aspect ratio and file size), PDFs,
+  or code snippets around `:line`. A path that a program like Claude Code wrapped over two rows is
+  still one link. A file outside the repo (an agent's screenshot in `/tmp`, `~/notes.md`, a
+  relative path when the shell is in another folder, `../` or sibling-project paths, or an external
+  OSC 8 `file://` hyperlink) opens read-only in a tab—even when no project is open—with Reveal in
+  Finder, Open in Default App, and Copy Path right in its header (and right-click menu on images),
+  and a folder outside it shows in the file manager. A bare name under a line that names its folder
+  (`- p4.png` after `…/onb-c/ içinde:`) opens from that folder, and a path with spaces (a macOS
+  screenshot, `~/Desktop/Ekran Resmi 2026-10-15 18.34.46.png`) is one link.
 - A link to a page on this machine (`localhost:3000`) opens in a browser tab, any other in your
   system browser—or change the default for all terminal links in `Settings → Browser → Open terminal links in` (`Local in app`, `Built-in`, or `External`).
 - A commit's SHA opens it in a tab and selects it in History. `#123` or a link to one of the repo's
