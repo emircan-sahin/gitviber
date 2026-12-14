@@ -230,21 +230,23 @@ impl Render for PopoutTerminalWindow {
     }
 }
 
-/// Opens a detached terminal tab/pane in its own native GPUI window.
-/// Deferred so `windows::popout_bounds` can read `bounds_window.display(cx)` without re-entering
-/// a currently borrowed window update.
-pub(super) fn open(
+/// Opens a detached terminal tab/pane in its own native GPUI window, optionally centered under
+/// `drop_screen` (used for browser-style tear-off drags). Deferred so `windows::popout_bounds_at`
+/// can read `bounds_window.display(cx)` without re-entering a currently borrowed window update.
+pub(super) fn open_at(
     detached: DetachedTerminal,
     source_panel: WeakEntity<TerminalPanel>,
     source_window: AnyWindowHandle,
     bounds_window: AnyWindowHandle,
+    drop_screen: Option<gpui::Point<gpui::Pixels>>,
     workspace: Option<WeakEntity<gitviber_ui::workspace::Workspace>>,
     cx: &mut App,
 ) {
     cx.defer(move |cx| {
         let default_size = size(px(DEFAULT_SIZE.0), px(DEFAULT_SIZE.1));
         let min_size = size(px(MIN_SIZE.0), px(MIN_SIZE.1));
-        let bounds = windows::popout_bounds(bounds_window, default_size, min_size, cx);
+        let bounds =
+            windows::popout_bounds_at(bounds_window, drop_screen, default_size, min_size, cx);
         let options = windows::options(Some(bounds), default_size, min_size, cx);
         let _ = gpui_kit::open_window(options, cx, move |window, cx| {
             cx.new(|cx| {

@@ -274,6 +274,21 @@ impl<T> Tabs<T> {
         self.active = Some(key);
     }
 
+    /// Inserts a live `entry` (kept, not preview) at `index` (clamped) and makes it active.
+    pub fn insert_entry(&mut self, index: usize, mut entry: TabEntry<T>) {
+        entry.preview = false;
+        let key = entry.key.clone();
+        if let Some(at) = self.position(&key) {
+            self.tabs.remove(at);
+            let dst = if at < index { index - 1 } else { index }.min(self.tabs.len());
+            self.tabs.insert(dst, entry);
+        } else {
+            let dst = index.min(self.tabs.len());
+            self.tabs.insert(dst, entry);
+        }
+        self.active = Some(key);
+    }
+
     /// The tab under `key` goes under `new_key` in its place, its item from `make`, active if it
     /// was and as kept as it was; nothing is remembered for reopening. A tab open under `new_key`
     /// already takes it in instead (a preview only if both were). Returns the old item.

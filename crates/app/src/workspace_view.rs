@@ -11,7 +11,10 @@ use gitviber_ui::keymap::{CODE_AREA_CONTEXT, ROOT_CONTEXT};
 use gitviber_ui::memory::{self, Live};
 use gitviber_ui::settings::PinchZoom;
 use gitviber_ui::state::{PanelSizes, SplitAxis, TerminalDock};
-use gitviber_ui::widgets::{CountBadge, PanelSkeleton, Pressable as _};
+use gitviber_ui::widgets::{
+    CountBadge, DragOutsideMode, PanelSkeleton, Pressable as _, TEAR_OUT_MARGIN, drag_outside_mode,
+    is_outside_viewport, set_drag_outside,
+};
 use gitviber_ui::workspace::{
     ChangesOf, PanelContext, ProjectEvent, Registry, Selection, Slot, TabGroup, Toast, Workspace,
     WorkspaceEvent, clear_recent_projects,
@@ -23,11 +26,12 @@ use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::resizable::HandleEdge;
 use gpui_kit::component::resize_handle;
 use gpui_kit::{
-    AnyElement, AnyView, AnyWindowHandle, App, AppContext as _, Axis, Context, DragMoveEvent,
-    Empty, Entity, ExternalPaths, FocusHandle, Global, InteractiveElement as _, IntoElement,
-    KeyDownEvent, ModifiersChangedEvent, MouseButton, ParentElement as _, PathPromptOptions,
-    PinchEvent, Render, ScrollHandle, StatefulInteractiveElement as _, StyleRefinement,
-    Styled as _, Subscription, Task, WeakEntity, Window, div, prelude::*, px, size,
+    AnyElement, AnyView, AnyWindowHandle, App, AppContext as _, Axis, Context, DispatchPhase,
+    DragMoveEvent, Empty, Entity, ExternalPaths, FocusHandle, Global, InteractiveElement as _,
+    IntoElement, KeyDownEvent, ModifiersChangedEvent, MouseButton, MouseMoveEvent, MouseUpEvent,
+    ParentElement as _, PathPromptOptions, PinchEvent, Render, ScrollHandle,
+    StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Task, WeakEntity,
+    Window, canvas, div, prelude::*, px, size,
 };
 
 use crate::layout::{self, LEFT, RIGHT};
@@ -883,9 +887,69 @@ impl WorkspaceView {
             (_, None) => div().into_any_element(),
         };
         let line = focus_line(&focus, window, cx);
-        let dragging_tab = crate::tab_strip::is_dragging_tab(cx);
+        let active_drag = crate::tab_strip::active_dragged_tab(cx);
+        let dragging_tab = active_drag.is_some();
+        let dragging_from_secondary = active_drag.as_ref().is_some_and(|d| d.from_secondary);
+        let ws_drop_l = self.workspace.clone();
         let ws_drop_r = self.workspace.clone();
+        let ws_drop_t = self.workspace.clone();
         let ws_drop_b = self.workspace.clone();
+        let ws_drop_primary_body = self.workspace.clone();
+        let tab_drag_watcher = dragging_tab.then(|| {
+            let ws_weak = self.workspace.downgrade();
+            // Placed first so its Bubble MouseUp listener runs strictly AFTER every `.on_drop`
+            // handler across both primary and secondary strips/panes.
+            canvas(
+                |_, _, _| {},
+                move |_, _, window, _| {
+                    window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Capture && crate::tab_strip::is_dragging_tab(cx)
+                        {
+                            let outside = is_outside_viewport(
+                                e.position,
+                                window.viewport_size(),
+                                TEAR_OUT_MARGIN,
+                            );
+                            let mode = if outside {
+                                DragOutsideMode::TearOut
+                            } else {
+                                DragOutsideMode::Inside
+                            };
+                            if drag_outside_mode(cx) != mode {
+                                set_drag_outside(mode, cx);
+                                window.refresh();
+                            }
+                        }
+                    });
+                    let ws_up = ws_weak.clone();
+                    window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Bubble
+                            && let Some(dragged) = crate::tab_strip::active_dragged_tab(cx)
+                        {
+                            crate::tab_strip::clear_tab_drag(cx);
+                            if is_outside_viewport(
+                                e.position,
+                                window.viewport_size(),
+                                TEAR_OUT_MARGIN,
+                            ) && let Some(ws) = ws_up.upgrade()
+                            {
+                                let screen_pt = window.bounds().origin + e.position;
+                                crate::popout_tab::open_at(
+                                    dragged.key,
+                                    &ws,
+                                    window.window_handle(),
+                                    Some(screen_pt),
+                                    cx,
+                                );
+                            }
+                            window.refresh();
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .size_0()
+        });
         let primary = div()
             .id("center")
             .debug_selector(|| "center".into())
@@ -898,6 +962,7 @@ impl WorkspaceView {
             .min_w_0()
             .min_h_0()
             .bg(t.code(t.background))
+            .children(tab_drag_watcher)
             .when(has_tabs, |d| {
                 d.child(tab_strip(&self.workspace, &mut self.strip, window, cx))
             })
@@ -908,10 +973,35 @@ impl WorkspaceView {
                     .min_w_0()
                     .min_h_0()
                     .child(content)
-                    // Edge drop zones appear only while dragging a tab so you can split Right or Down.
-                    .when(dragging_tab && !has_secondary, |d| {
+                    // 4-edge drop zones appear only while dragging when >1 tab is open so a lone
+                    // tab never splits against an empty primary pane.
+                    .when(dragging_tab && !has_secondary && visible.len() > 1, |d| {
                         let accent = t.primary;
                         d.child(
+                            div()
+                                .id("split-drop-left")
+                                .absolute()
+                                .top_0()
+                                .bottom_0()
+                                .left_0()
+                                .w(px(140.))
+                                .drag_over::<DraggedTab>(move |s, _, _, _| {
+                                    s.bg(accent.opacity(0.16)).border_r_2().border_color(accent)
+                                })
+                                .on_drop(move |dragged: &DraggedTab, window, cx| {
+                                    crate::tab_strip::clear_tab_drag(cx);
+                                    ws_drop_l.update(cx, |ws, cx| {
+                                        ws.split_tab_to_side(
+                                            &dragged.key,
+                                            SplitAxis::Right,
+                                            true,
+                                            window,
+                                            cx,
+                                        );
+                                    });
+                                }),
+                        )
+                        .child(
                             div()
                                 .id("split-drop-right")
                                 .absolute()
@@ -923,6 +1013,7 @@ impl WorkspaceView {
                                     s.bg(accent.opacity(0.16)).border_l_2().border_color(accent)
                                 })
                                 .on_drop(move |dragged: &DraggedTab, window, cx| {
+                                    crate::tab_strip::clear_tab_drag(cx);
                                     ws_drop_r.update(cx, |ws, cx| {
                                         ws.move_tab_to_secondary(
                                             &dragged.key,
@@ -935,9 +1026,33 @@ impl WorkspaceView {
                         )
                         .child(
                             div()
+                                .id("split-drop-top")
+                                .absolute()
+                                .left(px(140.))
+                                .right(px(140.))
+                                .top_0()
+                                .h(px(110.))
+                                .drag_over::<DraggedTab>(move |s, _, _, _| {
+                                    s.bg(accent.opacity(0.16)).border_b_2().border_color(accent)
+                                })
+                                .on_drop(move |dragged: &DraggedTab, window, cx| {
+                                    crate::tab_strip::clear_tab_drag(cx);
+                                    ws_drop_t.update(cx, |ws, cx| {
+                                        ws.split_tab_to_side(
+                                            &dragged.key,
+                                            SplitAxis::Bottom,
+                                            true,
+                                            window,
+                                            cx,
+                                        );
+                                    });
+                                }),
+                        )
+                        .child(
+                            div()
                                 .id("split-drop-bottom")
                                 .absolute()
-                                .left_0()
+                                .left(px(140.))
                                 .right(px(140.))
                                 .bottom_0()
                                 .h(px(110.))
@@ -945,6 +1060,7 @@ impl WorkspaceView {
                                     s.bg(accent.opacity(0.16)).border_t_2().border_color(accent)
                                 })
                                 .on_drop(move |dragged: &DraggedTab, window, cx| {
+                                    crate::tab_strip::clear_tab_drag(cx);
                                     ws_drop_b.update(cx, |ws, cx| {
                                         ws.move_tab_to_secondary(
                                             &dragged.key,
@@ -952,6 +1068,25 @@ impl WorkspaceView {
                                             window,
                                             cx,
                                         );
+                                    });
+                                }),
+                        )
+                    })
+                    // Full-body drop overlay when dragging a tab back from Secondary into Primary.
+                    .when(has_secondary && dragging_from_secondary, |d| {
+                        let accent = t.primary;
+                        d.child(
+                            div()
+                                .id("primary-body-drop")
+                                .absolute()
+                                .inset_0()
+                                .drag_over::<DraggedTab>(move |s, _, _, _| {
+                                    s.bg(accent.opacity(0.14)).border_2().border_color(accent)
+                                })
+                                .on_drop(move |dragged: &DraggedTab, window, cx| {
+                                    crate::tab_strip::clear_tab_drag(cx);
+                                    ws_drop_primary_body.update(cx, |ws, cx| {
+                                        ws.move_tab_to_primary(&dragged.key, window, cx);
                                     });
                                 }),
                         )
@@ -983,6 +1118,7 @@ impl WorkspaceView {
             None => div().into_any_element(),
         };
         let sec_line = focus_line(&sec_focus, window, cx);
+        let ws_drop_sec_body = self.workspace.clone();
         let secondary = div()
             .id("center-secondary")
             .debug_selector(|| "center-secondary".into())
@@ -994,8 +1130,39 @@ impl WorkspaceView {
             .min_w_0()
             .min_h_0()
             .bg(t.code(t.background))
-            .child(secondary_tab_strip(&self.workspace, window, cx))
-            .child(div().flex_1().min_w_0().min_h_0().child(sec_content))
+            .child(secondary_tab_strip(
+                &self.workspace,
+                &self.strip.sec_scroll,
+                window,
+                cx,
+            ))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .child(sec_content)
+                    // Full-body drop overlay when dragging a Primary tab into the Secondary split.
+                    .when(dragging_tab && !dragging_from_secondary, |d| {
+                        let accent = t.primary;
+                        d.child(
+                            div()
+                                .id("secondary-body-drop")
+                                .absolute()
+                                .inset_0()
+                                .drag_over::<DraggedTab>(move |s, _, _, _| {
+                                    s.bg(accent.opacity(0.14)).border_2().border_color(accent)
+                                })
+                                .on_drop(move |dragged: &DraggedTab, window, cx| {
+                                    crate::tab_strip::clear_tab_drag(cx);
+                                    ws_drop_sec_body.update(cx, |ws, cx| {
+                                        ws.move_tab_to_secondary(&dragged.key, None, window, cx);
+                                    });
+                                }),
+                        )
+                    }),
+            )
             .children(sec_line);
 
         let side_by_side = split_axis == SplitAxis::Right;
@@ -1358,7 +1525,14 @@ impl Render for WorkspaceView {
                 this.overlay
                     .update(cx, |o, cx| o.modifiers_changed(e, window, cx))
             }))
-            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                if e.keystroke.key == "escape" && crate::tab_strip::is_dragging_tab(cx) {
+                    cx.stop_active_drag(window);
+                    crate::tab_strip::clear_tab_drag(cx);
+                    cx.stop_propagation();
+                    cx.notify();
+                    return;
+                }
                 if this.overlay.update(cx, |o, cx| o.key_down(e, cx)) {
                     cx.stop_propagation();
                 }
@@ -1596,6 +1770,16 @@ impl WorkspaceView {
             .on_action(cx.listener(|_, _: &terminal::PopOut, w, cx| {
                 if let Some(panel) = gitviber_terminal::window_panel(w, cx, false) {
                     panel.update(cx, |p, cx| p.pop_out_active(w, cx));
+                }
+            }))
+            .on_action(cx.listener(|_, _: &terminal::PopOutPane, w, cx| {
+                if let Some(panel) = gitviber_terminal::window_panel(w, cx, false) {
+                    panel.update(cx, |p, cx| p.pop_out_focused_pane(w, cx));
+                }
+            }))
+            .on_action(cx.listener(|_, _: &terminal::MovePaneToNewTab, w, cx| {
+                if let Some(panel) = gitviber_terminal::window_panel(w, cx, false) {
+                    panel.update(cx, |p, cx| p.move_focused_pane_to_new_tab(w, cx));
                 }
             }))
             .on_action(cx.listener(|this, _: &view::FocusGitPanel, w, cx| {

@@ -113,15 +113,16 @@ pub(super) fn split_dots(
         let mut row = h_flex()
             .id(("terminal-tab-dots", gid))
             .h_full()
-            .gap(px(1.))
+            .gap(px(2.))
             .items_center();
         for pane in panes {
             let id = pane.id;
             let active_focus = tab_active && pane.focused;
-            let tip = format!("{} · Drag to move", pane.label);
+            let tip = format!("{} · Drag to move · Middle-click to kill", pane.label);
             let dragged = reorder::DraggedPane::new(id, gid, pane.label.clone());
             let other_tabs = other_tabs.to_vec();
             let weak_menu = weak.clone();
+            let weak_drag = weak.clone();
             let dot = match pane.look {
                 Some(l) => attention::look_dot(l, cx),
                 None => idle_dot(pane.focused, tab_active, &t),
@@ -129,7 +130,7 @@ pub(super) fn split_dots(
             let halo = div()
                 .flex()
                 .flex_none()
-                .size(px(14.))
+                .size(px(16.))
                 .items_center()
                 .justify_center()
                 .rounded_full()
@@ -143,12 +144,24 @@ pub(super) fn split_dots(
                     .relative()
                     .flex()
                     .flex_none()
-                    .w(px(14.))
+                    .w(px(16.))
                     .h_full()
                     .items_center()
                     .justify_center()
                     .cursor_grab()
-                    .on_drag(dragged, |p, _, _, cx| cx.new(|_| p.clone()))
+                    .on_drag(dragged, move |p, _, _, cx| {
+                        let _ = weak_drag.update(cx, |this, cx| {
+                            this.begin_pane_drag(id, cx);
+                        });
+                        cx.new(|_| p.clone())
+                    })
+                    .on_mouse_down(
+                        MouseButton::Middle,
+                        cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.kill(vec![id], "this terminal", window, cx);
+                        }),
+                    )
                     .tooltip(move |window, cx| {
                         gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
                     })

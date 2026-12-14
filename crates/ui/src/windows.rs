@@ -3,8 +3,8 @@
 
 use gpui_kit::component::TitleBar;
 use gpui_kit::{
-    AnyWindowHandle, App, Bounds, Global, Pixels, Size, WindowBounds, WindowOptions, point, px,
-    size,
+    AnyWindowHandle, App, Bounds, Global, Pixels, Point, Size, WindowBounds, WindowOptions, point,
+    px, size,
 };
 
 use crate::actions::{app, window as win};
@@ -75,11 +75,38 @@ pub fn popout_bounds(
     min_size: Size<Pixels>,
     cx: &mut App,
 ) -> WindowBounds {
+    popout_bounds_at(source, None, default_size, min_size, cx)
+}
+
+/// Bounds for a newly popped-out window. When `drop_screen` is `Some(pt)` (in `source`'s display
+/// coordinates, i.e. `source.bounds().origin + local_pos`), positions the window with its titlebar
+/// top-center under `pt` clamped to `source`'s display; otherwise cascades near its center.
+pub fn popout_bounds_at(
+    source: AnyWindowHandle,
+    drop_screen: Option<Point<Pixels>>,
+    default_size: Size<Pixels>,
+    min_size: Size<Pixels>,
+    cx: &mut App,
+) -> WindowBounds {
     let display = source
         .update(cx, |_, window, cx| window.display(cx))
         .ok()
         .flatten()
         .or_else(|| cx.primary_display());
+    if let Some(pt) = drop_screen {
+        if let Some(display) = display {
+            let area = display.visible_bounds();
+            let w = default_size.width.min(area.size.width).max(min_size.width);
+            let h = default_size
+                .height
+                .min(area.size.height)
+                .max(min_size.height);
+            let origin = point(pt.x - w / 2., pt.y - px(20.));
+            return WindowBounds::Windowed(fit(Bounds::new(origin, size(w, h)), area, min_size));
+        }
+        let origin = point(pt.x - default_size.width / 2., pt.y - px(20.));
+        return WindowBounds::Windowed(Bounds::new(origin, default_size));
+    }
     let step = {
         let c = cx.default_global::<PopoutCascade>();
         let s = c.0 % 6;

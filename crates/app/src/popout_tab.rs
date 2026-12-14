@@ -5,16 +5,17 @@ use gitviber_ui::actions::{tab as tab_act, view};
 use gitviber_ui::keymap;
 use gitviber_ui::memory::Live;
 use gitviber_ui::state::SplitAxis;
+use gitviber_ui::widgets::{DragOutsideMode, drag_chip, is_outside_viewport, set_drag_outside};
 use gitviber_ui::workspace::{Tab, TabIcon, Workspace};
 use gitviber_ui::{ActiveAppTheme, Settings, theme, windows};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Icon, Sizable as _, TitleBar};
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Context, Entity, FocusHandle, Global,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    StyleRefinement, Styled as _, Subscription, WeakEntity, Window, div, prelude::*, px, rems,
-    size,
+    AnyWindowHandle, App, AppContext as _, Context, DispatchPhase, Entity, FocusHandle, Global,
+    InteractiveElement as _, IntoElement, KeyDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement as _, Pixels, Point, Render, SharedString, StyleRefinement, Styled as _,
+    Subscription, WeakEntity, Window, canvas, div, prelude::*, px, rems, size,
 };
 
 const DEFAULT_SIZE: (f32, f32) = (1080., 740.);
@@ -94,6 +95,17 @@ pub fn settle_undockable_dirty_for_quit(
     false
 }
 
+#[derive(Clone)]
+struct DraggedPopoutTab {
+    title: SharedString,
+}
+
+impl Render for DraggedPopoutTab {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        drag_chip(None, self.title.clone(), cx)
+    }
+}
+
 pub struct PopoutTabWindow {
     tab: Option<(SharedString, Tab)>,
     workspace: WeakEntity<Workspace>,
@@ -102,6 +114,7 @@ pub struct PopoutTabWindow {
     /// while the main window still shows the same project. Browser tabs can always dock back.
     origin_project: Option<std::path::PathBuf>,
     focus: FocusHandle,
+    dragging_back: bool,
     close_without_dock: bool,
     settling: bool,
     title: String,
@@ -167,6 +180,7 @@ impl PopoutTabWindow {
             main_window,
             origin_project,
             focus,
+            dragging_back: false,
             close_without_dock: false,
             settling: false,
             title: String::new(),
@@ -301,6 +315,94 @@ impl PopoutTabWindow {
         });
     }
 
+    fn handle_drag_move(
+        &mut self,
+        pos: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.dragging_back || !self.can_dock_to_workspace(cx) {
+            return;
+        }
+        // Only target the main window once the pointer has actually left this pop-out window, so
+        // an overlapping main window behind us never hijacks in-window drags.
+        let left_window = is_outside_viewport(pos, window.viewport_size(), 0.);
+        let screen_pt = window.bounds().origin + pos;
+        let source_display = window.display(cx).map(|d| d.id());
+        let over_main = left_window
+            && self
+                .main_window
+                .update(cx, |_, w, cx| {
+                    let same_display = match (source_display, w.display(cx).map(|d| d.id())) {
+                        (Some(a), Some(b)) => a == b,
+                        _ => true,
+                    };
+                    same_display && w.bounds().contains(&screen_pt)
+                })
+                .unwrap_or(false);
+        let mode = if over_main {
+            DragOutsideMode::DockToWindow
+        } else {
+            DragOutsideMode::Inside
+        };
+        if gitviber_ui::widgets::drag_outside_mode(cx) != mode {
+            set_drag_outside(mode, cx);
+            cx.notify();
+        }
+    }
+
+    fn handle_drag_release(
+        &mut self,
+        pos: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.dragging_back {
+            return;
+        }
+        self.dragging_back = false;
+        set_drag_outside(DragOutsideMode::Inside, cx);
+        if !self.can_dock_to_workspace(cx) || !is_outside_viewport(pos, window.viewport_size(), 0.)
+        {
+            cx.notify();
+            return;
+        }
+        let screen_pt = window.bounds().origin + pos;
+        let source_display = window.display(cx).map(|d| d.id());
+        let main_bounds = self
+            .main_window
+            .update(cx, |_, w, cx| {
+                let same_display = match (source_display, w.display(cx).map(|d| d.id())) {
+                    (Some(a), Some(b)) => a == b,
+                    _ => true,
+                };
+                same_display.then(|| w.bounds())
+            })
+            .ok()
+            .flatten();
+        if let Some(bounds) = main_bounds
+            && bounds.contains(&screen_pt)
+        {
+            // If the main workspace already has a secondary split open and the pointer lands in
+            // its half, dock straight into Secondary; otherwise dock back into Primary.
+            let target = self.workspace.upgrade().and_then(|ws| {
+                let ws = ws.read(cx);
+                if !ws.has_secondary() {
+                    return None;
+                }
+                let axis = ws.split_axis();
+                let in_second = match axis {
+                    SplitAxis::Right => screen_pt.x >= bounds.left() + bounds.size.width / 2.,
+                    SplitAxis::Bottom => screen_pt.y >= bounds.top() + bounds.size.height / 2.,
+                };
+                in_second.then_some(axis)
+            });
+            self.dock_back_and_close(target, window, cx);
+            return;
+        }
+        cx.notify();
+    }
+
     fn finish_close_without_dock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_without_dock = true;
         if let Some((key, tab)) = self.tab.take() {
@@ -315,6 +417,10 @@ impl PopoutTabWindow {
 
 impl Render for PopoutTabWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !cx.has_active_drag() && self.dragging_back {
+            self.dragging_back = false;
+            set_drag_outside(DragOutsideMode::Inside, cx);
+        }
         let t = cx.app_theme().clone();
         let (title, icon, view, cacheable) = match self.tab.as_ref() {
             Some((_, tab)) => (tab.title(cx), tab.icon(cx), tab.view(), tab.cacheable(cx)),
@@ -343,6 +449,8 @@ impl Render for PopoutTabWindow {
             ),
         };
         let weak_close = cx.weak_entity();
+        let weak_drag = cx.weak_entity();
+        let drag_title = title.clone();
         let titlebar = TitleBar::new()
             .h(t.scaled(40.).max(windows::TOP_BAR_HEIGHT))
             .pl(left_pad)
@@ -356,21 +464,60 @@ impl Render for PopoutTabWindow {
                     .flex()
                     .flex_1()
                     .min_w_0()
+                    .h_full()
                     .items_center()
                     .gap_2()
                     .overflow_hidden()
-                    .children(icon_el)
+                    // Compact draggable tab pill so the remaining empty titlebar area still drags
+                    // the native OS window normally.
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
-                            .whitespace_nowrap()
-                            .truncate()
-                            .text_size(rems(0.78125))
-                            .font_weight(t.medium())
-                            .text_color(t.foreground)
-                            .child(title),
-                    ),
+                            .id("popout-tab-drag-pill")
+                            .flex()
+                            .flex_none()
+                            .max_w(t.scaled(260.))
+                            .items_center()
+                            .gap_1p5()
+                            .px_2()
+                            .py(px(3.))
+                            .rounded(px(4.))
+                            .overflow_hidden()
+                            .when(can_dock, |d| {
+                                d.bg(t.code(t.background))
+                                    .border_1()
+                                    .border_color(t.border)
+                                    .cursor_grab()
+                                    .tooltip(|window, cx| {
+                                        gpui_kit::component::tooltip::Tooltip::new(
+                                            "Drag back onto the main window to dock",
+                                        )
+                                        .build(window, cx)
+                                    })
+                                    .on_drag(
+                                        DraggedPopoutTab { title: drag_title },
+                                        move |tab, _, _, cx| {
+                                            let _ = weak_drag.update(cx, |this, cx| {
+                                                this.dragging_back = true;
+                                                set_drag_outside(DragOutsideMode::Inside, cx);
+                                                cx.notify();
+                                            });
+                                            cx.new(|_| tab.clone())
+                                        },
+                                    )
+                            })
+                            .children(icon_el)
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .whitespace_nowrap()
+                                    .truncate()
+                                    .text_size(rems(0.78125))
+                                    .font_weight(t.medium())
+                                    .text_color(t.foreground)
+                                    .child(title),
+                            ),
+                    )
+                    .child(div().flex_1().h_full()),
             )
             .child(
                 div()
@@ -436,21 +583,59 @@ impl Render for PopoutTabWindow {
             None => div().into_any_element(),
         };
 
+        let drag_watcher = self.dragging_back.then(|| {
+            let weak = cx.weak_entity();
+            canvas(
+                |_, _, _| {},
+                move |_, _, window, _| {
+                    let moving = weak.clone();
+                    window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Capture {
+                            let _ = moving.update(cx, |this, cx| {
+                                this.handle_drag_move(e.position, window, cx);
+                            });
+                        }
+                    });
+                    let up = weak.clone();
+                    window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Bubble {
+                            let _ = up.update(cx, |this, cx| {
+                                this.handle_drag_release(e.position, window, cx);
+                            });
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .size_0()
+        });
+
         div()
             .id("popout-tab-window")
             .key_context(keymap::ROOT_CONTEXT)
             .track_focus(&self.focus)
+            .relative()
             .size_full()
             .flex()
             .flex_col()
             .bg(t.code(t.background))
             .text_color(t.foreground)
+            .capture_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                if this.dragging_back && e.keystroke.key == "escape" {
+                    this.dragging_back = false;
+                    set_drag_outside(DragOutsideMode::Inside, cx);
+                    cx.stop_active_drag(window);
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
             .on_action(|_: &view::ZoomIn, _, cx| Settings::step_ui_scale(cx, 1))
             .on_action(|_: &view::ZoomOut, _, cx| Settings::step_ui_scale(cx, -1))
             .on_action(|_: &view::ZoomReset, _, cx| Settings::step_ui_scale(cx, 0))
             .on_action(cx.listener(|this, _: &tab_act::Close, window, cx| {
                 this.request_window_close(window, cx);
             }))
+            .children(drag_watcher)
             .child(titlebar)
             .child(div().flex_1().min_w_0().min_h_0().child(content))
     }
@@ -463,16 +648,29 @@ pub fn open(
     main_window: AnyWindowHandle,
     cx: &mut App,
 ) -> bool {
+    open_at(key, workspace, main_window, None, cx)
+}
+
+/// Pops the live tab `key` out of `workspace` into its own native window, optionally positioned
+/// under `drop_screen` (used for browser-style drag tear-off).
+pub fn open_at(
+    key: SharedString,
+    workspace: &Entity<Workspace>,
+    main_window: AnyWindowHandle,
+    drop_screen: Option<Point<Pixels>>,
+    cx: &mut App,
+) -> bool {
     gitviber_browser::ui::detach_from_window(&key, cx);
     let Some((key, tab)) = workspace.update(cx, |ws, cx| ws.take_tab(&key, cx)) else {
         return false;
     };
     let ws_weak = workspace.downgrade();
-    // Deferred so `main_window` is no longer borrowed when `popout_bounds` reads its display.
+    // Deferred so `main_window` is no longer borrowed when `popout_bounds_at` reads its display.
     cx.defer(move |cx| {
         let default_size = size(px(DEFAULT_SIZE.0), px(DEFAULT_SIZE.1));
         let min_size = size(px(MIN_SIZE.0), px(MIN_SIZE.1));
-        let bounds = windows::popout_bounds(main_window, default_size, min_size, cx);
+        let bounds =
+            windows::popout_bounds_at(main_window, drop_screen, default_size, min_size, cx);
         let options = windows::options(Some(bounds), default_size, min_size, cx);
         let _ = gpui_kit::open_window(options, cx, move |window, cx| {
             cx.new(|cx| PopoutTabWindow::new(key, tab, ws_weak, main_window, window, cx))

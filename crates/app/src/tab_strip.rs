@@ -4,7 +4,10 @@
 
 use gitviber_ui::actions::{browser, file, tab};
 use gitviber_ui::state::SplitAxis;
-use gitviber_ui::widgets::{FileIcon, drag_chip, drop_edge, drop_line};
+use gitviber_ui::widgets::{
+    DragOutsideMode, FileIcon, auto_scroll_strip, drag_chip, insert_index, pointer_on_right,
+    reorder_target, set_drag_outside,
+};
 use gitviber_ui::workspace::{Selection, TabIcon, Workspace, page_host, selection_path};
 use gitviber_ui::{ActiveAppTheme, AppTheme};
 use gpui_kit::assets::IconName;
@@ -22,20 +25,52 @@ pub const TAB_STRIP_HEIGHT: f32 = 36.;
 const TITLE_MAX: f32 = 170.;
 
 #[derive(Default)]
-struct TabDragActive(bool);
+struct TabDragState {
+    active: Option<DraggedTab>,
+    /// `(in_secondary_strip, tab_index, on_right_edge)` currently highlighted during drag.
+    hover: Option<(bool, usize, bool)>,
+}
 
-impl gpui_kit::Global for TabDragActive {}
+impl gpui_kit::Global for TabDragState {}
 
 /// True only while a `DraggedTab` drag is actively in progress (never for divider resizes or
 /// terminal pane drags), so center split drop zones never cover a live `BrowserTab` during resizes.
 pub(crate) fn is_dragging_tab(cx: &mut App) -> bool {
+    active_dragged_tab(cx).is_some()
+}
+
+/// Returns the `DraggedTab` currently in flight, clearing stale state once GPUI ends the drag.
+pub(crate) fn active_dragged_tab(cx: &mut App) -> Option<DraggedTab> {
     if !cx.has_active_drag() {
-        if cx.has_global::<TabDragActive>() {
-            cx.global_mut::<TabDragActive>().0 = false;
-        }
-        return false;
+        clear_tab_drag(cx);
+        return None;
     }
-    cx.try_global::<TabDragActive>().is_some_and(|d| d.0)
+    cx.try_global::<TabDragState>()
+        .and_then(|d| d.active.clone())
+}
+
+pub(crate) fn clear_tab_drag(cx: &mut App) {
+    if cx.has_global::<TabDragState>() {
+        let state = cx.global_mut::<TabDragState>();
+        state.active = None;
+        state.hover = None;
+    }
+    set_drag_outside(DragOutsideMode::Inside, cx);
+}
+
+fn hovered_tab_edge(in_secondary: bool, index: usize, cx: &App) -> Option<bool> {
+    cx.try_global::<TabDragState>()
+        .and_then(|s| s.hover)
+        .filter(|(sec, i, _)| *sec == in_secondary && *i == index)
+        .map(|(_, _, right)| right)
+}
+
+fn set_hovered_tab_edge(hover: Option<(bool, usize, bool)>, window: &mut Window, cx: &mut App) {
+    let state = cx.default_global::<TabDragState>();
+    if state.hover != hover {
+        state.hover = hover;
+        window.refresh();
+    }
 }
 
 /// A tab being dragged, drawn under the pointer as its title.
@@ -104,6 +139,7 @@ pub fn stepped(visible: &[usize], active: Option<usize>, dir: isize) -> Option<u
 pub struct StripKeys {
     pub(crate) focus: FocusHandle,
     pub(crate) scroll: ScrollHandle,
+    pub(crate) sec_scroll: ScrollHandle,
     /// The active tab as last drawn: a new one is scrolled into view.
     drawn: Option<SharedString>,
 }
@@ -113,6 +149,7 @@ impl StripKeys {
         Self {
             focus: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
+            sec_scroll: ScrollHandle::new(),
             drawn: None,
         }
     }
@@ -300,12 +337,15 @@ pub fn tab_strip(
     // Two files of one name (a/index.ts, b/index.ts) show their folders.
     let folders = Selection::folders_apart(entries.iter().filter_map(|e| e.9.as_ref()));
     let closables: Vec<bool> = entries.iter().map(|e| e.7).collect();
+    let dragging_key = active_dragged_tab(cx).map(|d| d.key);
     let tabs = entries.into_iter().enumerate().map(
         |(
             vis_i,
             (i, key, preview, title, detail, tab_icon, tooltip, closable, dirty, selection),
         )| {
             let is_active = active == Some(i);
+            let dragging_this = dragging_key.as_ref() == Some(&key);
+            let hover_edge = hovered_tab_edge(false, i, cx);
             let folder = selection
                 .as_ref()
                 .filter(|s| s.is_file_like())
@@ -460,6 +500,19 @@ pub fn tab_strip(
                 .on_mouse_down(MouseButton::Right, move |_, window, cx| {
                     ws_menu.update(cx, |ws, cx| ws.activate_tab(&key_menu, window, cx));
                 })
+                .when(dragging_this, |d| d.opacity(0.45))
+                .when_some(hover_edge, |d, right| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .w(px(2.))
+                            .bg(t.primary)
+                            .when(right, |d| d.right_0())
+                            .when(!right, |d| d.left_0()),
+                    )
+                })
                 .on_drag(
                     DraggedTab {
                         index: i,
@@ -468,28 +521,49 @@ pub fn tab_strip(
                         title,
                     },
                     |tab, _, _, cx| {
-                        cx.default_global::<TabDragActive>().0 = true;
+                        let state = cx.default_global::<TabDragState>();
+                        state.active = Some(tab.clone());
+                        state.hover = None;
+                        set_drag_outside(DragOutsideMode::Inside, cx);
                         cx.new(|_| tab.clone())
                     },
                 )
-                // A line on the edge it lands beside: a tint would read as "onto this tab".
-                .drag_over::<DraggedTab>(move |s, tab, _, cx| {
-                    if tab.from_secondary {
-                        s.bg(cx.app_theme().primary.opacity(0.14))
-                    } else {
-                        match drop_edge(tab.index, i) {
-                            Some(right) => drop_line(s, right, cx.app_theme().primary),
-                            None => s,
+                .on_drag_move(move |e: &gpui_kit::DragMoveEvent<DraggedTab>, window, cx| {
+                    let dragged = e.drag(cx);
+                    if e.bounds.contains(&e.event.position) {
+                        let right = pointer_on_right(
+                            f32::from(e.event.position.x - e.bounds.left()),
+                            f32::from(e.bounds.size.width),
+                        );
+                        let is_noop = !dragged.from_secondary
+                            && (dragged.index == i
+                                || reorder_target(dragged.index, i, right) == dragged.index);
+                        if is_noop {
+                            if hovered_tab_edge(false, i, cx).is_some() {
+                                set_hovered_tab_edge(None, window, cx);
+                            }
+                        } else {
+                            set_hovered_tab_edge(Some((false, i, right)), window, cx);
                         }
+                    } else if hovered_tab_edge(false, i, cx).is_some() {
+                        set_hovered_tab_edge(None, window, cx);
                     }
                 })
                 .on_drop(move |dragged: &DraggedTab, window, cx| {
+                    let hovered = hovered_tab_edge(false, i, cx);
+                    clear_tab_drag(cx);
                     if dragged.from_secondary {
+                        let right = hovered.unwrap_or(true);
+                        let idx = insert_index(i, right);
                         ws_drop.update(cx, |ws, cx| {
-                            ws.move_tab_to_primary(&dragged.key, window, cx);
+                            ws.move_tab_to_primary_at(&dragged.key, Some(idx), window, cx);
                         });
-                    } else {
-                        ws_drop.update(cx, |ws, cx| ws.move_tab(dragged.index, i, cx));
+                    } else if let Some(right) = hovered {
+                        ws_drop.update(cx, |ws, cx| {
+                            let from = ws.tabs().position(&dragged.key).unwrap_or(dragged.index);
+                            let to = reorder_target(from, i, right);
+                            ws.move_tab(from, to, cx);
+                        });
                     }
                 })
                 .context_menu(move |menu, _, _| {
@@ -560,7 +634,9 @@ pub fn tab_strip(
                 })
         },
     );
+    let primary_last = workspace.read(cx).tabs().len().saturating_sub(1);
     let (ws_keys, scroll) = (workspace.downgrade(), keys.scroll.clone());
+    let drag_scroll = keys.scroll.clone();
     let ws_tail_drop = workspace.clone();
     div()
         .id("tab-strip")
@@ -570,6 +646,17 @@ pub fn tab_strip(
         .on_key_down(move |e: &KeyDownEvent, window, cx| {
             on_strip_key(&ws_keys, &scroll, e, window, cx)
         })
+        .on_drag_move(move |e: &gpui_kit::DragMoveEvent<DraggedTab>, window, _| {
+            if e.bounds.contains(&e.event.position)
+                && auto_scroll_strip(
+                    &drag_scroll,
+                    f32::from(e.event.position.x - e.bounds.left()),
+                    f32::from(e.bounds.size.width),
+                )
+            {
+                window.refresh();
+            }
+        })
         .flex()
         .flex_none()
         .h(t.scaled(TAB_STRIP_HEIGHT))
@@ -577,25 +664,36 @@ pub fn tab_strip(
         .bg(t.chrome(t.panel))
         .overflow_x_scroll()
         .children(tabs)
-        // The strip's bottom line, past the tabs: also accepts tabs dragged back from Secondary.
+        // The strip's bottom line, past the tabs: moves primary tabs to the end or accepts
+        // tabs dragged back from Secondary.
         .child(
             div()
                 .id("tab-strip-tail")
                 .flex_1()
+                .min_w(px(36.))
                 .h_full()
                 .border_b_1()
                 .border_color(t.border)
                 .drag_over::<DraggedTab>(move |s, dragged, _, cx| {
+                    let accent = cx.app_theme().primary;
                     if dragged.from_secondary {
-                        s.bg(cx.app_theme().primary.opacity(0.14))
+                        s.bg(accent.opacity(0.14)).border_l_2().border_color(accent)
+                    } else if dragged.index < primary_last {
+                        s.border_l_2().border_color(accent)
                     } else {
                         s
                     }
                 })
                 .on_drop(move |dragged: &DraggedTab, window, cx| {
+                    clear_tab_drag(cx);
                     if dragged.from_secondary {
                         ws_tail_drop.update(cx, |ws, cx| {
                             ws.move_tab_to_primary(&dragged.key, window, cx);
+                        });
+                    } else {
+                        ws_tail_drop.update(cx, |ws, cx| {
+                            let last = ws.tabs().len().saturating_sub(1);
+                            ws.move_tab(dragged.index, last, cx);
                         });
                     }
                 }),
@@ -618,6 +716,7 @@ pub fn visible_secondary_tabs(ws: &Workspace, cx: &App) -> Vec<usize> {
 /// one-click axis flip and merge-back-to-main controls.
 pub fn secondary_tab_strip(
     workspace: &Entity<Workspace>,
+    scroll: &ScrollHandle,
     _window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
@@ -644,9 +743,12 @@ pub fn secondary_tab_strip(
             )
         })
         .collect();
+    let dragging_key = active_dragged_tab(cx).map(|d| d.key);
     let tabs = entries.into_iter().map(
         |(i, key, title, tab_icon, tooltip, closable, dirty, selection)| {
             let is_active = active == Some(i);
+            let dragging_this = dragging_key.as_ref() == Some(&key);
+            let hover_edge = hovered_tab_edge(true, i, cx);
             let ws_click = workspace.clone();
             let ws_close = workspace.clone();
             let ws_middle = workspace.clone();
@@ -761,6 +863,19 @@ pub fn secondary_tab_strip(
                         ws.activate_secondary_tab(&key_menu, window, cx)
                     });
                 })
+                .when(dragging_this, |d| d.opacity(0.45))
+                .when_some(hover_edge, |d, right| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .w(px(2.))
+                            .bg(t.primary)
+                            .when(right, |d| d.right_0())
+                            .when(!right, |d| d.left_0()),
+                    )
+                })
                 .on_drag(
                     DraggedTab {
                         index: i,
@@ -769,27 +884,52 @@ pub fn secondary_tab_strip(
                         title,
                     },
                     |tab, _, _, cx| {
-                        cx.default_global::<TabDragActive>().0 = true;
+                        let state = cx.default_global::<TabDragState>();
+                        state.active = Some(tab.clone());
+                        state.hover = None;
+                        set_drag_outside(DragOutsideMode::Inside, cx);
                         cx.new(|_| tab.clone())
                     },
                 )
-                .drag_over::<DraggedTab>(move |s, dragged, _, cx| {
-                    if !dragged.from_secondary {
-                        s.bg(cx.app_theme().primary.opacity(0.14))
-                    } else {
-                        match drop_edge(dragged.index, i) {
-                            Some(right) => drop_line(s, right, cx.app_theme().primary),
-                            None => s,
+                .on_drag_move(move |e: &gpui_kit::DragMoveEvent<DraggedTab>, window, cx| {
+                    let dragged = e.drag(cx);
+                    if e.bounds.contains(&e.event.position) {
+                        let right = pointer_on_right(
+                            f32::from(e.event.position.x - e.bounds.left()),
+                            f32::from(e.bounds.size.width),
+                        );
+                        let is_noop = dragged.from_secondary
+                            && (dragged.index == i
+                                || reorder_target(dragged.index, i, right) == dragged.index);
+                        if is_noop {
+                            if hovered_tab_edge(true, i, cx).is_some() {
+                                set_hovered_tab_edge(None, window, cx);
+                            }
+                        } else {
+                            set_hovered_tab_edge(Some((true, i, right)), window, cx);
                         }
+                    } else if hovered_tab_edge(true, i, cx).is_some() {
+                        set_hovered_tab_edge(None, window, cx);
                     }
                 })
                 .on_drop(move |dragged: &DraggedTab, window, cx| {
+                    let hovered = hovered_tab_edge(true, i, cx);
+                    clear_tab_drag(cx);
                     if !dragged.from_secondary {
+                        let right = hovered.unwrap_or(true);
+                        let idx = insert_index(i, right);
                         ws_drop.update(cx, |ws, cx| {
-                            ws.move_tab_to_secondary(&dragged.key, None, window, cx);
+                            ws.move_tab_to_secondary_at(&dragged.key, None, Some(idx), window, cx);
                         });
-                    } else {
-                        ws_drop.update(cx, |ws, cx| ws.move_secondary_tab(dragged.index, i, cx));
+                    } else if let Some(right) = hovered {
+                        ws_drop.update(cx, |ws, cx| {
+                            let from = ws
+                                .secondary_tabs()
+                                .position(&dragged.key)
+                                .unwrap_or(dragged.index);
+                            let to = reorder_target(from, i, right);
+                            ws.move_secondary_tab(from, to, cx);
+                        });
                     }
                 })
                 .context_menu(move |menu, _, _| {
@@ -871,6 +1011,7 @@ pub fn secondary_tab_strip(
     let ws_flip_btn = workspace.clone();
     let ws_pop_btn = workspace.clone();
     let ws_merge_btn = workspace.clone();
+    let sec_last = workspace.read(cx).secondary_tabs().len().saturating_sub(1);
     let sec_active_key = workspace.read(cx).secondary_tabs().active_key().cloned();
     let next_axis = match axis {
         SplitAxis::Right => SplitAxis::Bottom,
@@ -892,6 +1033,21 @@ pub fn secondary_tab_strip(
         .child(
             div()
                 .id("secondary-tabs-scroll")
+                .track_scroll(scroll)
+                .on_drag_move({
+                    let drag_scroll = scroll.clone();
+                    move |e: &gpui_kit::DragMoveEvent<DraggedTab>, window, _| {
+                        if e.bounds.contains(&e.event.position)
+                            && auto_scroll_strip(
+                                &drag_scroll,
+                                f32::from(e.event.position.x - e.bounds.left()),
+                                f32::from(e.bounds.size.width),
+                            )
+                        {
+                            window.refresh();
+                        }
+                    }
+                })
                 .flex()
                 .flex_1()
                 .h_full()
@@ -902,20 +1058,30 @@ pub fn secondary_tab_strip(
                     div()
                         .id("secondary-tab-strip-tail")
                         .flex_1()
+                        .min_w(px(36.))
                         .h_full()
                         .border_b_1()
                         .border_color(t.border)
                         .drag_over::<DraggedTab>(move |s, dragged, _, cx| {
+                            let accent = cx.app_theme().primary;
                             if !dragged.from_secondary {
-                                s.bg(cx.app_theme().primary.opacity(0.14))
+                                s.bg(accent.opacity(0.14)).border_l_2().border_color(accent)
+                            } else if dragged.index < sec_last {
+                                s.border_l_2().border_color(accent)
                             } else {
                                 s
                             }
                         })
                         .on_drop(move |dragged: &DraggedTab, window, cx| {
+                            clear_tab_drag(cx);
                             if !dragged.from_secondary {
                                 ws_tail_drop.update(cx, |ws, cx| {
                                     ws.move_tab_to_secondary(&dragged.key, None, window, cx);
+                                });
+                            } else {
+                                ws_tail_drop.update(cx, |ws, cx| {
+                                    let last = ws.secondary_tabs().len().saturating_sub(1);
+                                    ws.move_secondary_tab(dragged.index, last, cx);
                                 });
                             }
                         }),

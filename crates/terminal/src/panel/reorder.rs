@@ -1,23 +1,30 @@
-//! Reordering the terminal tabs: dragged on the strip, or a place left or right from the tab's
-//! menu and the keys (tab.moveLeft/moveRight). The order is the saved one.
+//! Reordering and merging terminal tabs and panes: dragged on the strip, split edges, or
+//! across windows, or via the tab menu and keys (tab.moveLeft/moveRight).
 
 use super::*;
 
-pub(super) use gitviber_ui::widgets::{drop_edge, drop_line};
+#[cfg(test)]
+use gitviber_ui::widgets::drop_edge;
+pub(super) use gitviber_ui::widgets::{
+    DragOutsideMode, TEAR_OUT_MARGIN, TabZone, auto_scroll_strip, drag_outside_mode, insert_index,
+    is_outside_viewport, pointer_on_right, reorder_target, set_drag_outside, tab_zone,
+};
 
-/// A tab on the move: its id, and its place when the drag began, for the drop line's side.
+/// A tab on the move: its id, its place when the drag began, and how many panes it holds.
 #[derive(Clone)]
 pub(super) struct DraggedTerminal {
     pub gid: u64,
     pub from: usize,
+    pub pane_count: usize,
     title: SharedString,
 }
 
 impl DraggedTerminal {
-    pub fn new(gid: u64, from: usize, title: impl Into<SharedString>) -> Self {
+    pub fn new(gid: u64, from: usize, pane_count: usize, title: impl Into<SharedString>) -> Self {
         DraggedTerminal {
             gid,
             from,
+            pane_count,
             title: title.into(),
         }
     }
@@ -32,7 +39,8 @@ impl Render for DraggedTerminal {
     }
 }
 
-/// A live terminal pane being dragged from its header to another split edge, tab, or new tab.
+/// A live terminal pane being dragged from its header or split dot to another split edge, tab,
+/// new tab slot, or another window.
 #[derive(Clone)]
 pub(super) struct DraggedPane {
     pub pane: PaneId,
@@ -59,6 +67,30 @@ impl Render for DraggedPane {
     }
 }
 
+/// Where a dragged pane or tab will land inside the terminal viewport.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PaneDropTarget {
+    /// Split beside one specific pane.
+    Pane(PaneId, layout::DropSide),
+    /// Split along the outer edge of the entire tab layout (full height/width).
+    Root(layout::DropSide),
+}
+
+/// Visual/drop state while hovering a dragged tab or pane over a terminal tab in the strip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum TabDropMode {
+    /// Reorder or detach before (`false`) / after (`true`) this tab.
+    Edge(bool),
+    /// Merge directly into this tab as a split.
+    Merge,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct TabDropHover {
+    pub gid: u64,
+    pub mode: TabDropMode,
+}
+
 /// Moves the item at `from` to `to`, the ones between shifting over; false when nothing moves.
 pub(super) fn move_to<T>(items: &mut Vec<T>, from: usize, to: usize) -> bool {
     if from == to || from >= items.len() || to >= items.len() {
@@ -70,8 +102,64 @@ pub(super) fn move_to<T>(items: &mut Vec<T>, from: usize, to: usize) -> bool {
 }
 
 impl TerminalPanel {
+    /// Clears transient drag preview/spring-load state after a completed drop, restoring zoomed
+    /// state on any temporarily unzoomed tabs other than `keep_unzoomed`.
+    pub(super) fn clear_drag_transient(
+        &mut self,
+        keep_unzoomed: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
+        self.pane_drop = None;
+        self.tab_drop = None;
+        self.spring_load = None;
+        self.pre_spring_active = None;
+        self.active_drag = None;
+        for zgid in self.drag_unzoomed.drain(..) {
+            if Some(zgid) == keep_unzoomed {
+                continue;
+            }
+            if let Some(g) = self.tabs.groups.iter_mut().find(|g| g.id == zgid)
+                && g.panes.len() > 1
+            {
+                g.zoomed = true;
+            }
+        }
+        set_drag_outside(DragOutsideMode::Inside, cx);
+    }
+
+    /// Cancels an active drag (Escape or release over nothing), restoring any tab or zoom state
+    /// that spring-loading temporarily changed.
+    pub(super) fn cancel_drag_state(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let restore_gid = self.pre_spring_active.take();
+        let had_unzoomed = !self.drag_unzoomed.is_empty();
+        self.pane_drop = None;
+        self.tab_drop = None;
+        self.spring_load = None;
+        self.active_drag = None;
+        set_drag_outside(DragOutsideMode::Inside, cx);
+        for zgid in self.drag_unzoomed.drain(..) {
+            if let Some(g) = self.tabs.groups.iter_mut().find(|g| g.id == zgid)
+                && g.panes.len() > 1
+            {
+                g.zoomed = true;
+            }
+        }
+        if let Some(gid) = restore_gid
+            && self.tabs.groups.iter().any(|g| g.id == gid)
+            && self.tabs.active != Some(gid)
+        {
+            self.activate_group(gid, window, cx);
+            return;
+        }
+        if had_unzoomed {
+            self.apply_dims(cx);
+        }
+        cx.notify();
+    }
+
     /// The tab `gid` moved to place `to`; it stays open if it was.
     pub(super) fn move_group_to(&mut self, gid: u64, to: usize, cx: &mut Context<Self>) {
+        self.clear_drag_transient(None, cx);
         let Some(from) = self.tabs.groups.iter().position(|g| g.id == gid) else {
             return;
         };
@@ -99,6 +187,7 @@ impl TerminalPanel {
     }
 
     /// Moves `pane` inside `gid` to `side` of `target` without restarting its PTY.
+    #[cfg(test)]
     pub(super) fn move_pane_within_group(
         &mut self,
         gid: u64,
@@ -108,12 +197,35 @@ impl TerminalPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.pane_drop = None;
-        self.spring_load = None;
+        self.move_pane_within_group_target(
+            gid,
+            pane,
+            PaneDropTarget::Pane(target, side),
+            window,
+            cx,
+        );
+    }
+
+    /// Moves `pane` inside `gid` to either a specific pane edge or an outer root edge.
+    pub(super) fn move_pane_within_group_target(
+        &mut self,
+        gid: u64,
+        pane: PaneId,
+        target: PaneDropTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.clear_drag_transient(Some(gid), cx);
         let Some(group) = self.tabs.groups.iter_mut().find(|g| g.id == gid) else {
             return;
         };
-        let Some(next) = layout::move_pane_within(&group.layout, pane, target, side) else {
+        let next = match target {
+            PaneDropTarget::Pane(target_pane, side) => {
+                layout::move_pane_within(&group.layout, pane, target_pane, side)
+            }
+            PaneDropTarget::Root(side) => layout::move_pane_to_root(&group.layout, pane, side),
+        };
+        let Some(next) = next else {
             return;
         };
         group.layout = next;
@@ -137,8 +249,26 @@ impl TerminalPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.pane_drop = None;
-        self.spring_load = None;
+        self.move_pane_to_group_target(
+            pane,
+            target_gid,
+            at.map(|(p, s)| PaneDropTarget::Pane(p, s)),
+            window,
+            cx,
+        );
+    }
+
+    /// Moves a live `pane` from its current tab into `target_gid` at `target` (pane edge, outer
+    /// root edge, or default split right beside focused pane).
+    pub(super) fn move_pane_to_group_target(
+        &mut self,
+        pane: PaneId,
+        target_gid: u64,
+        target: Option<PaneDropTarget>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.clear_drag_transient(Some(target_gid), cx);
         let Some(from_idx) = self
             .tabs
             .groups
@@ -149,8 +279,8 @@ impl TerminalPanel {
         };
         let from_gid = self.tabs.groups[from_idx].id;
         if from_gid == target_gid {
-            if let Some((target_pane, side)) = at {
-                self.move_pane_within_group(target_gid, pane, target_pane, side, window, cx);
+            if let Some(target) = target {
+                self.move_pane_within_group_target(target_gid, pane, target, window, cx);
             }
             return;
         }
@@ -181,9 +311,14 @@ impl TerminalPanel {
             self.refresh_outside_for(from_gid, cx);
         }
         if let Some(dst) = self.tabs.groups.iter_mut().find(|g| g.id == target_gid) {
-            dst.layout = match at {
-                Some((target_pane, side)) if dst.panes.contains(&target_pane) => {
+            dst.layout = match target {
+                Some(PaneDropTarget::Pane(target_pane, side))
+                    if dst.panes.contains(&target_pane) =>
+                {
                     layout::insert_pane(&dst.layout, target_pane, pane, side)
+                }
+                Some(PaneDropTarget::Root(side)) => {
+                    layout::merge_layouts_on_side(&dst.layout, Layout::Pane(pane), side)
                 }
                 _ => layout::split_pane(&dst.layout, dst.focused, pane, Dir::Row),
             };
@@ -205,7 +340,7 @@ impl TerminalPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.detach_pane_to_new_group_at(pane, false, window, cx);
+        self.detach_pane_to_new_group_at_index(pane, None, window, cx);
     }
 
     /// Detaches `pane` out of a split tab into a brand-new tab either right beside its source tab
@@ -217,8 +352,20 @@ impl TerminalPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.pane_drop = None;
-        self.spring_load = None;
+        let index = at_end.then_some(self.tabs.groups.len());
+        self.detach_pane_to_new_group_at_index(pane, index, window, cx);
+    }
+
+    /// Detaches `pane` out of a split tab into a brand-new tab at `index` (clamped to strip length,
+    /// or right beside its source tab when `None`), keeping its PTY alive.
+    pub(super) fn detach_pane_to_new_group_at_index(
+        &mut self,
+        pane: PaneId,
+        index: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.clear_drag_transient(None, cx);
         let Some(from_idx) = self
             .tabs
             .groups
@@ -246,11 +393,9 @@ impl TerminalPanel {
         self.refresh_outside_for(from_gid, cx);
         let name = self.panes.get(&pane).and_then(|s| s.name.clone());
         let new_gid = fresh_id();
-        let insert_at = if at_end {
-            self.tabs.groups.len()
-        } else {
-            from_idx + 1
-        };
+        let insert_at = index
+            .map(|i| i.min(self.tabs.groups.len()))
+            .unwrap_or(from_idx + 1);
         self.tabs.groups.insert(
             insert_at,
             Group {
@@ -270,20 +415,18 @@ impl TerminalPanel {
         cx.notify();
     }
 
-    /// Merges every live pane from `from_gid` into `target_gid` on `side` of `target_pane`.
-    /// When `from_gid` holds a single pane, inserts it directly beside `target_pane`; when it holds
-    /// a multi-pane split tree, merges the subtree along `side`'s axis.
-    pub(super) fn merge_group_into_at(
+    /// Merges every live pane from `from_gid` into `target_gid` at `target`.
+    /// When `from_gid` holds a single pane and `target` is `Pane`, inserts directly beside that
+    /// pane; otherwise merges the subtree along `side` at the root (matching the root preview).
+    pub(super) fn merge_group_into_target(
         &mut self,
         from_gid: u64,
         target_gid: u64,
-        target_pane: PaneId,
-        side: layout::DropSide,
+        target: PaneDropTarget,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.pane_drop = None;
-        self.spring_load = None;
+        self.clear_drag_transient(Some(target_gid), cx);
         if from_gid == target_gid {
             return;
         }
@@ -297,18 +440,15 @@ impl TerminalPanel {
         self.outside.remove(&from_gid);
         self.outside_reads.remove(&from_gid);
         if let Some(dst) = self.tabs.groups.iter_mut().find(|g| g.id == target_gid) {
-            dst.layout = match from.layout {
-                Layout::Pane(p) => layout::insert_pane(&dst.layout, target_pane, p, side),
-                tree => match side {
-                    layout::DropSide::Right => layout::merge_layouts(&dst.layout, tree, Dir::Row),
-                    layout::DropSide::Left => {
-                        layout::merge_layouts(&tree, dst.layout.clone(), Dir::Row)
-                    }
-                    layout::DropSide::Bottom => layout::merge_layouts(&dst.layout, tree, Dir::Col),
-                    layout::DropSide::Top => {
-                        layout::merge_layouts(&tree, dst.layout.clone(), Dir::Col)
-                    }
-                },
+            dst.layout = match (from.layout, target) {
+                (Layout::Pane(p), PaneDropTarget::Pane(target_pane, side))
+                    if dst.panes.contains(&target_pane) =>
+                {
+                    layout::insert_pane(&dst.layout, target_pane, p, side)
+                }
+                (tree, PaneDropTarget::Pane(_, side) | PaneDropTarget::Root(side)) => {
+                    layout::merge_layouts_on_side(&dst.layout, tree, side)
+                }
             };
             dst.panes = layout::leaves(&dst.layout);
             dst.focused = from.focused;
@@ -330,8 +470,7 @@ impl TerminalPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.pane_drop = None;
-        self.spring_load = None;
+        self.clear_drag_transient(Some(target_gid), cx);
         if from_gid == target_gid {
             return;
         }

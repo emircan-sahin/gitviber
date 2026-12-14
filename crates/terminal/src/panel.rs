@@ -1,7 +1,7 @@
 //! The terminal panel: the window's tabs, each one pane or a split of them, with the toolbar,
 //! numbered pane headers, zoom, find and the keys around them.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -185,6 +185,13 @@ fn fresh_id() -> u64 {
     NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
+/// What kind of drag this panel initiated (used to dim the source tab/pane and handle tear-off).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ActiveTermDrag {
+    Tab(u64),
+    Pane(PaneId),
+}
+
 pub struct TerminalPanel {
     core: Arc<Core>,
     config: TerminalConfig,
@@ -216,10 +223,21 @@ pub struct TerminalPanel {
     offer: Option<saved::SavedSet>,
     divider: Option<DividerDrag>,
     split_bounds: SplitBounds,
-    /// Target pane and edge highlighted while dragging a `DraggedPane` over a split.
-    pane_drop: Option<(PaneId, layout::DropSide)>,
-    /// Spring-loaded tab activation when hovering a `DraggedPane` over another tab (~350ms).
+    /// Viewport bounds of the active terminal body, used for outer-edge root split detection.
+    body_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// Target pane or root edge highlighted while dragging a pane or tab over the viewport.
+    pane_drop: Option<reorder::PaneDropTarget>,
+    /// Target tab and mode (edge reorder/detach vs center merge) highlighted in the tab strip.
+    tab_drop: Option<reorder::TabDropHover>,
+    /// Spring-loaded tab activation (and center dwell-to-merge for dragged tabs).
     spring_load: Option<(u64, Task<()>)>,
+    /// Active tab before spring-loading switched it, restored if the drag is cancelled.
+    pre_spring_active: Option<u64>,
+    /// Tabs temporarily unzoomed by spring-loading during a drag, restored on cancel or if another
+    /// tab took the drop.
+    drag_unzoomed: Vec<u64>,
+    /// Drag initiated from this panel, cleared once GPUI reports no active drag.
+    active_drag: Option<ActiveTermDrag>,
     /// The pane header that took the first click, so a double-click on a header button that moves
     /// a newly split pane's header under the pointer doesn't rename it.
     last_header_click: Option<PaneId>,
@@ -633,8 +651,13 @@ impl TerminalPanel {
             offer: None,
             divider: None,
             split_bounds: Rc::default(),
+            body_bounds: Rc::default(),
             pane_drop: None,
+            tab_drop: None,
             spring_load: None,
+            pre_spring_active: None,
+            drag_unzoomed: Vec::new(),
+            active_drag: None,
             last_header_click: None,
             killing: false,
             focus: cx.focus_handle(),
@@ -895,6 +918,18 @@ impl TerminalPanel {
 
     /// Pops tab `gid` out into its own native window without restarting its PTYs.
     pub fn pop_out_group(&mut self, gid: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.pop_out_group_at(gid, None, window, cx);
+    }
+
+    /// Pops tab `gid` out into its own native window, optionally positioned under `drop_screen`.
+    fn pop_out_group_at(
+        &mut self,
+        gid: u64,
+        drop_screen: Option<Point<Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.clear_drag_transient(None, cx);
         let Some(detached) = self.detach_group_for_popout(gid, cx) else {
             return;
         };
@@ -905,11 +940,12 @@ impl TerminalPanel {
         let source_window = self.source_window.unwrap_or_else(|| window.window_handle());
         let bounds_window = window.window_handle();
         let workspace = self.bound.as_ref().map(|b| b.workspace.clone());
-        popout::open(
+        popout::open_at(
             detached,
             source,
             source_window,
             bounds_window,
+            drop_screen,
             workspace,
             cx,
         );
@@ -917,6 +953,18 @@ impl TerminalPanel {
 
     /// Pops a single pane out into its own native window without restarting its PTY.
     pub fn pop_out_pane(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        self.pop_out_pane_at(pane, None, window, cx);
+    }
+
+    /// Pops a single pane out into its own native window, optionally positioned under `drop_screen`.
+    fn pop_out_pane_at(
+        &mut self,
+        pane: PaneId,
+        drop_screen: Option<Point<Pixels>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.clear_drag_transient(None, cx);
         let Some(detached) = self.detach_pane_for_popout(pane, cx) else {
             return;
         };
@@ -927,20 +975,163 @@ impl TerminalPanel {
         let source_window = self.source_window.unwrap_or_else(|| window.window_handle());
         let bounds_window = window.window_handle();
         let workspace = self.bound.as_ref().map(|b| b.workspace.clone());
-        popout::open(
+        popout::open_at(
             detached,
             source,
             source_window,
             bounds_window,
+            drop_screen,
             workspace,
             cx,
         );
+    }
+
+    /// Finds another live `TerminalPanel` on the same display whose window contains `screen_pt`
+    /// (for cross-window drag-to-dock-back). Matching `source_display` prevents false hits across
+    /// monitors because GPUI's `window.bounds()` is display-relative on macOS.
+    fn find_other_panel_at(
+        exclude_window: gpui::AnyWindowHandle,
+        source_display: Option<gpui::DisplayId>,
+        screen_pt: Point<Pixels>,
+        cx: &mut App,
+    ) -> Option<(Entity<TerminalPanel>, gpui::AnyWindowHandle)> {
+        let candidates: Vec<(Entity<TerminalPanel>, gpui::AnyWindowHandle)> = cx
+            .try_global::<LivePanels>()?
+            .0
+            .iter()
+            .rev()
+            .filter_map(|w| w.upgrade())
+            .filter_map(|panel| {
+                let win = panel.read(cx).own_window;
+                (win != exclude_window).then_some((panel, win))
+            })
+            .collect();
+        for (panel, win) in candidates {
+            let hit = win
+                .update(cx, |_, w, cx| {
+                    let same_display = match (source_display, w.display(cx).map(|d| d.id())) {
+                        (Some(a), Some(b)) => a == b,
+                        _ => true,
+                    };
+                    same_display && w.bounds().contains(&screen_pt)
+                })
+                .unwrap_or(false);
+            if hit {
+                return Some((panel, win));
+            }
+        }
+        None
+    }
+
+    /// Updates the floating drag chip hint as the pointer moves outside this window or over
+    /// another GitViber terminal window.
+    fn handle_drag_move(
+        &mut self,
+        pos: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.active_drag.is_none() {
+            return;
+        }
+        let left_window = reorder::is_outside_viewport(pos, window.viewport_size(), 0.);
+        let tear_out =
+            reorder::is_outside_viewport(pos, window.viewport_size(), reorder::TEAR_OUT_MARGIN);
+        let screen_pt = window.bounds().origin + pos;
+        let source_display = window.display(cx).map(|d| d.id());
+        let mode = if left_window
+            && Self::find_other_panel_at(self.own_window, source_display, screen_pt, cx).is_some()
+        {
+            reorder::DragOutsideMode::DockToWindow
+        } else if tear_out && !self.is_sole_popout_pane() {
+            reorder::DragOutsideMode::TearOut
+        } else {
+            reorder::DragOutsideMode::Inside
+        };
+        if reorder::drag_outside_mode(cx) != mode {
+            reorder::set_drag_outside(mode, cx);
+            cx.notify();
+        }
+    }
+
+    /// True when this panel is a pop-out window holding only a single pane (tearing it out into
+    /// yet another identical pop-out window would be a pointless no-op).
+    fn is_sole_popout_pane(&self) -> bool {
+        self.source_window.is_some()
+            && self.tabs.groups.len() == 1
+            && self.tabs.groups[0].panes.len() <= 1
+    }
+
+    /// Handles a mouse-up that was not consumed by any in-window drop target: docks into another
+    /// terminal window if released outside this window over one, tears off into a new pop-out
+    /// window if pulled cleanly outside, or cancels and restores pre-spring-load state.
+    fn handle_drag_release(
+        &mut self,
+        pos: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(drag) = self.active_drag else {
+            return;
+        };
+        let left_window = reorder::is_outside_viewport(pos, window.viewport_size(), 0.);
+        let screen_pt = window.bounds().origin + pos;
+        let source_display = window.display(cx).map(|d| d.id());
+        if left_window
+            && let Some((target_panel, target_win)) =
+                Self::find_other_panel_at(self.own_window, source_display, screen_pt, cx)
+        {
+            self.clear_drag_transient(None, cx);
+            let detached = match drag {
+                ActiveTermDrag::Tab(gid) => self.detach_group_for_popout(gid, cx),
+                ActiveTermDrag::Pane(pane) => self.detach_pane_for_popout(pane, cx),
+            };
+            if let Some(detached) = detached {
+                cx.defer(move |cx| {
+                    let _ = target_win.update(cx, |_, w, cx| {
+                        target_panel.update(cx, |p, cx| p.dock_back(detached, w, cx));
+                        w.activate_window();
+                    });
+                });
+            }
+            return;
+        }
+        if reorder::is_outside_viewport(pos, window.viewport_size(), reorder::TEAR_OUT_MARGIN)
+            && !self.is_sole_popout_pane()
+        {
+            match drag {
+                ActiveTermDrag::Tab(gid) => self.pop_out_group_at(gid, Some(screen_pt), window, cx),
+                ActiveTermDrag::Pane(pane) => {
+                    self.pop_out_pane_at(pane, Some(screen_pt), window, cx)
+                }
+            }
+            return;
+        }
+        self.cancel_drag_state(window, cx);
     }
 
     /// Pops the currently active terminal tab out into its own window.
     pub fn pop_out_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(gid) = self.tabs.active {
             self.pop_out_group(gid, window, cx);
+        }
+    }
+
+    /// Pops the currently focused terminal pane out into its own window.
+    pub fn pop_out_focused_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(pane) = self.active_group().map(|g| g.focused) {
+            self.pop_out_pane(pane, window, cx);
+        }
+    }
+
+    /// Detaches the currently focused split pane into its own tab beside the current tab.
+    pub fn move_focused_pane_to_new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(pane) = self
+            .active_group()
+            .filter(|g| g.panes.len() > 1)
+            .map(|g| g.focused)
+        {
+            self.detach_pane_to_new_group(pane, window, cx);
         }
     }
 
@@ -2457,6 +2648,34 @@ impl TerminalPanel {
                     this.close_group(gid, window, cx);
                 }
             }))
+            .on_drag_move(cx.listener(
+                |this, e: &gpui::DragMoveEvent<reorder::DraggedTerminal>, _, cx| {
+                    let b = e.bounds;
+                    if b.contains(&e.event.position)
+                        && reorder::auto_scroll_strip(
+                            &this.strip_scroll,
+                            f32::from(e.event.position.x - b.left()),
+                            f32::from(b.size.width),
+                        )
+                    {
+                        cx.notify();
+                    }
+                },
+            ))
+            .on_drag_move(cx.listener(
+                |this, e: &gpui::DragMoveEvent<reorder::DraggedPane>, _, cx| {
+                    let b = e.bounds;
+                    if b.contains(&e.event.position)
+                        && reorder::auto_scroll_strip(
+                            &this.strip_scroll,
+                            f32::from(e.event.position.x - b.left()),
+                            f32::from(b.size.width),
+                        )
+                    {
+                        cx.notify();
+                    }
+                },
+            ))
             .flex_1()
             .min_w_0()
             .h_full()
@@ -2535,6 +2754,7 @@ impl TerminalPanel {
         // Dropping a dragged pane onto the trailing space detaches it into a new tab at the end;
         // dropping a dragged tab moves it to the end.
         let tail_accent = t.primary;
+        let last_tab = set_groups.len().saturating_sub(1);
         let tabs = tabs.child(
             div()
                 .id("terminal-tab-strip-tail")
@@ -2543,6 +2763,11 @@ impl TerminalPanel {
                 .h_full()
                 .border_b_1()
                 .border_color(t.border)
+                .on_click(cx.listener(|this, e: &gpui::ClickEvent, window, cx| {
+                    if e.click_count() == 2 {
+                        this.new_terminal(window, cx);
+                    }
+                }))
                 .drag_over::<reorder::DraggedPane>(move |s, _, _, _| {
                     s.bg(tail_accent.opacity(0.14))
                         .border_l_2()
@@ -2553,8 +2778,12 @@ impl TerminalPanel {
                         this.detach_pane_to_new_group_at(pane.pane, true, window, cx);
                     }),
                 )
-                .drag_over::<reorder::DraggedTerminal>(move |s, _, _, _| {
-                    s.border_l_2().border_color(tail_accent)
+                .drag_over::<reorder::DraggedTerminal>(move |s, tab, _, _| {
+                    if tab.from < last_tab {
+                        s.border_l_2().border_color(tail_accent)
+                    } else {
+                        s
+                    }
                 })
                 .on_drop(cx.listener(|this, tab: &reorder::DraggedTerminal, _, cx| {
                     let last = this.tabs.groups.len().saturating_sub(1);
@@ -2889,7 +3118,10 @@ impl TerminalPanel {
         let dots = dots.map(|d| div().flex().h_full().items_center().child(d));
         let weak = cx.entity().downgrade();
         let alone = count == 1;
-        let dragged = reorder::DraggedTerminal::new(gid, at, title.clone());
+        let dragged = reorder::DraggedTerminal::new(gid, at, g.panes.len(), title.clone());
+        let dragging_this = self.active_drag == Some(ActiveTermDrag::Tab(gid));
+        let tab_drop_mode = self.tab_drop.filter(|h| h.gid == gid).map(|h| h.mode);
+        let weak_drag = weak.clone();
         let line = t.primary;
         let (focus_ring, medium) = {
             let app = cx.app_theme();
@@ -2963,6 +3195,22 @@ impl TerminalPanel {
                         .bg(hue),
                 )
             })
+            .when(dragging_this, |d| d.opacity(0.45))
+            .when_some(tab_drop_mode, |d, mode| match mode {
+                reorder::TabDropMode::Edge(right) => d.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .w(px(2.))
+                        .bg(line)
+                        .when(right, |d| d.right_0())
+                        .when(!right, |d| d.left_0()),
+                ),
+                reorder::TabDropMode::Merge => {
+                    d.bg(line.opacity(0.18)).border_1().border_color(line)
+                }
+            })
             .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
                 if e.click_count() >= 2 {
                     this.start_rename(RenameTarget::Tab(gid), window, cx);
@@ -2974,47 +3222,184 @@ impl TerminalPanel {
                 MouseButton::Middle,
                 cx.listener(move |this, _, window, cx| this.close_group(gid, window, cx)),
             )
-            .when(!alone && renaming.is_none(), |d| {
-                d.on_drag(dragged, |tab, _, _, cx| cx.new(|_| tab.clone()))
-                    .drag_over::<reorder::DraggedTerminal>(move |s, tab, _, _| {
-                        match reorder::drop_edge(tab.from, at) {
-                            Some(right) => reorder::drop_line(s, right, line),
-                            None => s,
-                        }
-                    })
-                    .on_drop(
-                        cx.listener(move |this, tab: &reorder::DraggedTerminal, _, cx| {
-                            this.move_group_to(tab.gid, at, cx);
-                        }),
-                    )
-            })
-            .drag_over::<reorder::DraggedPane>(move |s, dragged, _, _| {
-                if dragged.from_group != gid {
-                    s.bg(line.opacity(0.16)).border_1().border_color(line)
-                } else {
-                    s
-                }
+            .when(renaming.is_none(), |d| {
+                d.on_drag(dragged, move |tab, _, _, cx| {
+                    let _ = weak_drag.update(cx, |this, cx| {
+                        this.begin_tab_drag(gid, cx);
+                    });
+                    cx.new(|_| tab.clone())
+                })
             })
             .on_drag_move(cx.listener(
-                move |this, e: &gpui::DragMoveEvent<reorder::DraggedPane>, window, cx| {
+                move |this, e: &gpui::DragMoveEvent<reorder::DraggedTerminal>, window, cx| {
                     let dragged = e.drag(cx);
-                    if dragged.from_group == gid {
+                    if dragged.gid == gid {
+                        if this.tab_drop.is_some_and(|h| h.gid == gid) {
+                            this.tab_drop = None;
+                            cx.notify();
+                        }
                         return;
                     }
                     if e.bounds.contains(&e.event.position) {
-                        if this.tabs.active != Some(gid) {
-                            this.schedule_spring_load(gid, window, cx);
+                        let local_x = f32::from(e.event.position.x - e.bounds.left());
+                        let width = f32::from(e.bounds.size.width);
+                        let zone = reorder::tab_zone(local_x, width);
+                        let right = reorder::pointer_on_right(local_x, width);
+                        let from = this
+                            .tabs
+                            .groups
+                            .iter()
+                            .position(|g| g.id == dragged.gid)
+                            .unwrap_or(dragged.from);
+                        let edge_mode = (reorder::reorder_target(from, at, right) != from)
+                            .then_some(reorder::TabDropHover {
+                                gid,
+                                mode: reorder::TabDropMode::Edge(right),
+                            });
+                        match zone {
+                            reorder::TabZone::Center => {
+                                let already_merge = this.tab_drop
+                                    == Some(reorder::TabDropHover {
+                                        gid,
+                                        mode: reorder::TabDropMode::Merge,
+                                    });
+                                if !already_merge {
+                                    if this.tab_drop != edge_mode {
+                                        this.tab_drop = edge_mode;
+                                        cx.notify();
+                                    }
+                                    this.schedule_spring_load(gid, 220, true, window, cx);
+                                }
+                            }
+                            reorder::TabZone::Left | reorder::TabZone::Right => {
+                                if this.spring_load.as_ref().is_some_and(|(g, _)| *g == gid) {
+                                    this.spring_load = None;
+                                }
+                                if this.tab_drop != edge_mode {
+                                    this.tab_drop = edge_mode;
+                                    cx.notify();
+                                }
+                            }
                         }
-                    } else if this.spring_load.as_ref().is_some_and(|(g, _)| *g == gid) {
-                        this.spring_load = None;
+                    } else {
+                        if this.spring_load.as_ref().is_some_and(|(g, _)| *g == gid) {
+                            this.spring_load = None;
+                        }
+                        if this.tab_drop.is_some_and(|h| h.gid == gid) {
+                            this.tab_drop = None;
+                            cx.notify();
+                        }
+                    }
+                },
+            ))
+            .on_drop(
+                cx.listener(move |this, tab: &reorder::DraggedTerminal, window, cx| {
+                    if tab.gid == gid {
+                        this.cancel_drag_state(window, cx);
+                        return;
+                    }
+                    match this.tab_drop.filter(|h| h.gid == gid).map(|h| h.mode) {
+                        Some(reorder::TabDropMode::Merge) => {
+                            this.merge_group_into(tab.gid, gid, Dir::Row, window, cx);
+                        }
+                        Some(reorder::TabDropMode::Edge(right)) => {
+                            let from = this
+                                .tabs
+                                .groups
+                                .iter()
+                                .position(|g| g.id == tab.gid)
+                                .unwrap_or(tab.from);
+                            let to = reorder::reorder_target(from, at, right);
+                            this.move_group_to(tab.gid, to, cx);
+                        }
+                        // No indicator was shown (adjacent no-op edge): cancel cleanly.
+                        None => {
+                            this.cancel_drag_state(window, cx);
+                        }
+                    }
+                }),
+            )
+            .on_drag_move(cx.listener(
+                move |this, e: &gpui::DragMoveEvent<reorder::DraggedPane>, window, cx| {
+                    let dragged = e.drag(cx);
+                    if e.bounds.contains(&e.event.position) {
+                        let local_x = f32::from(e.event.position.x - e.bounds.left());
+                        let width = f32::from(e.bounds.size.width);
+                        let zone = reorder::tab_zone(local_x, width);
+                        let right = reorder::pointer_on_right(local_x, width);
+                        match zone {
+                            reorder::TabZone::Center => {
+                                if dragged.from_group != gid {
+                                    let merge = Some(reorder::TabDropHover {
+                                        gid,
+                                        mode: reorder::TabDropMode::Merge,
+                                    });
+                                    if this.tab_drop != merge {
+                                        this.tab_drop = merge;
+                                        cx.notify();
+                                    }
+                                    if this.tabs.active != Some(gid) {
+                                        this.schedule_spring_load(gid, 300, false, window, cx);
+                                    }
+                                } else {
+                                    if this.tab_drop.is_some_and(|h| h.gid == gid) {
+                                        this.tab_drop = None;
+                                        cx.notify();
+                                    }
+                                    // Spring-load back to the pane's own tab if another tab was
+                                    // previously spring-loaded (or a dot was dragged from an
+                                    // inactive tab).
+                                    if this.tabs.active != Some(gid) {
+                                        this.schedule_spring_load(gid, 260, false, window, cx);
+                                    }
+                                }
+                            }
+                            reorder::TabZone::Left | reorder::TabZone::Right => {
+                                if this.spring_load.as_ref().is_some_and(|(g, _)| *g == gid) {
+                                    this.spring_load = None;
+                                }
+                                let edge = Some(reorder::TabDropHover {
+                                    gid,
+                                    mode: reorder::TabDropMode::Edge(right),
+                                });
+                                if this.tab_drop != edge {
+                                    this.tab_drop = edge;
+                                    cx.notify();
+                                }
+                            }
+                        }
+                    } else {
+                        if this.spring_load.as_ref().is_some_and(|(g, _)| *g == gid) {
+                            this.spring_load = None;
+                        }
+                        if this.tab_drop.is_some_and(|h| h.gid == gid) {
+                            this.tab_drop = None;
+                            cx.notify();
+                        }
                     }
                 },
             ))
             .on_drop(
                 cx.listener(move |this, dragged: &reorder::DraggedPane, window, cx| {
-                    this.spring_load = None;
-                    if dragged.from_group != gid {
-                        this.move_pane_to_group(dragged.pane, gid, None, window, cx);
+                    match this.tab_drop.filter(|h| h.gid == gid).map(|h| h.mode) {
+                        Some(reorder::TabDropMode::Edge(right)) => {
+                            let idx = reorder::insert_index(at, right);
+                            this.detach_pane_to_new_group_at_index(
+                                dragged.pane,
+                                Some(idx),
+                                window,
+                                cx,
+                            );
+                        }
+                        Some(reorder::TabDropMode::Merge) if dragged.from_group != gid => {
+                            this.move_pane_to_group(dragged.pane, gid, None, window, cx);
+                        }
+                        None if dragged.from_group != gid => {
+                            this.move_pane_to_group(dragged.pane, gid, None, window, cx);
+                        }
+                        _ => {
+                            this.cancel_drag_state(window, cx);
+                        }
                     }
                 }),
             )
@@ -3201,30 +3586,13 @@ impl TerminalPanel {
                         )
                 });
                 let pane_id = *id;
-                let drop_preview =
-                    self.pane_drop
-                        .filter(|(target, _)| *target == pane_id)
-                        .map(|(_, side)| {
-                            let accent = t.primary;
-                            let mut box_el = div()
-                                .absolute()
-                                .bg(accent.opacity(0.16))
-                                .border_2()
-                                .border_color(accent);
-                            box_el = match side {
-                                layout::DropSide::Left => {
-                                    box_el.top_0().bottom_0().left_0().w_1_2()
-                                }
-                                layout::DropSide::Right => {
-                                    box_el.top_0().bottom_0().right_0().w_1_2()
-                                }
-                                layout::DropSide::Top => box_el.left_0().right_0().top_0().h_1_2(),
-                                layout::DropSide::Bottom => {
-                                    box_el.left_0().right_0().bottom_0().h_1_2()
-                                }
-                            };
-                            box_el
-                        });
+                let drop_preview = self
+                    .pane_drop
+                    .and_then(|target| match target {
+                        reorder::PaneDropTarget::Pane(p, side) if p == pane_id => Some(side),
+                        _ => None,
+                    })
+                    .map(|side| Self::drop_side_overlay(side, t.primary));
                 v_flex()
                     .id(("pane-node", pane_id))
                     .size_full()
@@ -3233,46 +3601,76 @@ impl TerminalPanel {
                     .relative()
                     .on_drag_move(cx.listener(
                         move |this, e: &gpui::DragMoveEvent<reorder::DraggedPane>, _, cx| {
-                            if e.drag(cx).pane == pane_id {
+                            if !e.bounds.contains(&e.event.position) {
+                                if matches!(
+                                    this.pane_drop,
+                                    Some(reorder::PaneDropTarget::Pane(p, _)) if p == pane_id
+                                ) {
+                                    this.pane_drop = None;
+                                    cx.notify();
+                                }
+                                return;
+                            }
+                            let dragged = e.drag(cx);
+                            let same_group_pane =
+                                (dragged.from_group == gid).then_some(dragged.pane);
+                            if let Some(root_side) =
+                                this.root_band_side(gid, e.event.position, false, same_group_pane)
+                            {
+                                let target = Some(reorder::PaneDropTarget::Root(root_side));
+                                if this.pane_drop != target {
+                                    this.pane_drop = target;
+                                    cx.notify();
+                                }
+                                return;
+                            }
+                            if dragged.pane == pane_id {
+                                if this.pane_drop.is_some() {
+                                    this.pane_drop = None;
+                                    cx.notify();
+                                }
                                 return;
                             }
                             let b = e.bounds;
-                            let x = f32::from(e.event.position.x - b.left());
-                            let y = f32::from(e.event.position.y - b.top());
-                            let w = f32::from(b.size.width);
-                            let h = f32::from(b.size.height);
-                            if x >= 0. && y >= 0. && x <= w && y <= h {
-                                let side = layout::drop_side(x, y, w, h);
-                                if this.pane_drop != Some((pane_id, side)) {
-                                    this.pane_drop = Some((pane_id, side));
-                                    cx.notify();
-                                }
-                            } else if this.pane_drop.is_some_and(|(p, _)| p == pane_id) {
-                                this.pane_drop = None;
+                            let side = layout::drop_side(
+                                f32::from(e.event.position.x - b.left()),
+                                f32::from(e.event.position.y - b.top()),
+                                f32::from(b.size.width),
+                                f32::from(b.size.height),
+                            );
+                            let target = Some(reorder::PaneDropTarget::Pane(pane_id, side));
+                            if this.pane_drop != target {
+                                this.pane_drop = target;
                                 cx.notify();
                             }
                         },
                     ))
                     .on_drop(cx.listener(
                         move |this, dragged: &reorder::DraggedPane, window, cx| {
-                            let side = this
-                                .pane_drop
-                                .filter(|(p, _)| *p == pane_id)
-                                .map_or(layout::DropSide::Right, |(_, s)| s);
+                            let target = match this.pane_drop {
+                                Some(reorder::PaneDropTarget::Root(side)) => {
+                                    reorder::PaneDropTarget::Root(side)
+                                }
+                                Some(reorder::PaneDropTarget::Pane(p, side)) if p == pane_id => {
+                                    reorder::PaneDropTarget::Pane(pane_id, side)
+                                }
+                                _ => {
+                                    reorder::PaneDropTarget::Pane(pane_id, layout::DropSide::Right)
+                                }
+                            };
                             if dragged.from_group == gid {
-                                this.move_pane_within_group(
+                                this.move_pane_within_group_target(
                                     gid,
                                     dragged.pane,
-                                    pane_id,
-                                    side,
+                                    target,
                                     window,
                                     cx,
                                 );
                             } else {
-                                this.move_pane_to_group(
+                                this.move_pane_to_group_target(
                                     dragged.pane,
                                     gid,
-                                    Some((pane_id, side)),
+                                    Some(target),
                                     window,
                                     cx,
                                 );
@@ -3281,22 +3679,45 @@ impl TerminalPanel {
                     ))
                     .on_drag_move(cx.listener(
                         move |this, e: &gpui::DragMoveEvent<reorder::DraggedTerminal>, _, cx| {
-                            if e.drag(cx).gid == gid {
+                            let dragged = e.drag(cx);
+                            if dragged.gid == gid {
+                                return;
+                            }
+                            if !e.bounds.contains(&e.event.position) {
+                                if matches!(
+                                    this.pane_drop,
+                                    Some(reorder::PaneDropTarget::Pane(p, _)) if p == pane_id
+                                ) {
+                                    this.pane_drop = None;
+                                    cx.notify();
+                                }
+                                return;
+                            }
+                            // Multi-pane tabs always merge at the root, so their drop preview
+                            // always highlights the full panel edge (never a single sub-pane).
+                            if let Some(root_side) = this.root_band_side(
+                                gid,
+                                e.event.position,
+                                dragged.pane_count > 1,
+                                None,
+                            ) {
+                                let target = Some(reorder::PaneDropTarget::Root(root_side));
+                                if this.pane_drop != target {
+                                    this.pane_drop = target;
+                                    cx.notify();
+                                }
                                 return;
                             }
                             let b = e.bounds;
-                            let x = f32::from(e.event.position.x - b.left());
-                            let y = f32::from(e.event.position.y - b.top());
-                            let w = f32::from(b.size.width);
-                            let h = f32::from(b.size.height);
-                            if x >= 0. && y >= 0. && x <= w && y <= h {
-                                let side = layout::drop_side(x, y, w, h);
-                                if this.pane_drop != Some((pane_id, side)) {
-                                    this.pane_drop = Some((pane_id, side));
-                                    cx.notify();
-                                }
-                            } else if this.pane_drop.is_some_and(|(p, _)| p == pane_id) {
-                                this.pane_drop = None;
+                            let side = layout::drop_side(
+                                f32::from(e.event.position.x - b.left()),
+                                f32::from(e.event.position.y - b.top()),
+                                f32::from(b.size.width),
+                                f32::from(b.size.height),
+                            );
+                            let target = Some(reorder::PaneDropTarget::Pane(pane_id, side));
+                            if this.pane_drop != target {
+                                this.pane_drop = target;
                                 cx.notify();
                             }
                         },
@@ -3304,13 +3725,24 @@ impl TerminalPanel {
                     .on_drop(cx.listener(
                         move |this, dragged: &reorder::DraggedTerminal, window, cx| {
                             if dragged.gid == gid {
+                                this.cancel_drag_state(window, cx);
                                 return;
                             }
-                            let side = this
-                                .pane_drop
-                                .filter(|(p, _)| *p == pane_id)
-                                .map_or(layout::DropSide::Right, |(_, s)| s);
-                            this.merge_group_into_at(dragged.gid, gid, pane_id, side, window, cx);
+                            let target = match this.pane_drop {
+                                Some(reorder::PaneDropTarget::Root(side)) => {
+                                    reorder::PaneDropTarget::Root(side)
+                                }
+                                Some(reorder::PaneDropTarget::Pane(p, side)) if p == pane_id => {
+                                    reorder::PaneDropTarget::Pane(pane_id, side)
+                                }
+                                _ if dragged.pane_count > 1 => {
+                                    reorder::PaneDropTarget::Root(layout::DropSide::Right)
+                                }
+                                _ => {
+                                    reorder::PaneDropTarget::Pane(pane_id, layout::DropSide::Right)
+                                }
+                            };
+                            this.merge_group_into_target(dragged.gid, gid, target, window, cx);
                         },
                     ))
                     .children(header)
@@ -3421,21 +3853,113 @@ impl TerminalPanel {
             .into_any_element()
     }
 
-    /// Spring-loads tab `gid` after hovering a dragged pane over it for ~350 ms so the user can
-    /// glide into the tab's viewport and drop onto any specific pane edge.
-    fn schedule_spring_load(&mut self, gid: u64, window: &mut Window, cx: &mut Context<Self>) {
+    fn drop_side_overlay(side: layout::DropSide, accent: gpui::Hsla) -> gpui::Div {
+        let mut box_el = div()
+            .absolute()
+            .bg(accent.opacity(0.16))
+            .border_2()
+            .border_color(accent);
+        box_el = match side {
+            layout::DropSide::Left => box_el.top_0().bottom_0().left_0().w_1_2(),
+            layout::DropSide::Right => box_el.top_0().bottom_0().right_0().w_1_2(),
+            layout::DropSide::Top => box_el.left_0().right_0().top_0().h_1_2(),
+            layout::DropSide::Bottom => box_el.left_0().right_0().bottom_0().h_1_2(),
+        };
+        box_el
+    }
+
+    /// Returns a root-level drop side when `force_root` is true (multi-pane tab merges) or when
+    /// the pointer is in the outer root-split margin of a multi-pane tab. For same-group pane
+    /// drags (`same_group_pane`), skips edges that wouldn't change the layout shape.
+    fn root_band_side(
+        &self,
+        gid: u64,
+        pos: Point<Pixels>,
+        force_root: bool,
+        same_group_pane: Option<PaneId>,
+    ) -> Option<layout::DropSide> {
+        let b = self.body_bounds.get()?;
+        let x = f32::from(pos.x - b.left());
+        let y = f32::from(pos.y - b.top());
+        let w = f32::from(b.size.width);
+        let h = f32::from(b.size.height);
+        if force_root {
+            return Some(layout::drop_side(x, y, w, h));
+        }
+        let g = self.tabs.groups.iter().find(|g| g.id == gid)?;
+        if g.panes.len() <= 1 {
+            return None;
+        }
+        let side = layout::root_drop_side(x, y, w, h)?;
+        if let Some(pane) = same_group_pane {
+            let next = layout::move_pane_to_root(&g.layout, pane, side)?;
+            if layout::shape(&next) == layout::shape(&g.layout) {
+                return None;
+            }
+        }
+        Some(side)
+    }
+
+    pub(super) fn begin_tab_drag(&mut self, gid: u64, cx: &mut Context<Self>) {
+        self.active_drag = Some(ActiveTermDrag::Tab(gid));
+        reorder::set_drag_outside(reorder::DragOutsideMode::Inside, cx);
+        cx.notify();
+    }
+
+    pub(super) fn begin_pane_drag(&mut self, pane: PaneId, cx: &mut Context<Self>) {
+        self.active_drag = Some(ActiveTermDrag::Pane(pane));
+        reorder::set_drag_outside(reorder::DragOutsideMode::Inside, cx);
+        cx.notify();
+    }
+
+    /// Spring-loads tab `gid` after hovering for `delay_ms` so the user can glide into the tab's
+    /// viewport and drop onto any specific pane edge. When `set_merge` is true (tab-on-tab center
+    /// dwell), also switches the tab's hover mode to `TabDropMode::Merge`.
+    fn schedule_spring_load(
+        &mut self,
+        gid: u64,
+        delay_ms: u64,
+        set_merge: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self.spring_load.as_ref().is_some_and(|(g, _)| *g == gid) {
             return;
         }
         let task = cx.spawn_in(window, async move |this, cx| {
             cx.background_executor()
-                .timer(std::time::Duration::from_millis(350))
+                .timer(std::time::Duration::from_millis(delay_ms))
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 if this.spring_load.as_ref().is_some_and(|(g, _)| *g == gid) {
                     this.spring_load = None;
-                    if cx.has_active_drag() && this.tabs.active != Some(gid) {
+                    if !cx.has_active_drag() {
+                        return;
+                    }
+                    if set_merge {
+                        this.tab_drop = Some(reorder::TabDropHover {
+                            gid,
+                            mode: reorder::TabDropMode::Merge,
+                        });
+                    }
+                    if this.tabs.active != Some(gid) {
+                        if this.pre_spring_active.is_none() {
+                            this.pre_spring_active = this.tabs.active;
+                        }
+                        // Temporarily unzoom a zoomed split tab so all panes are visible as drop
+                        // targets; restored if the drag is cancelled or completes elsewhere.
+                        if let Some(g) = this.tabs.groups.iter_mut().find(|g| g.id == gid)
+                            && g.zoomed
+                            && g.panes.len() > 1
+                        {
+                            g.zoomed = false;
+                            if !this.drag_unzoomed.contains(&gid) {
+                                this.drag_unzoomed.push(gid);
+                            }
+                        }
                         this.activate_group(gid, window, cx);
+                    } else {
+                        cx.notify();
                     }
                 }
             });
@@ -3502,6 +4026,8 @@ impl TerminalPanel {
                     })
             };
         let dragged_pane = reorder::DraggedPane::new(id, gid, title.clone());
+        let dragging_pane = self.active_drag == Some(ActiveTermDrag::Pane(id));
+        let weak_drag = weak.clone();
         let other_tabs: Vec<(u64, String)> = self
             .tabs
             .groups
@@ -3528,10 +4054,22 @@ impl TerminalPanel {
             .border_color(t.border)
             .bg(t.panel)
             .text_size(gpui::rems(0.71875))
+            .when(dragging_pane, |d| d.opacity(0.45))
             .when(renaming.is_none(), |d| {
-                d.cursor_grab()
-                    .on_drag(dragged_pane, |p, _, _, cx| cx.new(|_| p.clone()))
+                d.cursor_grab().on_drag(dragged_pane, move |p, _, _, cx| {
+                    let _ = weak_drag.update(cx, |this, cx| {
+                        this.begin_pane_drag(id, cx);
+                    });
+                    cx.new(|_| p.clone())
+                })
             })
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.kill(vec![id], "this terminal", window, cx);
+                }),
+            )
             .when(renaming.is_some(), |d| d.cursor_pointer())
             .when(focused, |d| {
                 d.child(
@@ -3800,14 +4338,42 @@ impl TerminalPanel {
 impl Render for TerminalPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !cx.has_active_drag() {
+            let needs_restore = self.pre_spring_active.is_some() || !self.drag_unzoomed.is_empty();
+            if needs_restore {
+                let restore_gid = self.pre_spring_active.take();
+                for zgid in self.drag_unzoomed.drain(..) {
+                    if let Some(g) = self.tabs.groups.iter_mut().find(|g| g.id == zgid)
+                        && g.panes.len() > 1
+                    {
+                        g.zoomed = true;
+                    }
+                }
+                if let Some(gid) = restore_gid
+                    && self.tabs.groups.iter().any(|g| g.id == gid)
+                {
+                    self.tabs.active = Some(gid);
+                }
+                let weak = cx.weak_entity();
+                cx.defer_in(window, move |_, window, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.apply_dims(cx);
+                        this.focus_active(window, cx);
+                        cx.notify();
+                    });
+                });
+            }
             self.pane_drop = None;
+            self.tab_drop = None;
             self.spring_load = None;
+            self.active_drag = None;
+            reorder::set_drag_outside(reorder::DragOutsideMode::Inside, cx);
         }
         let t = self.theme.clone();
         let toolbar = self.render_toolbar(window, cx);
         let group = self
             .active_group()
             .map(|g| (g.id, g.layout.clone(), g.focused, g.panes.len(), g.zoomed));
+        let active_gid = group.as_ref().map(|g| g.0);
         self.split_bounds.borrow_mut().clear();
         let body: AnyElement = match group {
             Some((gid, layout, focused, n, zoomed)) => {
@@ -3835,6 +4401,20 @@ impl Render for TerminalPanel {
                 )
                 .into_any_element(),
         };
+        let root_drop_preview = self
+            .pane_drop
+            .and_then(|target| match target {
+                reorder::PaneDropTarget::Root(side) => Some(side),
+                reorder::PaneDropTarget::Pane(..) => None,
+            })
+            .map(|side| Self::drop_side_overlay(side, t.primary));
+        let body_bounds_store = self.body_bounds.clone();
+        let body_bounds_probe = canvas(
+            move |bounds, _, _| body_bounds_store.set(Some(bounds)),
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
         let find = self.render_find(cx);
         let dragging = self.divider.is_some().then(|| {
             let weak = cx.entity().downgrade();
@@ -3871,10 +4451,45 @@ impl Render for TerminalPanel {
             .absolute()
             .size_full()
         });
+        let drag_watcher = self.active_drag.is_some().then(|| {
+            let weak = cx.entity().downgrade();
+            // Placed first in the panel tree so its Bubble MouseUp listener runs strictly AFTER
+            // every child `.on_drop` handler (GPUI dispatches Bubble in reverse paint order).
+            canvas(
+                |_, _, _| {},
+                move |_, _, window, _| {
+                    let moving = weak.clone();
+                    window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Capture {
+                            let _ = moving.update(cx, |this, cx| {
+                                this.handle_drag_move(e.position, window, cx);
+                            });
+                        }
+                    });
+                    let up = weak.clone();
+                    window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Bubble {
+                            let _ = up.update(cx, |this, cx| {
+                                this.handle_drag_release(e.position, window, cx);
+                            });
+                        }
+                    });
+                },
+            )
+            .absolute()
+            .size_0()
+        });
         v_flex()
             .id("terminal-panel")
             .track_focus(&self.focus)
             .key_context(PANEL_CONTEXT)
+            .capture_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
+                if this.active_drag.is_some() && e.keystroke.key == "escape" {
+                    cx.stop_active_drag(window);
+                    this.cancel_drag_state(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .size_full()
             .bg(t.background)
             .on_action(cx.listener(|this, _: &terminal::New, w, cx| this.new_terminal(w, cx)))
@@ -3908,6 +4523,20 @@ impl Render for TerminalPanel {
                 }),
             )
             .on_action(cx.listener(|this, _: &terminal::PopOut, w, cx| this.pop_out_active(w, cx)))
+            .on_action(cx.listener(|this, _: &terminal::PopOutPane, w, cx| {
+                if let Some(pane) = this.active_group().map(|g| g.focused) {
+                    this.pop_out_pane(pane, w, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &terminal::MovePaneToNewTab, w, cx| {
+                if let Some(pane) = this
+                    .active_group()
+                    .filter(|g| g.panes.len() > 1)
+                    .map(|g| g.focused)
+                {
+                    this.detach_pane_to_new_group(pane, w, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &terminal::ZoomPane, w, cx| {
                 if this.active_group().is_some_and(|g| g.panes.len() > 1) {
                     this.toggle_zoom(w, cx);
@@ -3947,14 +4576,109 @@ impl Render for TerminalPanel {
             .on_action(cx.listener(|this, _: &tab::Goto7, w, cx| this.go_group(Some(6), w, cx)))
             .on_action(cx.listener(|this, _: &tab::Goto8, w, cx| this.go_group(Some(7), w, cx)))
             .on_action(cx.listener(|this, _: &tab::Last, w, cx| this.go_group(None, w, cx)))
+            .children(drag_watcher)
             .child(toolbar)
             .child(
                 div()
+                    .id("terminal-body")
                     .relative()
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
+                    .on_drag_move(cx.listener(
+                        move |this, e: &gpui::DragMoveEvent<reorder::DraggedPane>, _, cx| {
+                            if !e.bounds.contains(&e.event.position) {
+                                if this.pane_drop.is_some() {
+                                    this.pane_drop = None;
+                                    cx.notify();
+                                }
+                                return;
+                            }
+                            if let Some(gid) = active_gid {
+                                let dragged = e.drag(cx);
+                                let same_group =
+                                    (dragged.from_group == gid).then_some(dragged.pane);
+                                if let Some(side) =
+                                    this.root_band_side(gid, e.event.position, false, same_group)
+                                {
+                                    let target = Some(reorder::PaneDropTarget::Root(side));
+                                    if this.pane_drop != target {
+                                        this.pane_drop = target;
+                                        cx.notify();
+                                    }
+                                }
+                            }
+                        },
+                    ))
+                    .on_drop(cx.listener(
+                        move |this, dragged: &reorder::DraggedPane, window, cx| {
+                            let Some(gid) = active_gid else { return };
+                            let Some(target) = this.pane_drop else {
+                                return;
+                            };
+                            if dragged.from_group == gid {
+                                this.move_pane_within_group_target(
+                                    gid,
+                                    dragged.pane,
+                                    target,
+                                    window,
+                                    cx,
+                                );
+                            } else {
+                                this.move_pane_to_group_target(
+                                    dragged.pane,
+                                    gid,
+                                    Some(target),
+                                    window,
+                                    cx,
+                                );
+                            }
+                        },
+                    ))
+                    .on_drag_move(cx.listener(
+                        move |this, e: &gpui::DragMoveEvent<reorder::DraggedTerminal>, _, cx| {
+                            let Some(gid) = active_gid else { return };
+                            let dragged = e.drag(cx);
+                            if dragged.gid == gid {
+                                return;
+                            }
+                            if !e.bounds.contains(&e.event.position) {
+                                if this.pane_drop.is_some() {
+                                    this.pane_drop = None;
+                                    cx.notify();
+                                }
+                                return;
+                            }
+                            if let Some(side) = this.root_band_side(
+                                gid,
+                                e.event.position,
+                                dragged.pane_count > 1,
+                                None,
+                            ) {
+                                let target = Some(reorder::PaneDropTarget::Root(side));
+                                if this.pane_drop != target {
+                                    this.pane_drop = target;
+                                    cx.notify();
+                                }
+                            }
+                        },
+                    ))
+                    .on_drop(cx.listener(
+                        move |this, dragged: &reorder::DraggedTerminal, window, cx| {
+                            let Some(gid) = active_gid else { return };
+                            if dragged.gid == gid {
+                                this.cancel_drag_state(window, cx);
+                                return;
+                            }
+                            let Some(target) = this.pane_drop else {
+                                return;
+                            };
+                            this.merge_group_into_target(dragged.gid, gid, target, window, cx);
+                        },
+                    ))
+                    .child(body_bounds_probe)
                     .child(body)
+                    .children(root_drop_preview)
                     .children(find),
             )
             .children(dragging)
@@ -5743,6 +6467,313 @@ mod tests {
             assert_eq!(p.tabs.groups[2].panes, [p4]);
             assert_eq!(p.tabs.active, Some(p.tabs.groups[2].id));
             assert_eq!(p.panes[&p4].view.read(cx).dim, 0.0);
+        });
+
+        panel.update(cx, |p, cx| p.close_all(cx));
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn pull_out_pane_and_drop_tab_directly_back_in_without_selecting_first(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (panel, _focus, cx) = beside(cx);
+        cx.simulate_resize(gpui::size(px(1000.), px(500.)));
+        let dir = std::env::temp_dir();
+        // Start with 2 split panes [p1, p2] in Tab A.
+        panel.update_in(cx, |p, w, cx| {
+            p.open_terminal(dir.clone(), None, w, cx);
+            p.split(Dir::Row, None, w, cx);
+        });
+        draw(cx);
+        let (tab_a, p1, p2, p2_entity) = panel.read_with(cx, |p, _| {
+            let g = &p.tabs.groups[0];
+            (
+                g.id,
+                g.panes[0],
+                g.panes[1],
+                p.panes[&g.panes[1]].view.entity_id(),
+            )
+        });
+
+        // Pull p2 out into its own Tab B — Tab B is now active, Tab A is inactive.
+        panel.update_in(cx, |p, w, cx| {
+            p.detach_pane_to_new_group_at(p2, true, w, cx);
+        });
+        draw(cx);
+        let tab_b = panel.read_with(cx, |p, _| {
+            assert_eq!(p.tabs.groups.len(), 2);
+            let b = p.tabs.groups[1].id;
+            assert_eq!(p.tabs.active, Some(b));
+            b
+        });
+
+        let tab_a_bounds = cx
+            .debug_bounds(Box::leak(format!("terminal-tab-{tab_a}").into_boxed_str()))
+            .expect("tab A drawn");
+        let tab_b_bounds = cx
+            .debug_bounds(Box::leak(format!("terminal-tab-{tab_b}").into_boxed_str()))
+            .expect("tab B drawn");
+
+        // Drag active Tab B directly onto the center of inactive Tab A (never clicking Tab A first).
+        cx.simulate_mouse_down(
+            tab_b_bounds.center(),
+            MouseButton::Left,
+            gpui::Modifiers::none(),
+        );
+        cx.simulate_mouse_move(
+            gpui::point(tab_b_bounds.center().x - px(12.), tab_b_bounds.center().y),
+            Some(MouseButton::Left),
+            gpui::Modifiers::none(),
+        );
+        cx.simulate_mouse_move(
+            tab_a_bounds.center(),
+            Some(MouseButton::Left),
+            gpui::Modifiers::none(),
+        );
+        // After the ~220 ms center dwell, Tab A spring-loads open and switches to Merge mode.
+        cx.executor().advance_clock(Duration::from_millis(260));
+        cx.run_until_parked();
+        draw(cx);
+        panel.read_with(cx, |p, _| {
+            assert_eq!(
+                p.tabs.active,
+                Some(tab_a),
+                "dwelling over Tab A must spring-load Tab A open"
+            );
+            assert_eq!(
+                p.tab_drop,
+                Some(reorder::TabDropHover {
+                    gid: tab_a,
+                    mode: reorder::TabDropMode::Merge,
+                }),
+                "dwelling over Tab A center must enter Merge mode"
+            );
+        });
+
+        // Releasing right on Tab A merges Tab B back into Tab A with the same live PTY.
+        cx.simulate_mouse_up(
+            tab_a_bounds.center(),
+            MouseButton::Left,
+            gpui::Modifiers::none(),
+        );
+        draw(cx);
+        panel.read_with(cx, |p, _| {
+            assert_eq!(p.tabs.groups.len(), 1);
+            assert_eq!(p.tabs.groups[0].id, tab_a);
+            assert_eq!(p.tabs.groups[0].panes, [p1, p2]);
+            assert_eq!(p.panes[&p2].view.entity_id(), p2_entity);
+            assert_eq!(p.tabs.active, Some(tab_a));
+        });
+
+        panel.update(cx, |p, cx| p.close_all(cx));
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn spring_load_restores_tab_and_zoom_on_cancel_and_detach_honors_exact_index(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (panel, _focus, cx) = beside(cx);
+        cx.simulate_resize(gpui::size(px(1000.), px(500.)));
+        let dir = std::env::temp_dir();
+        // Tab A: 2 zoomed panes [p1, p2]; Tab B: 1 pane [p3] (active).
+        panel.update_in(cx, |p, w, cx| {
+            p.open_terminal(dir.clone(), None, w, cx);
+            p.split(Dir::Row, None, w, cx);
+            p.toggle_zoom(w, cx);
+            p.open_terminal(dir.clone(), None, w, cx);
+        });
+        draw(cx);
+        let (tab_a, p2, tab_b) = panel.read_with(cx, |p, _| {
+            assert!(p.tabs.groups[0].zoomed);
+            (
+                p.tabs.groups[0].id,
+                p.tabs.groups[0].panes[1],
+                p.tabs.groups[1].id,
+            )
+        });
+
+        // Simulate spring-load during a drag over zoomed Tab A, then cancel.
+        let tab_a_bounds = cx
+            .debug_bounds(Box::leak(format!("terminal-tab-{tab_a}").into_boxed_str()))
+            .unwrap();
+        let tab_b_bounds = cx
+            .debug_bounds(Box::leak(format!("terminal-tab-{tab_b}").into_boxed_str()))
+            .unwrap();
+        cx.simulate_mouse_down(
+            tab_b_bounds.center(),
+            MouseButton::Left,
+            gpui::Modifiers::none(),
+        );
+        cx.simulate_mouse_move(
+            gpui::point(tab_b_bounds.center().x - px(12.), tab_b_bounds.center().y),
+            Some(MouseButton::Left),
+            gpui::Modifiers::none(),
+        );
+        cx.simulate_mouse_move(
+            tab_a_bounds.center(),
+            Some(MouseButton::Left),
+            gpui::Modifiers::none(),
+        );
+        cx.executor().advance_clock(Duration::from_millis(260));
+        cx.run_until_parked();
+        draw(cx);
+        panel.read_with(cx, |p, _| {
+            assert_eq!(p.tabs.active, Some(tab_a));
+            assert!(
+                !p.tabs.groups[0].zoomed,
+                "zoomed target tab temporarily unzooms on spring-load so all panes are visible"
+            );
+        });
+
+        // Cancel drag via Escape -> restores Tab B as active and Tab A's zoomed state.
+        cx.simulate_keystrokes("escape");
+        draw(cx);
+        panel.read_with(cx, |p, _| {
+            assert_eq!(p.tabs.active, Some(tab_b));
+            assert!(
+                p.tabs.groups[0].zoomed,
+                "cancelling a drag must restore the target tab's zoomed state"
+            );
+            assert!(p.pane_drop.is_none());
+            assert!(p.tab_drop.is_none());
+        });
+
+        // Detach p2 at index 0 (before Tab A) -> lands at slot 0.
+        panel.update_in(cx, |p, w, cx| {
+            p.detach_pane_to_new_group_at_index(p2, Some(0), w, cx);
+        });
+        draw(cx);
+        panel.read_with(cx, |p, _| {
+            assert_eq!(p.tabs.groups.len(), 3);
+            assert_eq!(p.tabs.groups[0].panes, [p2]);
+            assert_eq!(p.tabs.groups[1].id, tab_a);
+            assert_eq!(p.tabs.groups[2].id, tab_b);
+        });
+
+        panel.update(cx, |p, cx| p.close_all(cx));
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn noop_adjacent_edge_does_not_reorder_and_multi_zoom_spring_load_restores_first(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (panel, _focus, cx) = beside(cx);
+        cx.simulate_resize(gpui::size(px(1000.), px(500.)));
+        let dir = std::env::temp_dir();
+        // Tab A (zoomed split), Tab B (zoomed split), Tab C (single pane, active).
+        panel.update_in(cx, |p, w, cx| {
+            p.open_terminal(dir.clone(), None, w, cx);
+            p.split(Dir::Row, None, w, cx);
+            p.toggle_zoom(w, cx);
+            p.open_terminal(dir.clone(), None, w, cx);
+            p.split(Dir::Row, None, w, cx);
+            p.toggle_zoom(w, cx);
+            p.open_terminal(dir.clone(), None, w, cx);
+        });
+        draw(cx);
+        let (tab_a, tab_b, tab_c) = panel.read_with(cx, |p, _| {
+            (
+                p.tabs.groups[0].id,
+                p.tabs.groups[1].id,
+                p.tabs.groups[2].id,
+            )
+        });
+
+        let bounds_of = |gid: u64, cx: &mut VisualTestContext| {
+            cx.debug_bounds(Box::leak(format!("terminal-tab-{gid}").into_boxed_str()))
+                .unwrap()
+        };
+
+        // 1. Drag Tab A (by its title, away from its split dots) onto the left 15% edge of Tab B
+        // (already left of Tab B -> no-op edge).
+        let a_b = bounds_of(tab_a, cx);
+        let b_b = bounds_of(tab_b, cx);
+        let a_title = gpui::point(a_b.left() + px(24.), a_b.center().y);
+        let b_left = gpui::point(b_b.left() + b_b.size.width * 0.15, b_b.center().y);
+        cx.simulate_mouse_down(a_title, MouseButton::Left, gpui::Modifiers::none());
+        cx.simulate_mouse_move(
+            gpui::point(a_title.x + px(12.), a_title.y),
+            Some(MouseButton::Left),
+            gpui::Modifiers::none(),
+        );
+        cx.simulate_mouse_move(b_left, Some(MouseButton::Left), gpui::Modifiers::none());
+        draw(cx);
+        panel.read_with(cx, |p, _| {
+            assert_eq!(
+                p.tab_drop, None,
+                "adjacent no-op edge must show no drop line"
+            );
+        });
+        cx.simulate_mouse_up(b_left, MouseButton::Left, gpui::Modifiers::none());
+        draw(cx);
+        panel.read_with(cx, |p, _| {
+            let ids: Vec<u64> = p.tabs.groups.iter().map(|g| g.id).collect();
+            assert_eq!(
+                ids,
+                [tab_a, tab_b, tab_c],
+                "dropping on an adjacent no-op edge must not reorder tabs"
+            );
+        });
+
+        // 2. Drag Tab C over zoomed Tab A (spring-loads & unzooms Tab A), then over zoomed Tab B
+        // (spring-loads & unzooms Tab B), and drop on Tab B -> Tab A must restore zoomed = true.
+        let a_b = bounds_of(tab_a, cx);
+        let b_b = bounds_of(tab_b, cx);
+        let c_b = bounds_of(tab_c, cx);
+        cx.simulate_mouse_down(c_b.center(), MouseButton::Left, gpui::Modifiers::none());
+        cx.simulate_mouse_move(
+            gpui::point(c_b.center().x - px(12.), c_b.center().y),
+            Some(MouseButton::Left),
+            gpui::Modifiers::none(),
+        );
+        cx.simulate_mouse_move(
+            a_b.center(),
+            Some(MouseButton::Left),
+            gpui::Modifiers::none(),
+        );
+        cx.executor().advance_clock(Duration::from_millis(260));
+        cx.run_until_parked();
+        draw(cx);
+        panel.read_with(cx, |p, _| {
+            assert!(
+                !p.tabs.groups[0].zoomed,
+                "Tab A unzoomed during spring-load"
+            );
+        });
+
+        cx.simulate_mouse_move(
+            b_b.center(),
+            Some(MouseButton::Left),
+            gpui::Modifiers::none(),
+        );
+        cx.executor().advance_clock(Duration::from_millis(260));
+        cx.run_until_parked();
+        draw(cx);
+        panel.read_with(cx, |p, _| {
+            assert!(
+                !p.tabs.groups[1].zoomed,
+                "Tab B unzoomed during spring-load"
+            );
+        });
+
+        cx.simulate_mouse_up(b_b.center(), MouseButton::Left, gpui::Modifiers::none());
+        draw(cx);
+        panel.read_with(cx, |p, _| {
+            assert_eq!(p.tabs.groups.len(), 2);
+            assert!(
+                p.tabs.groups[0].zoomed,
+                "Tab A must be re-zoomed when the drop lands on Tab B"
+            );
+            assert!(
+                !p.tabs.groups[1].zoomed,
+                "Tab B stays unzoomed because Tab C merged into it"
+            );
         });
 
         panel.update(cx, |p, cx| p.close_all(cx));

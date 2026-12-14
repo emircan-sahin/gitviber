@@ -78,6 +78,22 @@ pub fn drop_side(x: f32, y: f32, width: f32, height: f32) -> DropSide {
     }
 }
 
+/// Outer-edge band of a whole split viewport that targets a root-level split (full height or full
+/// width across all existing panes). Returns `None` when the pointer is inside the inner pane area.
+pub fn root_drop_side(x: f32, y: f32, width: f32, height: f32) -> Option<DropSide> {
+    if width < 120. || height < 80. || x < 0. || y < 0. || x > width || y > height {
+        return None;
+    }
+    let band_x = (width * 0.08).clamp(18., 36.);
+    let band_y = (height * 0.10).clamp(18., 36.);
+    let left = x;
+    let right = width - x;
+    let top = y;
+    let bottom = height - y;
+    let in_band = left <= band_x || right <= band_x || top <= band_y || bottom <= band_y;
+    in_band.then(|| drop_side(x, y, width, height))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct Rect {
     pub x: f64,
@@ -257,41 +273,62 @@ pub fn move_pane_within(
     Some(insert_pane(&without, target, pane, side))
 }
 
-/// Appends an entire layout tree `other` beside `into` along `dir` (used when merging two tabs).
-pub fn merge_layouts(into: &Layout, other: Layout, dir: Dir) -> Layout {
-    match into {
-        Layout::Split(s) if s.dir == dir => {
-            let n = s.children.len();
-            let incoming = match other {
-                Layout::Split(o) if o.dir == dir => o.children,
-                node => vec![node],
-            };
-            let m = incoming.len();
-            let total_n = n + m;
-            let share_each = 100. / total_n as f64;
-            let keep_share = share_each * n as f64;
-            let valid = s.sizes.len() == n && s.sizes.iter().all(|&x| x.is_finite() && x > 0.);
-            let total: f64 = if valid { s.sizes.iter().sum() } else { 0. };
-            let mut children = s.children.clone();
-            children.extend(incoming);
-            let mut sizes: Vec<f64> = if total > 0. && total.is_finite() {
-                s.sizes.iter().map(|&sz| sz / total * keep_share).collect()
-            } else {
-                vec![share_each; n]
-            };
-            sizes.extend(std::iter::repeat_n(share_each, m));
-            Layout::Split(Split {
-                dir,
-                children,
-                sizes,
-            })
-        }
-        _ => Layout::Split(Split {
-            dir,
-            children: vec![into.clone(), other],
-            sizes: vec![50., 50.],
-        }),
+/// Merges `other` onto `side` of `into` at the root level (full height for Left/Right, full width
+/// for Top/Bottom).
+pub fn merge_layouts_on_side(into: &Layout, other: Layout, side: DropSide) -> Layout {
+    match side {
+        DropSide::Right => merge_layouts(into, other, Dir::Row),
+        DropSide::Left => merge_layouts(&other, into.clone(), Dir::Row),
+        DropSide::Bottom => merge_layouts(into, other, Dir::Col),
+        DropSide::Top => merge_layouts(&other, into.clone(), Dir::Col),
     }
+}
+
+/// Moves `pane` inside the same layout tree to an outer root `side` (full height/width).
+/// Returns `None` if `pane` is absent or the only pane in `l`.
+pub fn move_pane_to_root(l: &Layout, pane: PaneId, side: DropSide) -> Option<Layout> {
+    let all = leaves(l);
+    if all.len() <= 1 || !all.contains(&pane) {
+        return None;
+    }
+    let without = remove_pane(l, pane)?;
+    Some(merge_layouts_on_side(&without, Layout::Pane(pane), side))
+}
+
+/// Appends an entire layout tree `other` beside `into` along `dir` (used when merging two tabs),
+/// flattening any child splits already running along `dir` so a split never nests the same axis.
+pub fn merge_layouts(into: &Layout, other: Layout, dir: Dir) -> Layout {
+    let unpack = |node: Layout| -> (Vec<Layout>, Vec<f64>) {
+        match node {
+            Layout::Split(s) if s.dir == dir => {
+                let n = s.children.len();
+                let valid = s.sizes.len() == n && s.sizes.iter().all(|&x| x.is_finite() && x > 0.);
+                let total: f64 = if valid { s.sizes.iter().sum() } else { 0. };
+                let sizes = if total > 0. && total.is_finite() {
+                    s.sizes.iter().map(|&sz| sz / total).collect()
+                } else {
+                    vec![1. / n.max(1) as f64; n]
+                };
+                (s.children, sizes)
+            }
+            leaf => (vec![leaf], vec![1.]),
+        }
+    };
+    let (mut left_children, left_weights) = unpack(into.clone());
+    let (right_children, right_weights) = unpack(other);
+    let n = left_children.len();
+    let m = right_children.len();
+    let total = (n + m).max(1) as f64;
+    let left_share = 100. * n as f64 / total;
+    let right_share = 100. * m as f64 / total;
+    left_children.extend(right_children);
+    let mut sizes: Vec<f64> = left_weights.into_iter().map(|w| w * left_share).collect();
+    sizes.extend(right_weights.into_iter().map(|w| w * right_share));
+    Layout::Split(Split {
+        dir,
+        children: left_children,
+        sizes,
+    })
 }
 
 /// `pane` right after `at` along `dir`. A split already going that way takes it as one more
@@ -989,5 +1026,35 @@ mod tests {
         assert_eq!(drop_side(195., 50., 200., 100.), DropSide::Right);
         assert_eq!(drop_side(100., 5., 200., 100.), DropSide::Top);
         assert_eq!(drop_side(100., 95., 200., 100.), DropSide::Bottom);
+
+        // root_drop_side activates only in the outer edge band of a large viewport.
+        assert_eq!(root_drop_side(10., 200., 800., 400.), Some(DropSide::Left));
+        assert_eq!(
+            root_drop_side(790., 200., 800., 400.),
+            Some(DropSide::Right)
+        );
+        assert_eq!(root_drop_side(400., 10., 800., 400.), Some(DropSide::Top));
+        assert_eq!(
+            root_drop_side(400., 390., 800., 400.),
+            Some(DropSide::Bottom)
+        );
+        assert_eq!(root_drop_side(400., 200., 800., 400.), None);
+        assert_eq!(root_drop_side(10., 10., 80., 60.), None);
+
+        // move_pane_to_root extracts a nested pane to a full-height/full-width outer edge.
+        let nested = split(
+            Dir::Row,
+            vec![p(1), split(Dir::Col, vec![p(2), p(3)], vec![50., 50.])],
+            vec![50., 50.],
+        );
+        assert_eq!(
+            shape(&move_pane_to_root(&nested, 3, DropSide::Left).unwrap()),
+            "Row(3,1,2)"
+        );
+        assert_eq!(
+            shape(&move_pane_to_root(&nested, 2, DropSide::Bottom).unwrap()),
+            "Col(Row(1,3),2)"
+        );
+        assert_eq!(move_pane_to_root(&p(1), 1, DropSide::Right), None);
     }
 }

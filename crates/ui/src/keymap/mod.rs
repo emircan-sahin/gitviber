@@ -666,6 +666,8 @@ mod tests {
             "terminal.dockRight",
             "terminal.dockLeft",
             "terminal.popOut",
+            "terminal.popOutPane",
+            "terminal.movePaneToNewTab",
             "tab.splitRight",
             "tab.splitDown",
             "tab.moveToPrimary",

@@ -1261,6 +1261,19 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.dock_tab_at(key, tab, to_secondary, None, window, cx);
+    }
+
+    /// Docks a live tab back into Primary or Secondary at an optional `index` (appends if `None`).
+    pub fn dock_tab_at(
+        &mut self,
+        key: SharedString,
+        tab: Tab,
+        to_secondary: Option<SplitAxis>,
+        index: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let entry = TabEntry {
             key: key.clone(),
             preview: false,
@@ -1276,7 +1289,10 @@ impl Workspace {
                 drop(self.tabs.take(&key, |t| t.hidden(app)));
             }
             self.split_axis = axis;
-            self.secondary_tabs.push_entry(entry);
+            match index {
+                Some(at) => self.secondary_tabs.insert_entry(at, entry),
+                None => self.secondary_tabs.push_entry(entry),
+            }
             self.ensure_secondary_built(&key, window, cx);
             self.note_shown(&key, cx);
             self.focus_secondary_active(window, cx);
@@ -1287,7 +1303,10 @@ impl Workspace {
                 let app: &App = cx;
                 drop(self.secondary_tabs.take(&key, |t| t.hidden(app)));
             }
-            self.tabs.push_entry(entry);
+            match index {
+                Some(at) => self.tabs.insert_entry(at, entry),
+                None => self.tabs.push_entry(entry),
+            }
             self.ensure_built(&key, window, cx);
             self.note_shown(&key, cx);
             self.focus_primary_active(window, cx);
@@ -1306,11 +1325,29 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.move_tab_to_secondary_at(key, axis, None, window, cx)
+    }
+
+    /// Moves the live tab under `key` into Secondary at `index` (or appends when `None`).
+    pub fn move_tab_to_secondary_at(
+        &mut self,
+        key: &str,
+        axis: Option<SplitAxis>,
+        index: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if let Some(axis) = axis {
             self.split_axis = axis;
         }
         if self.secondary_tabs.get(key).is_some() {
             let key = SharedString::from(key.to_string());
+            if let Some(to) = index
+                && let Some(from) = self.secondary_tabs.position(&key)
+            {
+                let clamped = to.min(self.secondary_tabs.len().saturating_sub(1));
+                self.secondary_tabs.move_tab(from, clamped);
+            }
             self.secondary_tabs.activate(&key);
             self.ensure_secondary_built(&key, window, cx);
             self.note_shown(&key, cx);
@@ -1327,12 +1364,34 @@ impl Workspace {
         if self.leave_maximized() {
             self.changed(WorkspaceEvent::LayoutChanged, cx);
         }
-        self.secondary_tabs.push_entry(entry);
+        match index {
+            Some(at) => self.secondary_tabs.insert_entry(at, entry),
+            None => self.secondary_tabs.push_entry(entry),
+        }
         self.ensure_secondary_built(&moved_key, window, cx);
         self.note_shown(&moved_key, cx);
         self.focus_secondary_active(window, cx);
         self.changed(WorkspaceEvent::LayoutChanged, cx);
         self.changed(WorkspaceEvent::TabsChanged, cx);
+        true
+    }
+
+    /// Splits `key` along `axis`. When `place_first` is true (dropped on the Left or Top edge),
+    /// swaps Primary and Secondary so the dragged tab lands on the Left/Top side.
+    pub fn split_tab_to_side(
+        &mut self,
+        key: &str,
+        axis: SplitAxis,
+        place_first: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.move_tab_to_secondary(key, Some(axis), window, cx) {
+            return false;
+        }
+        if place_first && !self.tabs.is_empty() && self.has_secondary() {
+            self.swap_center_panes(window, cx);
+        }
         true
     }
 
@@ -1344,8 +1403,32 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.move_tab_to_primary_at(key, None, window, cx)
+    }
+
+    /// Moves the live tab under `key` from Secondary into Primary at `index` (or appends when `None`).
+    pub fn move_tab_to_primary_at(
+        &mut self,
+        key: &str,
+        index: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.tabs.get(key).is_some() {
+            let mut moved = false;
+            if let Some(to) = index
+                && let Some(from) = self.tabs.position(key)
+            {
+                let clamped = to.min(self.tabs.len().saturating_sub(1));
+                if from != clamped {
+                    self.tabs.move_tab(from, clamped);
+                    moved = true;
+                }
+            }
             self.activate_tab(key, window, cx);
+            if moved {
+                self.changed(WorkspaceEvent::TabsChanged, cx);
+            }
             return true;
         }
         let app: &App = cx;
@@ -1353,7 +1436,10 @@ impl Workspace {
             return false;
         };
         let moved_key = entry.key.clone();
-        self.tabs.push_entry(entry);
+        match index {
+            Some(at) => self.tabs.insert_entry(at, entry),
+            None => self.tabs.push_entry(entry),
+        }
         self.ensure_built(&moved_key, window, cx);
         self.note_shown(&moved_key, cx);
         self.focus_primary_active(window, cx);
@@ -3446,6 +3532,44 @@ mod tests {
                 ws.open_project(root.clone(), window, cx);
                 assert_eq!(marks(ws), want);
             })
+        });
+    }
+
+    #[gpui_kit::test]
+    fn indexed_cross_strip_moves_and_left_side_split_preserve_order(cx: &mut TestAppContext) {
+        setup(cx);
+        let (host, cx) = cx.add_window_view(|_, cx| Host(cx.new(Workspace::new)));
+        let ws = host.read_with(cx, |h, _| h.0.clone());
+        let pkeys = |ws: &Workspace| -> Vec<String> {
+            ws.tabs().tabs().iter().map(|t| t.key.to_string()).collect()
+        };
+        let skeys = |ws: &Workspace| -> Vec<String> {
+            ws.secondary_tabs()
+                .tabs()
+                .iter()
+                .map(|t| t.key.to_string())
+                .collect()
+        };
+        cx.update(|window, cx| {
+            ws.update(cx, |ws, cx| {
+                for k in ["a", "b", "c", "d"] {
+                    ws.open_tab(k, false, |_, cx| cx.new(|_| Doc), window, cx);
+                }
+                // Split "d" onto the Left edge -> "d" lands in Primary (first), [a,b,c] in Secondary.
+                assert!(ws.split_tab_to_side("d", SplitAxis::Right, true, window, cx));
+                assert_eq!(pkeys(ws), ["d"]);
+                assert_eq!(skeys(ws), ["a", "b", "c"]);
+
+                // Move "c" from Secondary into Primary at index 0 -> ["c", "d"].
+                assert!(ws.move_tab_to_primary_at("c", Some(0), window, cx));
+                assert_eq!(pkeys(ws), ["c", "d"]);
+                assert_eq!(skeys(ws), ["a", "b"]);
+
+                // Move "d" from Primary into Secondary at index 1 -> ["a", "d", "b"].
+                assert!(ws.move_tab_to_secondary_at("d", None, Some(1), window, cx));
+                assert_eq!(pkeys(ws), ["c"]);
+                assert_eq!(skeys(ws), ["a", "d", "b"]);
+            });
         });
     }
 }

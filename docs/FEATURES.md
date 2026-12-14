@@ -172,11 +172,17 @@ reading.
   through them, and `⌘R` names one.
 - A split's tab shows a dot per pane in its agent's state, so an agent at work in another pane
   stays in sight; the active tab marks its focused pane dot with a steady accent halo and upward
-  caret pointer (click any dot to focus that pane, drag any individual dot or pane header to move
-  just that pane to another tab, split edge, or new tab—hovering over another tab spring-loads it
-  open—or right-click a dot for Move / Pop Out / Kill), hover the dots for a count ("2 agents
-  working, 1 waiting for you"), and past six panes they turn into a count per state. Zoomed to one
-  pane (`⇧⌘↵`), the toolbar shows which one it is.
+  caret pointer (click any dot to focus that pane, middle-click a dot or pane header to kill it,
+  drag any individual dot or pane header onto another tab's edge to detach at that exact slot or
+  onto its center / viewport edges—including outer root edges—to split, or right-click a dot for
+  Move / Pop Out / Kill). Dragging any terminal tab over another tab reorders on quick passes and
+  dwells (~220 ms) over the center to highlight for merge and spring-load the tab open so you can
+  merge straight back in without clicking it first; press `Esc` to cancel a drag and restore the
+  previous tab/zoom, double-click the empty tab strip tail for a new terminal, or drag any tab or
+  pane outside the window to tear it off into a pop-out window (and drag back over another window
+  to dock it). Hover the dots for a count ("2 agents working, 1 waiting for you"), and past six
+  panes they turn into a count per state. Zoomed to one pane (`⇧⌘↵`), the toolbar shows which one
+  it is.
 - Toggling the left or right sidebar (`⌘B` / `⌥⌘B`) while the terminal is maximized opens the
   sidebar beside the full-height terminal; focusing the code view or opening a file or diff tab
   exits maximize.
