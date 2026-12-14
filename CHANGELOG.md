@@ -6,6 +6,8 @@ on GitHub are its section below.
 
 ## [Unreleased]
 
+## [0.1.34] - 2026-12-14
+
 ### Added
 
 - **⌘+Hover (Ctrl+Hover on Linux) rich file & media previews in Terminal and Explorer.** Hold `⌘` (or `Ctrl` on Linux) and hover any file link in the terminal or any file row in the Explorer to preview it in a floating, window-snapped card without clicking: raster images, live animated GIF/WebP/APNG, SVGs, aspect- and file-size-aware video previews (AVFoundation poster + looping storyboard for videos up to 100 MB, instant poster keyframe for larger recordings on macOS), PDF first-page thumbnails, and short code/text snippets centered on `:line` targets — while suppressing the hold-⌘ shortcut overlay during preview.
@@ -1007,7 +1009,8 @@ with `.deb`, `.rpm` and AppImage builds for Linux.
   repository from the welcome screen.
 - Help → Show Logs and Copy Diagnostics for bug reports. No telemetry.
 
-[Unreleased]: https://github.com/emircan-sahin/gitviber/compare/v0.1.33...HEAD
+[Unreleased]: https://github.com/emircan-sahin/gitviber/compare/v0.1.34...HEAD
+[0.1.34]: https://github.com/emircan-sahin/gitviber/compare/v0.1.33...v0.1.34
 [0.1.33]: https://github.com/emircan-sahin/gitviber/compare/v0.1.32...v0.1.33
 [0.1.32]: https://github.com/emircan-sahin/gitviber/compare/v0.1.31...v0.1.32
 [0.1.31]: https://github.com/emircan-sahin/gitviber/compare/v0.1.30...v0.1.31
