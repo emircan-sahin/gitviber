@@ -36,6 +36,20 @@
   <true/>
   <key>NSHumanReadableCopyright</key>
   <string>© 2026 Emircan Sahin. GPL-3.0 License.</string>
+  <!-- Browser tabs open arbitrary HTTP/legacy-TLS pages (gov/university SSO, local dev servers)
+       like Safari while GitViber's own URLSession networking stays under strict ATS. -->
+  <key>NSAppTransportSecurity</key>
+  <dict>
+    <key>NSAllowsArbitraryLoadsInWebContent</key>
+    <true/>
+    <key>NSAllowsLocalNetworking</key>
+    <true/>
+  </dict>
+  <!-- Prevent TCC aborts when a page opened in the built-in browser requests WebRTC camera/mic. -->
+  <key>NSCameraUsageDescription</key>
+  <string>Web pages you open in GitViber's built-in browser may request camera access.</string>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Web pages you open in GitViber's built-in browser may request microphone access.</string>
   <!-- malloc reads this once, at start: a launch from Finder or the Dock gets it here, so the
        binary needn't start itself again with it (crates/core/src/malloc.rs). -->
   <key>LSEnvironment</key>

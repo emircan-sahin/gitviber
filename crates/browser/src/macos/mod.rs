@@ -64,18 +64,67 @@ use objc2_foundation::{
     NSUndoManager, NSURL, NSUUID,
 };
 use objc2_web_kit::{
-    WKAudiovisualMediaTypes, WKContentWorld, WKDownload, WKFrameInfo, WKNavigation,
-    WKNavigationAction, WKNavigationActionPolicy, WKNavigationDelegate, WKNavigationResponse,
-    WKNavigationResponsePolicy, WKNavigationType, WKOpenPanelParameters, WKScriptMessage,
-    WKScriptMessageHandler, WKUIDelegate, WKUserContentController, WKWebView,
-    WKWebViewConfiguration, WKWebsiteDataStore, WKWindowFeatures,
+    WKAudiovisualMediaTypes, WKContentMode, WKContentWorld, WKDownload, WKFrameInfo,
+    WKMediaCaptureType, WKNavigation, WKNavigationAction, WKNavigationActionPolicy,
+    WKNavigationDelegate, WKNavigationResponse, WKNavigationResponsePolicy, WKNavigationType,
+    WKOpenPanelParameters, WKPermissionDecision, WKScriptMessage, WKScriptMessageHandler,
+    WKSecurityOrigin, WKUIDelegate, WKUserContentController, WKWebView, WKWebViewConfiguration,
+    WKWebsiteDataStore, WKWindowFeatures,
 };
 use serde::Serialize;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use url::Url;
+
+/// Safari's version tag appended to WKWebView's default User-Agent so sites (Google/SSO/Cloudflare)
+/// recognize the browser as desktop Safari rather than an embedded WebView.
+fn safari_user_agent_suffix() -> &'static str {
+    static SUFFIX: OnceLock<String> = OnceLock::new();
+    SUFFIX.get_or_init(|| {
+        let ver = [
+            "/System/Cryptexes/App/System/Applications/Safari.app/Contents/Info.plist",
+            "/Applications/Safari.app/Contents/Info.plist",
+        ]
+        .iter()
+        .find_map(|p| {
+            std::fs::read_to_string(p)
+                .ok()
+                .and_then(|s| parse_safari_version(&s))
+        })
+        .unwrap_or_else(|| "18.5".to_string());
+        format!("Version/{ver} Safari/605.1.15")
+    })
+}
+
+/// Extracts `CFBundleShortVersionString` from Safari's XML Info.plist (e.g. `"18.5"`, `"27.2"`).
+fn parse_safari_version(plist: &str) -> Option<String> {
+    let (_, after) = plist.split_once("<key>CFBundleShortVersionString</key>")?;
+    let (_, value) = after.split_once("<string>")?;
+    let (value, _) = value.split_once("</string>")?;
+    let trimmed = value.trim();
+    (!trimmed.is_empty() && trimmed.chars().all(|c| c.is_ascii_digit() || c == '.'))
+        .then(|| trimmed.to_string())
+}
+
+/// True when a `blob:` URL originates from an `http:` or `https:` page (e.g. a generated PDF
+/// opened in a popup via `window.open(URL.createObjectURL(blob))`).
+pub(super) fn is_http_blob(url: &str) -> bool {
+    let Ok(parsed) = Url::parse(url) else {
+        return false;
+    };
+    if parsed.scheme() != "blob" {
+        return false;
+    }
+    Url::parse(parsed.path()).is_ok_and(|inner| matches!(inner.scheme(), "http" | "https"))
+}
+
+/// True when a `<a download>` link points to a client-generated `blob:` or `data:` payload.
+fn is_blob_or_data_download(url: &str, should_download: bool) -> bool {
+    should_download && Url::parse(url).is_ok_and(|u| matches!(u.scheme(), "blob" | "data"))
+}
 
 /// The browser's website data, apart from the app page's own (WebKit's default store), so
 /// clearing it can't touch the app's settings. A made-up id; macOS 14 keeps the store by it, so
@@ -738,11 +787,10 @@ define_class!(
             let url = url_text(unsafe { action.request().URL() });
             let main = unsafe { action.targetFrame() }.is_none_or(|f| unsafe { f.isMainFrame() });
             let clicked = unsafe { action.navigationType() } == WKNavigationType::LinkActivated;
+            let should_download = unsafe { action.shouldPerformDownload() };
             let decision = match policy(&url, main, clicked) {
                 // A link with `download` is saved (downloads.rs, user_downloads.rs).
-                Policy::Allow if unsafe { action.shouldPerformDownload() } => {
-                    WKNavigationActionPolicy::Download
-                }
+                Policy::Allow if should_download => WKNavigationActionPolicy::Download,
                 Policy::Allow => {
                     if clicked && main {
                         self.ivars().crashes.borrow_mut().sent();
@@ -752,6 +800,17 @@ define_class!(
                 Policy::External => {
                     open_external(&url);
                     WKNavigationActionPolicy::Cancel
+                }
+                // Client-generated PDFs / exports (`<a download href="blob:...">`) save cleanly
+                // without allowing top-level navigation to `blob:` / `data:` URLs.
+                Policy::Cancel if is_blob_or_data_download(&url, should_download) => {
+                    WKNavigationActionPolicy::Download
+                }
+                // A `window.open(URL.createObjectURL(pdfBlob))` popup from an http(s) page opens
+                // its generated PDF/document inside that popup tab without exposing top-level
+                // `blob:` navigation elsewhere.
+                Policy::Cancel if popups::is_popup(&self.ivars().id) && is_http_blob(&url) => {
+                    WKNavigationActionPolicy::Allow
                 }
                 Policy::Cancel => WKNavigationActionPolicy::Cancel,
             };
@@ -941,6 +1000,24 @@ define_class!(
                 return done.call((Retained::as_ptr(&text).cast_mut(),));
             }
             done.call((std::ptr::null_mut(),));
+        }
+
+        #[unsafe(method(webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:))]
+        fn media_capture_permission(
+            &self,
+            web: &WKWebView,
+            _origin: &WKSecurityOrigin,
+            _frame: &WKFrameInfo,
+            _kind: WKMediaCaptureType,
+            done: &DynBlock<dyn Fn(WKPermissionDecision)>,
+        ) {
+            // Never let background or autonomous agent tabs silently open camera/microphone.
+            let is_autonomous_agent =
+                agent::routed(&self.ivars().id) && !agent::strict(&self.ivars().id);
+            if is_autonomous_agent || !self.may_ask(web) {
+                return done.call((WKPermissionDecision::Deny,));
+            }
+            done.call((WKPermissionDecision::Prompt,));
         }
 
         /// An <input type=file>: the files an agent's `upload` gives, else the open panel, as a
@@ -1275,11 +1352,18 @@ pub fn create(
             dpr: can_set_dpr(&v.web),
         });
     }
+    // A popup's comes from WebKit with its opener (popups.rs), and WebKit loads its page.
+    let given = popups::given();
     // Where it parked, else where the tab says; the parked entry goes only once a view is made.
-    let parked_at = VIEWS.with_borrow(|r| r.parked(id).and_then(|p| web_page(&p.url).ok()));
-    let page = match parked_at {
-        Some(page) => page,
-        None => web_page(url)?,
+    // Popups carry their own request (including `blob:https://...` PDFs) that WebKit loads directly.
+    let page = if given.is_some() {
+        None
+    } else {
+        let parked_at = VIEWS.with_borrow(|r| r.parked(id).and_then(|p| web_page(&p.url).ok()));
+        Some(match parked_at {
+            Some(page) => page,
+            None => web_page(url)?,
+        })
     };
     let content = window_content(app)?;
     memory::watch();
@@ -1289,8 +1373,6 @@ pub fn create(
     let agent = agent::routed(id);
     // Background agent tabs (not opened strictly for the user via `--show`) stay lean on RAM/CPU.
     let background_agent = agent && !agent::strict(id);
-    // A popup's comes from WebKit with its opener (popups.rs), and WebKit loads its page.
-    let given = popups::given();
     let config = given
         .clone()
         .unwrap_or_else(|| unsafe { WKWebViewConfiguration::new(mtm) });
@@ -1299,6 +1381,15 @@ pub fn create(
         // A popup keeps WebKit's: it must be the opener's very object, or WebKit raises.
         if given.is_none() {
             config.setWebsiteDataStore(&store);
+            // Present as desktop Safari by default (`customUserAgent` still overrides for Device Mode).
+            config.setApplicationNameForUserAgent(Some(&NSString::from_str(
+                safari_user_agent_suffix(),
+            )));
+            if look.device.is_none() {
+                config
+                    .defaultWebpagePreferences()
+                    .setPreferredContentMode(WKContentMode::Desktop);
+            }
             if background_agent {
                 // Prevent background agent tabs from autoplaying heavy video/audio unprompted;
                 // explicit clicks still start playback and report `audio: playing`.
@@ -1322,6 +1413,10 @@ pub fn create(
         config.setUserContentController(&content);
         let preferences = config.preferences();
         preferences.setJavaScriptCanOpenWindowsAutomatically(false);
+        // Allow HTML5 Fullscreen API on visible tabs (video players, canvas demos).
+        if !background_agent {
+            preferences.setElementFullscreenEnabled(true);
+        }
         // As the app page's own (display.rs): WebKit's default halves a game's frames at 120Hz.
         // Offscreen agent tabs stay at WebKit's 60fps cap to save background CPU/GPU work.
         if !background_agent {
@@ -1352,6 +1447,9 @@ pub fn create(
         unsafe { msg_send![super(web), initWithFrame: NSRect::ZERO, configuration: &*config] };
     if available!(macos = 13.3) {
         unsafe { web.setInspectable(true) };
+    }
+    if !agent {
+        unsafe { web.setAllowsBackForwardNavigationGestures(true) };
     }
     web.setAutoresizingMask(
         NSAutoresizingMaskOptions::ViewWidthSizable | NSAutoresizingMaskOptions::ViewHeightSizable,
@@ -1386,7 +1484,7 @@ pub fn create(
         page_view::zoom_view(&web, &delegate, zoom);
     }
     page_view::show_as(id, &web, look.dark);
-    if given.is_none() {
+    if let Some(page) = page {
         load(&web, &page);
     }
     #[cfg(debug_assertions)]
@@ -1499,7 +1597,16 @@ pub fn set_agent(id: &str, ua: Option<&str>, device: Option<crate::Emulated>) ->
     if changed {
         unsafe {
             v.web
-                .setCustomUserAgent(ua.map(NSString::from_str).as_deref())
+                .setCustomUserAgent(ua.map(NSString::from_str).as_deref());
+            let mode = if device.is_some() {
+                WKContentMode::Recommended
+            } else {
+                WKContentMode::Desktop
+            };
+            v.web
+                .configuration()
+                .defaultWebpagePreferences()
+                .setPreferredContentMode(mode);
         };
     }
     if (page_tools::device(&v, device) || changed) && loadable(&url_text(unsafe { v.web.URL() })) {
@@ -2069,5 +2176,43 @@ mod tests {
         for no in ["javascript:alert(1)", "file:///etc/hosts", "not a url", ""] {
             assert!(web_page(no).is_err(), "{no}");
         }
+    }
+
+    #[test]
+    fn safari_version_parses_plist_and_builds_ua_suffix() {
+        let plist = "<dict><key>CFBundleShortVersionString</key><string>27.2</string></dict>";
+        assert_eq!(parse_safari_version(plist).as_deref(), Some("27.2"));
+        assert_eq!(
+            parse_safari_version(
+                "<dict><key>CFBundleShortVersionString</key><string>bad ver!</string></dict>"
+            ),
+            None
+        );
+        let suffix = safari_user_agent_suffix();
+        assert!(suffix.starts_with("Version/"), "{suffix}");
+        assert!(suffix.ends_with(" Safari/605.1.15"), "{suffix}");
+    }
+
+    #[test]
+    fn blob_and_data_downloads_only_allow_explicit_downloads() {
+        assert!(is_blob_or_data_download(
+            "blob:https://giris.turkiye.gov.tr/abc",
+            true
+        ));
+        assert!(is_blob_or_data_download(
+            "data:application/pdf;base64,AA==",
+            true
+        ));
+        assert!(!is_blob_or_data_download(
+            "blob:https://giris.turkiye.gov.tr/abc",
+            false
+        ));
+        assert!(!is_blob_or_data_download("file:///etc/hosts", true));
+        assert!(!is_blob_or_data_download("javascript:alert(1)", true));
+        assert!(is_http_blob("blob:https://turkiye.gov.tr/uuid-1"));
+        assert!(is_http_blob("blob:http://localhost:3000/uuid-2"));
+        assert!(!is_http_blob("blob:file:///etc/hosts"));
+        assert!(!is_http_blob("blob:null/uuid-3"));
+        assert!(!is_http_blob("https://turkiye.gov.tr/"));
     }
 }

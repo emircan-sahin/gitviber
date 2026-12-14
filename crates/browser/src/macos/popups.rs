@@ -37,6 +37,11 @@ pub(super) fn given() -> Option<Retained<WKWebViewConfiguration>> {
     GIVEN.take()
 }
 
+/// True when `id` is a popup tab opened via `window.open` / `target=_blank`.
+pub(super) fn is_popup(id: &str) -> bool {
+    POPUPS.with_borrow(|p| p.contains(id))
+}
+
 /// What becomes of a page's new window.
 pub(super) enum Popup {
     /// A tab of the opener's pane, with this view.
@@ -61,7 +66,7 @@ pub(super) fn open(
     } else {
         url
     };
-    if !loadable(&url) {
+    if !loadable(&url) && !super::is_http_blob(&url) {
         return Popup::InPlace;
     }
     let Some((pty, opener_name)) = agent::pane_of(&d.id) else {

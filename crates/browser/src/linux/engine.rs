@@ -813,10 +813,12 @@ unsafe fn adopt(
     if setup.muted {
         (api.webkit_web_view_set_is_muted)(web, 1);
     }
+    let default_ua = CString::new(DESKTOP_SAFARI_UA).ok();
     if let Some(ua) = setup
         .ua
         .as_ref()
         .and_then(|u| CString::new(u.as_str()).ok())
+        .or(default_ua)
     {
         (api.webkit_settings_set_user_agent)(settings, ua.as_ptr());
     }
@@ -930,10 +932,18 @@ pub fn zoom(id: u64, zoom: f64) {
     });
 }
 
+/// Desktop WebKit/Safari User-Agent used when Device Mode isn't active, so sites that reject
+/// bare embedded WebView UAs (SSO, Google, Cloudflare) recognize a standard desktop browser.
+const DESKTOP_SAFARI_UA: &str =
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.5 Safari/605.1.15";
+
 pub fn set_user_agent(id: u64, ua: Option<String>) {
     with_page(id, move |api, page| unsafe {
         let settings = (api.webkit_web_view_get_settings)(page.web);
-        match ua.and_then(|u| CString::new(u).ok()) {
+        match ua
+            .and_then(|u| CString::new(u).ok())
+            .or_else(|| CString::new(DESKTOP_SAFARI_UA).ok())
+        {
             Some(ua) => (api.webkit_settings_set_user_agent)(settings, ua.as_ptr()),
             None => (api.webkit_settings_set_user_agent)(settings, std::ptr::null()),
         }

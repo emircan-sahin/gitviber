@@ -343,7 +343,7 @@ fn placeholder(
     t: &AppTheme,
     title: impl Into<SharedString>,
     detail: Option<SharedString>,
-    action: Option<Button>,
+    action: Option<AnyElement>,
 ) -> AnyElement {
     v_flex()
         .size_full()
@@ -1586,6 +1586,7 @@ impl BrowserTab {
                     .small()
                     .label("Open in your browser")
                     .on_click(move |_, _, _| drop(gitviber_core::launch::open_url(&url)))
+                    .into_any_element()
             });
             return area
                 .child(placeholder(
@@ -1597,18 +1598,39 @@ impl BrowserTab {
                 .into_any_element();
         }
         if let Some(f) = failed {
-            let url = f.url.clone();
-            let retry = Button::new("try-again")
-                .outline()
-                .small()
-                .label("Try Again")
-                .on_click(cx.listener(move |this, _, window, cx| this.open_url(&url, window, cx)));
+            let retry_url = f.url.clone();
+            let external_url = f.url.clone();
+            let actions = h_flex()
+                .gap_2()
+                .items_center()
+                .child(
+                    Button::new("try-again")
+                        .outline()
+                        .small()
+                        .label("Try Again")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_url(&retry_url, window, cx)
+                        })),
+                )
+                .when(crate::loadable(&f.url) && f.url != BLANK, |d| {
+                    d.child(
+                        Button::new("failed-open-external")
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(IconName::ExternalLink))
+                            .label("Open in System Browser")
+                            .on_click(move |_, _, _| {
+                                drop(gitviber_core::launch::open_url(&external_url));
+                            }),
+                    )
+                })
+                .into_any_element();
             return area
                 .child(placeholder(
                     t,
                     format!("Can't open {}", page_label(&f.url)),
                     Some(f.message.into()),
-                    Some(retry),
+                    Some(actions),
                 ))
                 .into_any_element();
         }
