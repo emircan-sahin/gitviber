@@ -231,6 +231,7 @@ pub struct Fonts {
     /// A multiple of the code font size.
     pub code_line_height: f32,
     pub terminal: SharedString,
+    pub terminal_weight: FontWeight,
     pub terminal_size: Pixels,
 }
 
@@ -546,6 +547,7 @@ fn resolve_fonts(s: &Settings, cx: &mut App) -> Fonts {
         code_size: px(s.code_font_size),
         code_line_height: s.line_height,
         terminal,
+        terminal_weight: FontWeight(s.terminal_font_weight as f32),
         terminal_size: px(s.terminal_font_size),
     }
 }
@@ -983,6 +985,7 @@ mod tests {
             code_size: px(13.5),
             code_line_height: 1.6,
             terminal: "Menlo".into(),
+            terminal_weight: FontWeight::NORMAL,
             terminal_size: px(13.),
         }
     }

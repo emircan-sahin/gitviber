@@ -42,7 +42,9 @@ pub const LONG_COMMAND_SECONDS: &[u32] = &[5, 10, 30, 60, 300];
 pub const DIM_LEVELS: &[u32] = &[0, 10, 20, 35, 50];
 /// Lines of history each terminal keeps.
 pub const SCROLLBACK_LINES: &[u32] = &[1_000, 10_000, 50_000, 100_000];
-pub const TERMINAL_LINE_HEIGHTS: &[f32] = &[1.0, 1.1, 1.2, 1.3];
+pub const TERMINAL_LINE_HEIGHTS: &[f32] = &[1.0, 1.1, 1.2, 1.3, 1.4];
+/// Minimum WCAG contrast ratio enforced on terminal foregrounds; 1.0 disables adjustment (Ghostty's default).
+pub const TERMINAL_MINIMUM_CONTRASTS: &[f32] = &[1.0, 1.5, 3.0, 4.5];
 /// Browser tabs out of sight whose pages stay alive; the rest park.
 pub const BROWSER_LIVE_HIDDEN: &[u32] = &[0, 1, 2, 3, 4];
 /// Minutes a browser tab's page stays alive out of sight; 0 is until the cap parks it.
@@ -117,6 +119,35 @@ string_enum!(
         Custom = "Custom",
     }
 );
+string_enum!(
+    /// Terminal color palette: follow the app theme or pick a standalone Ghostty-style theme.
+    TerminalColorTheme {
+        App = "app",
+        Ghostty = "ghostty",
+        GruberDarker = "gruber-darker",
+        TokyoNight = "tokyo-night",
+        CatppuccinMocha = "catppuccin-mocha",
+        Nord = "nord",
+        RosePine = "rose-pine",
+        SolarizedDark = "solarized-dark",
+    }
+);
+
+impl TerminalColorTheme {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::App => "Follow app theme",
+            Self::Ghostty => "Ghostty",
+            Self::GruberDarker => "Gruber Darker",
+            Self::TokyoNight => "Tokyo Night",
+            Self::CatppuccinMocha => "Catppuccin Mocha",
+            Self::Nord => "Nord",
+            Self::RosePine => "Rosé Pine",
+            Self::SolarizedDark => "Solarized Dark",
+        }
+    }
+}
+
 string_enum!(
     /// Where URLs clicked in a terminal open by default.
     OpenLinksIn {
@@ -551,6 +582,7 @@ via_serde!(
     Appearance,
     CodeFont,
     TerminalFont,
+    TerminalColorTheme,
     UiFont,
     ReadingFont,
     MarkdownWidth,
@@ -722,9 +754,15 @@ settings! {
     custom_terminal_font: String = String::new(),
     /// Its own, as in terminal apps: the terminal wants a bigger size than the dense diffs.
     terminal_font_size: f32 = DEFAULT_TERMINAL_FONT_SIZE,
-    /// One of TERMINAL_LINE_HEIGHTS. 1, not 1.2: at 1.2 a pane had a sixth fewer rows, and Claude
-    /// Code drops its usage lines, then its header, below ~16 rows.
-    terminal_line_height: f32 = 1.0,
+    /// One of CODE_FONT_WEIGHTS. Defaults to 400 (Regular) like Ghostty so regular and bold stay distinct.
+    terminal_font_weight: u16 = 400,
+    /// One of TERMINAL_LINE_HEIGHTS. Defaults to 1.2 so prose, lists and tables breathe cleanly.
+    terminal_line_height: f32 = 1.2,
+    terminal_theme: TerminalColorTheme = TerminalColorTheme::App,
+    /// Shift bold ANSI 0..7 colors to bright 8..15. Off by default, matching Ghostty's `bold-color`.
+    terminal_bold_is_bright: bool = false,
+    /// One of TERMINAL_MINIMUM_CONTRASTS. 1.0 (off, Ghostty's default) keeps muted borders and dim output intact.
+    terminal_minimum_contrast: f32 = 1.0,
     terminal_cursor: TerminalCursor = TerminalCursor::Block,
     terminal_cursor_blink: bool = true,
     /// One of SCROLLBACK_LINES.
@@ -859,6 +897,11 @@ impl Settings {
         }
         let weights: Vec<u16> = CODE_FONT_WEIGHTS.iter().map(|w| w.0).collect();
         one_of(&mut self.code_font_weight, &weights, d.code_font_weight);
+        one_of(
+            &mut self.terminal_font_weight,
+            &weights,
+            d.terminal_font_weight,
+        );
         let weights: Vec<u16> = UI_FONT_WEIGHTS.iter().map(|w| w.0).collect();
         one_of(&mut self.ui_font_weight, &weights, d.ui_font_weight);
         self.code_font_size = clamp_half(
@@ -913,6 +956,11 @@ impl Settings {
             &mut self.terminal_line_height,
             TERMINAL_LINE_HEIGHTS,
             d.terminal_line_height,
+        );
+        one_of(
+            &mut self.terminal_minimum_contrast,
+            TERMINAL_MINIMUM_CONTRASTS,
+            d.terminal_minimum_contrast,
         );
         one_of(
             &mut self.terminal_scrollback,

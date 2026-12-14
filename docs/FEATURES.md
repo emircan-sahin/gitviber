@@ -66,6 +66,12 @@ live terminal or tab back into the main window.
 Panes support inline terminal images via the Kitty Graphics Protocol and iTerm2 `OSC 1337` (with
 real cell/window pixel dimensions), so image previews render directly inside Codex CLI, Claude
 Code, `kitten icat`, `viu`, `yazi`, and `chafa`.
+Settings → Terminal lets you tune terminal typography and colors independently of the editor:
+font family, size, weight (Regular by default, paired with true Bold), line height (`1.0`–`1.4`,
+default `1.2`), standalone Ghostty-style color presets (`Ghostty`, `Gruber Darker`, `Tokyo Night`,
+`Catppuccin Mocha`, `Nord`, `Rosé Pine`, `Solarized Dark`, or `Follow app theme` with a calm
+low-glare ANSI palette), **Brighten bold text** (off by default), and **Minimum contrast** (off by
+default).
 
 ### Knowing when an agent needs you
 

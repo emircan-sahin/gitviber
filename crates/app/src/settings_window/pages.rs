@@ -3,6 +3,7 @@
 
 use gitviber_core::notifications::Permission;
 use gitviber_refs::names::thousands;
+use gitviber_terminal::{lift_contrast, theme_from as terminal_theme_from};
 use gitviber_ui::actions::browser as browser_cmds;
 use gitviber_ui::keymap::IS_MAC;
 use gitviber_ui::settings::*;
@@ -384,14 +385,14 @@ pub fn parse_sample() -> SyntaxHighlighter {
     h
 }
 
-/// The code or terminal font as set, on a sample; the code in the syntax theme in use.
-fn sample(text: &'static str, terminal: bool, w: Option<&SettingsWindow>, cx: &App) -> Row {
+/// The code font as set, on a sample in the syntax theme in use.
+fn sample(text: &'static str, w: Option<&SettingsWindow>, cx: &App) -> Row {
     let colors = w.and_then(|w| w.sample.as_ref()).map(|h| {
         let theme = gitviber_ui::theme::syntax::current(cx);
         let styles = h.styles(&(0..text.len()), &*theme);
         (theme.style.editor_foreground, styles)
     });
-    Row::custom(move |_, cx| sample_text(text, terminal, colors.clone(), cx))
+    Row::custom(move |_, cx| sample_text(text, colors.clone(), cx))
 }
 
 type Colors = (
@@ -399,18 +400,9 @@ type Colors = (
     Vec<(std::ops::Range<usize>, gpui_kit::HighlightStyle)>,
 );
 
-fn sample_text(text: &'static str, terminal: bool, colors: Option<Colors>, cx: &App) -> AnyElement {
+fn sample_text(text: &'static str, colors: Option<Colors>, cx: &App) -> AnyElement {
     let t = cx.app_theme();
     let s = Settings::get(cx);
-    let (family, size, height) = if terminal {
-        (
-            t.fonts.terminal.clone(),
-            t.fonts.terminal_size,
-            s.terminal_line_height,
-        )
-    } else {
-        (t.fonts.code.clone(), t.fonts.code_size, s.line_height)
-    };
     div()
         .w_full()
         .px_3()
@@ -419,10 +411,10 @@ fn sample_text(text: &'static str, terminal: bool, colors: Option<Colors>, cx: &
         .border_1()
         .border_color(t.border)
         .bg(t.code(t.background))
-        .font_family(family)
+        .font_family(t.fonts.code.clone())
         .font_weight(t.fonts.code_weight)
-        .text_size(size)
-        .line_height(size * height)
+        .text_size(t.fonts.code_size)
+        .line_height(t.fonts.code_size * s.line_height)
         .map(|d| match colors {
             Some((fg, styles)) => d
                 .text_color(fg.unwrap_or(t.foreground))
@@ -475,7 +467,7 @@ pub fn editor(w: &SettingsWindow, cx: &App) -> Page {
         segmented(
             "code-weight",
             "Font weight",
-            "The code view, diffs and the terminal. Bold text stays bolder.",
+            "The code view and diffs. Bold text stays bolder.",
             CODE_FONT_WEIGHTS
                 .iter()
                 .map(|(w, l)| (w.to_string(), l.to_string()))
@@ -504,9 +496,7 @@ pub fn editor(w: &SettingsWindow, cx: &App) -> Page {
     let dark = cx.app_theme().dark;
     let in_use = |on: bool| if on { " The preview shows it." } else { "" };
     Page::new().groups([
-        Group::new()
-            .plain()
-            .item(sample(CODE_SAMPLE, false, Some(w), cx)),
+        Group::new().plain().item(sample(CODE_SAMPLE, Some(w), cx)),
         // Each appearance keeps its own syntax theme, so switching back restores it.
         Group::new().title("Code colors").items([
             choice(
@@ -647,7 +637,85 @@ pub fn diff() -> Page {
     ]))
 }
 
-const TERMINAL_SAMPLE: &str = "~/project main ❯ git status --short\n M src/app.ts\n?? notes.md";
+fn terminal_preview(cx: &App) -> AnyElement {
+    let t = cx.app_theme();
+    let s = Settings::get(cx);
+    let term = terminal_theme_from(s, t);
+    let w = t.fonts.terminal_weight.0;
+    let bold_w = gpui_kit::FontWeight(if w <= 400. {
+        (w + 300.).min(900.)
+    } else {
+        (w + 200.).min(900.)
+    });
+    let adj = |c: gpui_kit::Hsla| lift_contrast(c, term.background, s.terminal_minimum_contrast);
+    let fg = adj(term.foreground);
+    let bold_blue = adj(if s.terminal_bold_is_bright {
+        term.ansi[12]
+    } else {
+        term.ansi[4]
+    });
+    let blue = adj(term.ansi[4]);
+    let green = adj(term.ansi[2]);
+    let muted = adj(term.ansi[8]);
+    let text = concat!(
+        "• Build: packages/shared · tests passed\n",
+        "  Module           │ Role\n",
+        "  ─────────────────┼────────────────────\n",
+        "  packages/shared  │ Core rules & types"
+    );
+    let mut styles = Vec::new();
+    let mut push = |needle: &str, color: Option<gpui_kit::Hsla>, bold: bool| {
+        if let Some(start) = text.find(needle) {
+            styles.push((
+                start..start + needle.len(),
+                gpui_kit::HighlightStyle {
+                    color,
+                    font_weight: bold.then_some(bold_w),
+                    ..Default::default()
+                },
+            ));
+        }
+    };
+    push("Build:", Some(fg), true);
+    push("packages/shared", Some(bold_blue), true);
+    push("tests passed", Some(green), false);
+    push("│", Some(muted), false);
+    push("─────────────────┼────────────────────", Some(muted), false);
+    if let Some(pos) = text.rfind("packages/shared") {
+        styles.push((
+            pos..pos + "packages/shared".len(),
+            gpui_kit::HighlightStyle {
+                color: Some(blue),
+                ..Default::default()
+            },
+        ));
+    }
+    if let Some(pos) = text.rfind('│') {
+        styles.push((
+            pos..pos + '│'.len_utf8(),
+            gpui_kit::HighlightStyle {
+                color: Some(muted),
+                ..Default::default()
+            },
+        ));
+    }
+    styles.sort_by_key(|(r, _)| r.start);
+    div()
+        .w_full()
+        .px_3()
+        .py_2p5()
+        .rounded(px(6.))
+        .border_1()
+        .border_color(t.border)
+        .bg(term.background)
+        .text_color(fg)
+        .font_family(t.fonts.terminal.clone())
+        .font_weight(t.fonts.terminal_weight)
+        .text_size(t.fonts.terminal_size)
+        .line_height(t.fonts.terminal_size * (s.terminal_line_height * 1.2))
+        .child(StyledText::new(text).with_highlights(styles))
+        .into_any_element()
+}
 
 pub fn terminal(cx: &App) -> Page {
     let s = Settings::get(cx);
@@ -667,7 +735,7 @@ pub fn terminal(cx: &App) -> Page {
         .collect();
     let mut font = vec![font_choice(
         "Font",
-        "Same as editor follows the code font. The font weight is the editor's.",
+        "Same as editor follows the code font.",
         fonts,
         |v, cx| match TerminalFont::parse(v)? {
             TerminalFont::Editor => Some(cx.app_theme().fonts.code.clone()),
@@ -708,14 +776,61 @@ pub fn terminal(cx: &App) -> Page {
             TERMINAL_FONT_MAX,
         ),
         segmented(
+            "terminal-weight",
+            "Font weight",
+            "Regular keeps normal text light so bold stands out clearly, as in Ghostty.",
+            CODE_FONT_WEIGHTS
+                .iter()
+                .map(|(w, l)| (w.to_string(), l.to_string()))
+                .collect(),
+            |s| s.terminal_font_weight.to_string(),
+            |s, v| s.terminal_font_weight = v.parse().unwrap_or(s.terminal_font_weight),
+        ),
+        segmented(
             "terminal-line-height",
             "Line height",
-            "Taller lines fit fewer rows in a pane.",
+            "1.2 leaves room between prose, lists and tables; taller lines fit fewer rows.",
             options(TERMINAL_LINE_HEIGHTS, |h| format!("{h:.1}")),
             |s| s.terminal_line_height.to_string(),
             |s, v| s.terminal_line_height = v.parse().unwrap_or(s.terminal_line_height),
         ),
     ]);
+    let color_themes: Vec<(String, String)> = TerminalColorTheme::ALL
+        .iter()
+        .map(|th| (th.as_str().to_string(), th.label().to_string()))
+        .collect();
+    let colors = vec![
+        choice(
+            "Theme",
+            "Follow app theme uses a calm ANSI palette matched to the app, or pick a standalone \
+             preset such as Ghostty or Gruber Darker.",
+            color_themes,
+            |s| s.terminal_theme.as_str().into(),
+            |s, v| s.terminal_theme = TerminalColorTheme::parse(v).unwrap_or(s.terminal_theme),
+        ),
+        switch(
+            "Brighten bold text",
+            "Shift bold ANSI colors to their bright variants. Off matches Ghostty: bold uses the \
+             bold font weight without changing color.",
+            |s| s.terminal_bold_is_bright,
+            |s, v| s.terminal_bold_is_bright = v,
+        ),
+        segmented(
+            "terminal-min-contrast",
+            "Minimum contrast",
+            "Lift low-contrast foreground colors so they stay readable. Off matches Ghostty and \
+             keeps muted borders and dim output as emitted.",
+            options(TERMINAL_MINIMUM_CONTRASTS, |r| {
+                if *r <= 1.0 {
+                    "Off".into()
+                } else {
+                    format!("{r:.1}")
+                }
+            }),
+            |s| s.terminal_minimum_contrast.to_string(),
+            |s, v| s.terminal_minimum_contrast = v.parse().unwrap_or(s.terminal_minimum_contrast),
+        ),
+    ];
     let mut shell = vec![
         switch(
             "Shell integration",
@@ -774,8 +889,9 @@ pub fn terminal(cx: &App) -> Page {
     Page::new().groups([
         Group::new()
             .plain()
-            .item(sample(TERMINAL_SAMPLE, true, None, cx)),
+            .item(Row::custom(|_, cx| terminal_preview(cx))),
         Group::new().title("Font").items(font),
+        Group::new().title("Colors").items(colors),
         Group::new().title("Cursor").items([
             segmented(
                 "cursor",

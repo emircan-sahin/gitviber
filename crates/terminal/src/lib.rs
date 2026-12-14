@@ -49,8 +49,9 @@ mod vt;
 
 pub use config::{
     CursorStyle, DEFAULT_FONT_SIZE, FONT_MAX, FONT_MIN, LINE_HEIGHTS, OptionAsMeta,
-    SCROLLBACK_LINES, TerminalConfig, TerminalTheme, ansi_colors,
+    SCROLLBACK_LINES, TerminalConfig, TerminalPalette, TerminalTheme, ansi_colors, preset_palette,
 };
+pub use element::lift_contrast;
 pub use find::FindOptions;
 pub use marks::{CommandEnd, end_text, end_title, format_duration, short_command};
 pub use pane::{FindResult, PaneEvent, TerminalPane};

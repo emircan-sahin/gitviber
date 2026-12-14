@@ -24,7 +24,9 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 
-use crate::config::{CursorStyle, OptionAsMeta, TerminalConfig, TerminalTheme, ansi_colors};
+use crate::config::{
+    CursorStyle, OptionAsMeta, TerminalConfig, TerminalTheme, ansi_colors, preset_palette,
+};
 use crate::find::FindOptions;
 use crate::layout::{self, Dir, Direction, Layout, PaneId, Rect};
 use crate::linkhost::LinkSite;
@@ -552,8 +554,9 @@ pub fn config_from(s: &Settings, t: &AppTheme) -> TerminalConfig {
     TerminalConfig {
         font_family: t.fonts.terminal.clone(),
         font_size: f32::from(t.fonts.terminal_size),
-        font_weight: t.fonts.code_weight.0,
+        font_weight: t.fonts.terminal_weight.0,
         line_height: s.terminal_line_height,
+        bold_is_bright: s.terminal_bold_is_bright,
         cursor: match s.terminal_cursor {
             TerminalCursor::Block => CursorStyle::Block,
             TerminalCursor::Bar => CursorStyle::Bar,
@@ -573,16 +576,43 @@ pub fn config_from(s: &Settings, t: &AppTheme) -> TerminalConfig {
     }
 }
 
-/// The terminal's colors from the app's theme: its surfaces and accent, the theme's ANSI set.
-pub fn theme_from(t: &AppTheme) -> TerminalTheme {
+/// The terminal's colors from Settings and the app's theme: standalone preset when chosen,
+/// otherwise the app's surfaces and ANSI set.
+pub fn theme_from(s: &Settings, t: &AppTheme) -> TerminalTheme {
+    let (background, foreground, cursor, cursor_text, selection, ansi) =
+        match preset_palette(s.terminal_theme.as_str()) {
+            Some(p) => {
+                let bg = match t.glass {
+                    Some(g) if g.terminal => p.background.opacity(g.code),
+                    _ => p.background,
+                };
+                (
+                    bg,
+                    p.foreground,
+                    p.cursor,
+                    p.cursor_text,
+                    p.selection,
+                    p.ansi,
+                )
+            }
+            None => (
+                t.terminal_background(),
+                t.foreground,
+                t.primary,
+                t.background,
+                t.primary.opacity(0x55 as f32 / 255.),
+                ansi_colors(t.id.as_str(), t.dark),
+            ),
+        };
     TerminalTheme {
-        background: t.terminal_background(),
-        foreground: t.foreground,
-        cursor: t.primary,
-        cursor_text: t.background,
-        selection: t.primary.opacity(0x55 as f32 / 255.),
-        ansi: ansi_colors(t.id.as_str(), t.dark),
+        background,
+        foreground,
+        cursor,
+        cursor_text,
+        selection,
+        ansi,
         panel: t.panel,
+        chrome_foreground: t.foreground,
         elevated: t.elevated,
         hover: t.hover,
         active: t.active,
@@ -595,7 +625,7 @@ pub fn theme_from(t: &AppTheme) -> TerminalTheme {
         destructive: t.destructive,
         find_match: t.find_match,
         find_current: t.find_current,
-        minimum_contrast: 4.5,
+        minimum_contrast: s.terminal_minimum_contrast,
     }
 }
 
@@ -1150,7 +1180,7 @@ impl TerminalPanel {
             .unwrap_or_default();
         let (config, theme) = (
             config_from(Settings::get(cx), cx.app_theme()),
-            theme_from(cx.app_theme()),
+            theme_from(Settings::get(cx), cx.app_theme()),
         );
         let mut this = Self::new(gitviber_ui::core(cx), root, config, theme, window, cx);
         this.home = project.is_none().then(|| this.root.clone());
@@ -1362,7 +1392,7 @@ impl TerminalPanel {
     fn sync_look(&mut self, cx: &mut Context<Self>) {
         let (config, theme) = (
             config_from(Settings::get(cx), cx.app_theme()),
-            theme_from(cx.app_theme()),
+            theme_from(Settings::get(cx), cx.app_theme()),
         );
         self.set_config(config, cx);
         self.set_theme(theme, cx);
@@ -3159,7 +3189,7 @@ impl TerminalPanel {
                 d.bg(t.panel)
                     .border_b_1()
                     .text_color(t.muted_foreground)
-                    .hover(|s| s.bg(t.hover).text_color(t.foreground))
+                    .hover(|s| s.bg(t.hover).text_color(t.chrome_foreground))
             })
             .when(active, |d| {
                 d.child(
@@ -3440,7 +3470,13 @@ impl TerminalPanel {
                     .rounded_sm()
                     .cursor_pointer()
                     .text_color(t.subtle)
-                    .hover(|s| s.bg(t.active).text_color(t.foreground))
+                    .hover(|s| {
+                        s.bg(t.active).text_color(if active {
+                            t.foreground
+                        } else {
+                            t.chrome_foreground
+                        })
+                    })
                     .when(!active, |d| {
                         d.invisible().group_hover("terminal-tab", |s| s.visible())
                     })
@@ -3581,7 +3617,7 @@ impl TerminalPanel {
                                 .px_3()
                                 .py_1()
                                 .text_size(px(13.))
-                                .text_color(t.foreground)
+                                .text_color(t.chrome_foreground)
                                 .child(format!("{n} / {}", order.len())),
                         )
                 });
@@ -4133,7 +4169,7 @@ impl TerminalPanel {
                     .whitespace_nowrap()
                     .truncate()
                     .text_color(if focused {
-                        t.foreground
+                        t.chrome_foreground
                     } else {
                         t.muted_foreground
                     })
@@ -4391,7 +4427,7 @@ impl Render for TerminalPanel {
                 .justify_center()
                 .gap_2()
                 .text_size(px(12.))
-                .text_color(t.muted_foreground)
+                .text_color(t.foreground.opacity(0.65))
                 .child("No terminal in this worktree")
                 .child(
                     Button::new("empty-new")

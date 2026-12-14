@@ -203,14 +203,26 @@ fn rect(x0: f32, y0: f32, x1: f32, y1: f32) -> Bounds<Pixels> {
 /// Paints `g` in `cell` (whose width is one cell, or two for a wide one) in `color`.
 pub fn paint(g: Glyph, cell: Bounds<Pixels>, color: Hsla, font_size: f32, window: &mut Window) {
     let scale = window.scale_factor();
-    let (x0, y0) = (f32::from(cell.origin.x), f32::from(cell.origin.y));
-    let (w, h) = (f32::from(cell.size.width), f32::from(cell.size.height));
-    let (x1, y1) = (x0 + w, y0 + h);
-    // A light line a device pixel or more, as the font's own would be at this size.
+    // Snap all four cell edges to device pixels so adjacent box-drawing cells join seamlessly.
+    let x0 = snap(f32::from(cell.origin.x), scale);
+    let y0 = snap(f32::from(cell.origin.y), scale);
+    let x1 = snap(f32::from(cell.origin.x) + f32::from(cell.size.width), scale);
+    let y1 = snap(
+        f32::from(cell.origin.y) + f32::from(cell.size.height),
+        scale,
+    );
+    let (w, h) = (x1 - x0, y1 - y0);
+    // A light line an exact integer number of device pixels, matching font stroke weight.
     let light = snap((font_size / 13.).max(1. / scale), scale).max(1. / scale);
     let thick = |weight: u8| if weight == 2 { light * 2. } else { light };
     let cx = snap(x0 + w / 2. - light / 2., scale) + light / 2.;
     let cy = snap(y0 + h / 2. - light / 2., scale) + light / 2.;
+    // Pixel-aligned band `[lo, hi]` for a light or heavy stroke centered on `center`.
+    let band = |center: f32, weight: u8| {
+        let th = thick(weight);
+        let lo = snap(center - th / 2., scale);
+        (lo, lo + th)
+    };
     let mut paint_rect = |r: Bounds<Pixels>, color: Hsla| window.paint_quad(fill(r, color));
     match g {
         Glyph::Lines(arms) => {
@@ -248,12 +260,19 @@ pub fn paint(g: Glyph, cell: Bounds<Pixels>, color: Hsla, font_size: f32, window
                     p(x0, below.0, cx + reach(down, up, vh), below.1);
                 }
                 0 => {}
-                w => p(
-                    x0,
-                    cy - thick(w) / 2.,
-                    if double_v { cx - 0.5 * t } else { cx + vh },
-                    cy + thick(w) / 2.,
-                ),
+                w => {
+                    let (by0, by1) = band(cy, w);
+                    p(
+                        x0,
+                        by0,
+                        if double_v {
+                            cx - 0.5 * t
+                        } else {
+                            snap(cx + vh, scale)
+                        },
+                        by1,
+                    );
+                }
             }
             match right {
                 3 => {
@@ -261,12 +280,19 @@ pub fn paint(g: Glyph, cell: Bounds<Pixels>, color: Hsla, font_size: f32, window
                     p(cx - reach(down, up, vh), below.0, x1, below.1);
                 }
                 0 => {}
-                w => p(
-                    if double_v { cx + 0.5 * t } else { cx - vh },
-                    cy - thick(w) / 2.,
-                    x1,
-                    cy + thick(w) / 2.,
-                ),
+                w => {
+                    let (by0, by1) = band(cy, w);
+                    p(
+                        if double_v {
+                            cx + 0.5 * t
+                        } else {
+                            snap(cx - vh, scale)
+                        },
+                        by0,
+                        x1,
+                        by1,
+                    );
+                }
             }
             match up {
                 3 => {
@@ -274,12 +300,19 @@ pub fn paint(g: Glyph, cell: Bounds<Pixels>, color: Hsla, font_size: f32, window
                     p(rightside.0, y0, rightside.1, cy + reach(right, left, hh));
                 }
                 0 => {}
-                w => p(
-                    cx - thick(w) / 2.,
-                    y0,
-                    cx + thick(w) / 2.,
-                    if double_h { cy - 0.5 * t } else { cy + hh },
-                ),
+                w => {
+                    let (bx0, bx1) = band(cx, w);
+                    p(
+                        bx0,
+                        y0,
+                        bx1,
+                        if double_h {
+                            cy - 0.5 * t
+                        } else {
+                            snap(cy + hh, scale)
+                        },
+                    );
+                }
             }
             match down {
                 3 => {
@@ -287,26 +320,34 @@ pub fn paint(g: Glyph, cell: Bounds<Pixels>, color: Hsla, font_size: f32, window
                     p(rightside.0, cy - reach(right, left, hh), rightside.1, y1);
                 }
                 0 => {}
-                w => p(
-                    cx - thick(w) / 2.,
-                    if double_h { cy + 0.5 * t } else { cy - hh },
-                    cx + thick(w) / 2.,
-                    y1,
-                ),
+                w => {
+                    let (bx0, bx1) = band(cx, w);
+                    p(
+                        bx0,
+                        if double_h {
+                            cy + 0.5 * t
+                        } else {
+                            snap(cy - hh, scale)
+                        },
+                        bx1,
+                        y1,
+                    );
+                }
             }
         }
         Glyph::Dashes(count, weight, horizontal) => {
-            let t = thick(weight);
             let n = count as f32;
             let (len, along) = if horizontal { (w, x0) } else { (h, y0) };
             let step = len / n;
+            let (by0, by1) = band(cy, weight);
+            let (bx0, bx1) = band(cx, weight);
             for i in 0..count {
                 let a = snap(along + step * i as f32 + step * 0.15, scale);
                 let b = snap(along + step * (i as f32 + 1.) - step * 0.15, scale);
                 let r = if horizontal {
-                    rect(a, cy - t / 2., b, cy + t / 2.)
+                    rect(a, by0, b, by1)
                 } else {
-                    rect(cx - t / 2., a, cx + t / 2., b)
+                    rect(bx0, a, bx1, b)
                 };
                 paint_rect(r, color);
             }
@@ -368,23 +409,28 @@ pub fn paint(g: Glyph, cell: Bounds<Pixels>, color: Hsla, font_size: f32, window
                     },
                 ),
             };
-            window.with_content_mask(Some(gpui::ContentMask { bounds: cell }), |window| {
-                window.paint_quad(quad(
-                    bounds,
-                    radii,
-                    gpui::transparent_black(),
-                    borders,
-                    color,
-                    gpui::BorderStyle::Solid,
-                ));
-            });
+            window.with_content_mask(
+                Some(gpui::ContentMask {
+                    bounds: rect(x0, y0, x1, y1),
+                }),
+                |window| {
+                    window.paint_quad(quad(
+                        bounds,
+                        radii,
+                        gpui::transparent_black(),
+                        borders,
+                        color,
+                        gpui::BorderStyle::Solid,
+                    ));
+                },
+            );
         }
         Glyph::Block(l, t, r, b) => {
             let fx = |e: u8| snap(x0 + w * e as f32 / 8., scale);
             let fy = |e: u8| snap(y0 + h * e as f32 / 8., scale);
             paint_rect(rect(fx(l), fy(t), fx(r), fy(b)), color);
         }
-        Glyph::Shade(alpha) => paint_rect(cell, color.opacity(alpha)),
+        Glyph::Shade(alpha) => paint_rect(rect(x0, y0, x1, y1), color.opacity(alpha)),
         Glyph::Quadrants(bits) => {
             let mx = snap(x0 + w / 2., scale);
             let my = snap(y0 + h / 2., scale);

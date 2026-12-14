@@ -28,7 +28,7 @@ pub const FONT_MIN: f32 = 8.;
 pub const FONT_MAX: f32 = 32.;
 /// `SCROLLBACK_LINES`: the history each terminal keeps.
 pub const SCROLLBACK_LINES: [usize; 4] = [1_000, 10_000, 50_000, 100_000];
-pub const LINE_HEIGHTS: [f32; 4] = [1., 1.1, 1.2, 1.3];
+pub const LINE_HEIGHTS: [f32; 5] = [1., 1.1, 1.2, 1.3, 1.4];
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TerminalConfig {
@@ -36,10 +36,12 @@ pub struct TerminalConfig {
     pub font_family: SharedString,
     /// `terminalFontSize`, FONT_MIN to FONT_MAX.
     pub font_size: f32,
-    /// `codeFontWeight`; bold is two steps above it.
+    /// `terminalFontWeight`; Regular (400) jumps to Bold (700), heavier weights step two levels up.
     pub font_weight: f32,
     /// `terminalLineHeight`, one of LINE_HEIGHTS.
     pub line_height: f32,
+    /// Shift bold ANSI 0..7 colors to bright 8..15 (`bold-color = bright` in Ghostty; off by default).
+    pub bold_is_bright: bool,
     /// `terminalCursor`, `terminalCursorBlink`.
     pub cursor: CursorStyle,
     pub cursor_blink: bool,
@@ -65,7 +67,8 @@ impl Default for TerminalConfig {
             },
             font_size: DEFAULT_FONT_SIZE,
             font_weight: 400.,
-            line_height: 1.,
+            line_height: 1.2,
+            bold_is_bright: false,
             cursor: CursorStyle::Block,
             cursor_blink: true,
             scrollback: 10_000,
@@ -116,6 +119,7 @@ pub struct TerminalTheme {
     pub ansi: [Hsla; 16],
     /// The panel's chrome: tabs, headers, toolbar.
     pub panel: Hsla,
+    pub chrome_foreground: Hsla,
     pub elevated: Hsla,
     pub hover: Hsla,
     pub active: Hsla,
@@ -144,9 +148,11 @@ pub fn hex(s: &str) -> Hsla {
     rgba.into()
 }
 
+/// Ghostty's default dark ANSI palette (Tomorrow Night): calm, low-glare slate/sage accents
+/// instead of saturated primaries.
 const ANSI_DARK: [&str; 16] = [
-    "#3a3a3e", "#f47067", "#57d17a", "#e2b84c", "#4a9ff5", "#b392f0", "#56c8d8", "#d4d4d8",
-    "#6c6c73", "#ff8a80", "#7ee29a", "#f0cf74", "#74b6f7", "#c9b0f5", "#7fdbe6", "#ffffff",
+    "#1d1f21", "#cc6666", "#b5bd68", "#f0c674", "#81a2be", "#b294bb", "#8abeb7", "#c5c8c6",
+    "#666666", "#d54e53", "#b9ca4a", "#e7c547", "#7aa6da", "#c397d8", "#70c0b1", "#eaeaea",
 ];
 const ANSI_LIGHT: [&str; 16] = [
     "#1d1d1f", "#cf222e", "#1a7f37", "#9a6700", "#0969da", "#8250df", "#1b7c83", "#6e7781",
@@ -154,12 +160,27 @@ const ANSI_LIGHT: [&str; 16] = [
 ];
 const SOLARIZED: (&str, &str) = (
     "#073642 #dc322f #859900 #b58900 #268bd2 #d33682 #2aa198 #eee8d5",
-    "#002b36 #cb4b16 #586e75 #657b83 #839496 #6c71c4 #93a1a1 #fdf6e3",
+    "#586e75 #cb4b16 #586e75 #657b83 #839496 #6c71c4 #93a1a1 #fdf6e3",
 );
+
+/// Standalone color palette for a Ghostty-style terminal theme preset.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TerminalPalette {
+    pub background: Hsla,
+    pub foreground: Hsla,
+    pub cursor: Hsla,
+    pub cursor_text: Hsla,
+    pub selection: Hsla,
+    pub ansi: [Hsla; 16],
+}
 
 /// Each named theme's own terminal colors, else the dark or light set.
 fn theme_ansi(theme: &str) -> Option<(&'static str, &'static str)> {
     Some(match theme {
+        "gruber-darker" => (
+            "#181818 #ff0a36 #42dc00 #ffdb00 #92a7cb #a095cb #90aa9e #e4e4e4",
+            "#54494e #ff3851 #42dc00 #ffdb00 #92a7cb #afafda #90aa9e #f5f5f5",
+        ),
         "nord" => (
             "#3b4252 #bf616a #a3be8c #ebcb8b #81a1c1 #b48ead #88c0d0 #e5e9f0",
             "#4c566a #bf616a #a3be8c #ebcb8b #81a1c1 #b48ead #8fbcbb #eceff4",
@@ -169,8 +190,8 @@ fn theme_ansi(theme: &str) -> Option<(&'static str, &'static str)> {
             "#585b70 #f37799 #89d88b #ebd391 #74a8fc #f2aede #6bd7ca #bac2de",
         ),
         "tokyo-night" => (
-            "#363b54 #f7768e #73daca #e0af68 #7aa2f7 #bb9af7 #7dcfff #787c99",
-            "#363b54 #f7768e #73daca #e0af68 #7aa2f7 #bb9af7 #7dcfff #acb0d0",
+            "#15161e #f7768e #9ece6a #e0af68 #7aa2f7 #bb9af7 #7dcfff #a9b1d6",
+            "#414868 #f7768e #9ece6a #e0af68 #7aa2f7 #bb9af7 #7dcfff #c0caf5",
         ),
         "rose-pine" => (
             "#26233a #eb6f92 #31748f #f6c177 #9ccfd8 #c4a7e7 #ebbcba #e0def4",
@@ -186,6 +207,77 @@ fn theme_ansi(theme: &str) -> Option<(&'static str, &'static str)> {
             "#797593 #b4637a #286983 #ea9d34 #56949f #907aa9 #d7827e #575279",
         ),
         _ => return None,
+    })
+}
+
+/// Full terminal color palette for standalone presets (`TerminalColorTheme` other than `App`).
+pub fn preset_palette(id: &str) -> Option<TerminalPalette> {
+    let (bg, fg, cursor, cursor_text, selection, ansi_id) = match id {
+        "ghostty" => (
+            "#282c34",
+            "#e4e4e4",
+            "#c5c8c6",
+            "#282c34",
+            "#3e4451aa",
+            "ghostty",
+        ),
+        "gruber-darker" => (
+            "#181818",
+            "#e4e4e4",
+            "#ffdb00",
+            "#181818",
+            "#54494eaa",
+            "gruber-darker",
+        ),
+        "tokyo-night" => (
+            "#1a1b26",
+            "#c0caf5",
+            "#c0caf5",
+            "#15161e",
+            "#33467caa",
+            "tokyo-night",
+        ),
+        "catppuccin-mocha" => (
+            "#1e1e2e",
+            "#cdd6f4",
+            "#f5e0dc",
+            "#1e1e2e",
+            "#585b7088",
+            "catppuccin-mocha",
+        ),
+        "nord" => (
+            "#2e3440",
+            "#d8dee9",
+            "#d8dee9",
+            "#2e3440",
+            "#4c566aaa",
+            "nord",
+        ),
+        "rose-pine" => (
+            "#191724",
+            "#e0def4",
+            "#524f67",
+            "#e0def4",
+            "#403d52aa",
+            "rose-pine",
+        ),
+        "solarized-dark" => (
+            "#002b36",
+            "#839496",
+            "#93a1a1",
+            "#002b36",
+            "#073642cc",
+            "solarized-dark",
+        ),
+        _ => return None,
+    };
+    Some(TerminalPalette {
+        background: hex(bg),
+        foreground: hex(fg),
+        cursor: hex(cursor),
+        cursor_text: hex(cursor_text),
+        selection: hex(selection),
+        ansi: ansi_colors(ansi_id, true),
     })
 }
 
@@ -224,6 +316,7 @@ impl TerminalTheme {
             selection: hex("#4a9ff555"),
             ansi: ansi_colors("dark", true),
             panel: hex("#131314"),
+            chrome_foreground: hex("#ececee"),
             elevated: hex("#1e1e20"),
             hover: hex("#ffffff12"),
             active: hex("#ffffff17"),
@@ -236,7 +329,7 @@ impl TerminalTheme {
             destructive: hex("#f47067"),
             find_match: hex("#ea5c0054"),
             find_current: hex("#ea5c00a8"),
-            minimum_contrast: 4.5,
+            minimum_contrast: 1.0,
         }
     }
 
@@ -250,6 +343,7 @@ impl TerminalTheme {
             selection: hex("#0969da55"),
             ansi: ansi_colors("light", false),
             panel: hex("#f8f8f9"),
+            chrome_foreground: hex("#1d1d1f"),
             elevated: hex("#ffffff"),
             hover: hex("#0000000b"),
             active: hex("#00000012"),
@@ -262,7 +356,7 @@ impl TerminalTheme {
             destructive: hex("#cf222e"),
             find_match: hex("#ea5c0054"),
             find_current: hex("#ea5c00a8"),
-            minimum_contrast: 4.5,
+            minimum_contrast: 1.0,
         }
     }
 }
@@ -275,5 +369,37 @@ pub(crate) fn to_rgb(c: Hsla) -> alacritty_terminal::vte::ansi::Rgb {
         r: byte(r),
         g: byte(g),
         b: byte(b),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ghostty_and_gruber_darker_presets_match_expected_colors() {
+        let ghostty = preset_palette("ghostty").expect("ghostty preset");
+        assert_eq!(ghostty.background, hex("#282c34"));
+        assert_eq!(ghostty.ansi[4], hex("#81a2be"));
+        assert_eq!(ghostty.ansi[6], hex("#8abeb7"));
+
+        let gruber = preset_palette("gruber-darker").expect("gruber-darker preset");
+        assert_eq!(gruber.background, hex("#181818"));
+        assert_eq!(gruber.foreground, hex("#e4e4e4"));
+        assert_eq!(gruber.cursor, hex("#ffdb00"));
+        assert_eq!(gruber.ansi[4], hex("#92a7cb"));
+        assert_eq!(gruber.ansi[6], hex("#90aa9e"));
+
+        assert!(preset_palette("app").is_none());
+    }
+
+    #[test]
+    fn defaults_match_ghostty_readability() {
+        let cfg = TerminalConfig::default();
+        assert_eq!(cfg.font_weight, 400.);
+        assert_eq!(cfg.line_height, 1.2);
+        assert!(!cfg.bold_is_bright);
+        assert_eq!(TerminalTheme::dark().minimum_contrast, 1.0);
+        assert_eq!(TerminalTheme::light().minimum_contrast, 1.0);
     }
 }

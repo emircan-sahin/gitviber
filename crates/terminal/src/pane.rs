@@ -90,9 +90,9 @@ pub(crate) fn row_shift(frac: f32, cell_h: Pixels, scale: f32) -> Pixels {
 
 /// The pane's padding: the left one holds the command marks.
 pub(crate) const PAD_LEFT: f32 = 12.;
-pub(crate) const PAD_TOP: f32 = 8.;
-pub(crate) const PAD_RIGHT: f32 = 10.;
-pub(crate) const PAD_BOTTOM: f32 = 4.;
+pub(crate) const PAD_TOP: f32 = 10.;
+pub(crate) const PAD_RIGHT: f32 = 12.;
+pub(crate) const PAD_BOTTOM: f32 = 8.;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum PaneEvent {
@@ -548,6 +548,7 @@ impl TerminalPane {
             || config.font_size != self.config.font_size
             || config.line_height != self.config.line_height
             || config.font_weight != self.config.font_weight
+            || config.bold_is_bright != self.config.bold_is_bright
         {
             self.cache.borrow_mut().clear();
         }
@@ -1924,7 +1925,7 @@ impl Render for TerminalPane {
             .and_then(|(id, b)| Some((self.mark_title(id)?, b)));
         let elevated = self.theme.elevated;
         let border = self.theme.border_strong;
-        let fg = self.theme.foreground;
+        let fg = self.theme.chrome_foreground;
         let overlays = self.link_overlays(window.scale_factor(), cx);
         div()
             .id(("terminal-pane", self.id))
@@ -2104,7 +2105,7 @@ impl TerminalPane {
                 .border_1()
                 .border_color(t.border_strong)
                 .bg(t.elevated)
-                .text_color(t.foreground)
+                .text_color(t.chrome_foreground)
                 .text_size(px(11.5))
                 .whitespace_nowrap()
                 .children(

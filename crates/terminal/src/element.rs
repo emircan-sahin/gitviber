@@ -101,6 +101,9 @@ pub(crate) struct Frame {
     link: Vec<Bounds<Pixels>>,
     link_color: Hsla,
     font_size: f32,
+    baseline: Pixels,
+    descent: Pixels,
+    x_height: Pixels,
     /// Where the rows show: between rows, the grid's own height, so the rows slide under its edges.
     clip: Bounds<Pixels>,
 }
@@ -168,6 +171,7 @@ struct Palette<'a> {
     theme: &'a TerminalTheme,
     /// A program's own colors, copied: rows are shaped after the terminal's lock is let go.
     colors: Colors,
+    bold_is_bright: bool,
 }
 
 impl Palette<'_> {
@@ -213,7 +217,7 @@ impl Palette<'_> {
     /// A cell's text and background colors after bold, dim, inverse and hidden.
     fn cell(&self, cell: &Cell) -> (Hsla, Hsla, bool) {
         let bold = cell.flags.contains(Flags::BOLD);
-        let mut fg = self.color(cell.fg, bold);
+        let mut fg = self.color(cell.fg, bold && self.bold_is_bright);
         let mut bg = self.color(cell.bg, false);
         let mut default_bg = cell.bg == Color::Named(NamedColor::Background);
         if cell.flags.contains(Flags::INVERSE) {
@@ -223,7 +227,7 @@ impl Palette<'_> {
         if cell.flags.contains(Flags::DIM) {
             fg = fg.opacity(0.5);
         } else {
-            fg = contrast(fg, bg, self.theme.minimum_contrast);
+            fg = lift_contrast(fg, bg, self.theme.minimum_contrast);
         }
         (fg, bg, default_bg)
     }
@@ -245,9 +249,8 @@ fn ratio(a: f32, b: f32) -> f32 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
-/// `fg` moved toward white or black until it reads on `bg` at `min`: a theme's dim colors
-/// (Solarized Dark's bright black is its background) are lifted so autosuggestions show.
-fn contrast(fg: Hsla, bg: Hsla, min: f32) -> Hsla {
+/// `fg` moved toward white or black by the smallest lightness shift that reaches `min` contrast.
+pub fn lift_contrast(fg: Hsla, bg: Hsla, min: f32) -> Hsla {
     if min <= 1. || fg.a < 1. {
         return fg;
     }
@@ -255,15 +258,29 @@ fn contrast(fg: Hsla, bg: Hsla, min: f32) -> Hsla {
     if ratio(luminance(fg), lb) >= min {
         return fg;
     }
-    let toward = if lb < 0.5 { 1. } else { 0. };
-    let mut out = fg;
-    for step in 1..=10 {
-        out.l = fg.l + (toward - fg.l) * step as f32 / 10.;
-        if ratio(luminance(out), lb) >= min {
-            break;
+    let toward = if ratio(1., lb) >= ratio(0., lb) {
+        1.
+    } else {
+        0.
+    };
+    let mut lo = 0.0_f32;
+    let mut hi = 1.0_f32;
+    let mut best = fg;
+    for _ in 0..12 {
+        let mid = (lo + hi) * 0.5;
+        let mut cand = fg;
+        cand.l = fg.l + (toward - fg.l) * mid;
+        if ratio(luminance(cand), lb) >= min {
+            best = cand;
+            hi = mid;
+        } else {
+            lo = mid;
         }
     }
-    out
+    if ratio(luminance(best), lb) < min {
+        best.l = toward;
+    }
+    best
 }
 
 struct Fonts {
@@ -284,8 +301,13 @@ impl Fonts {
             weight: FontWeight(w),
             style,
         };
-        // Bold stays two steps above whatever the text is, so it still stands out at Semibold.
-        let bold = (weight + 200.).min(900.);
+        // Regular (400) jumps to true Bold (700) for clear typographic contrast like Ghostty;
+        // heavier base weights stay two steps below bold so it still stands out at Semibold.
+        let bold = if weight <= 400. {
+            (weight + 300.).min(900.)
+        } else {
+            (weight + 200.).min(900.)
+        };
         Fonts {
             regular: font(weight, FontStyle::Normal),
             bold: font(bold, FontStyle::Normal),
@@ -355,36 +377,39 @@ fn build_row(
                 _ => shape.backgrounds.push((col, col + width, bg)),
             }
         }
-        let deco = if cell.flags.contains(Flags::STRIKEOUT) {
-            Some(Deco::Strike)
-        } else {
-            None
-        };
-        let under = if cell.flags.contains(Flags::DOUBLE_UNDERLINE) {
-            Some(Deco::Double)
-        } else if cell.flags.contains(Flags::UNDERCURL) {
-            Some(Deco::Curl)
-        } else if cell.flags.contains(Flags::DOTTED_UNDERLINE) {
-            Some(Deco::Dotted)
-        } else if cell.flags.contains(Flags::DASHED_UNDERLINE) {
-            Some(Deco::Dashed)
-        } else if cell.flags.contains(Flags::UNDERLINE) {
-            Some(Deco::Under)
-        } else {
-            None
-        };
-        for d in [under, deco].into_iter().flatten() {
-            let color = match (d, cell.underline_color()) {
-                (Deco::Strike, _) | (_, None) => fg,
-                (_, Some(c)) => palette.color(c, false),
+        let hidden = cell.flags.contains(Flags::HIDDEN);
+        if !hidden {
+            let deco = if cell.flags.contains(Flags::STRIKEOUT) {
+                Some(Deco::Strike)
+            } else {
+                None
             };
-            match shape.decorations.iter_mut().rev().find(|x| x.2 == d) {
-                Some((_, end, _, c)) if *end == col && *c == color => *end = col + width,
-                _ => shape.decorations.push((col, col + width, d, color)),
+            let under = if cell.flags.contains(Flags::DOUBLE_UNDERLINE) {
+                Some(Deco::Double)
+            } else if cell.flags.contains(Flags::UNDERCURL) {
+                Some(Deco::Curl)
+            } else if cell.flags.contains(Flags::DOTTED_UNDERLINE) {
+                Some(Deco::Dotted)
+            } else if cell.flags.contains(Flags::DASHED_UNDERLINE) {
+                Some(Deco::Dashed)
+            } else if cell.flags.contains(Flags::UNDERLINE) {
+                Some(Deco::Under)
+            } else {
+                None
+            };
+            for d in [under, deco].into_iter().flatten() {
+                let color = match (d, cell.underline_color()) {
+                    (Deco::Strike, _) | (_, None) => fg,
+                    (_, Some(c)) => palette.color(c, false),
+                };
+                match shape.decorations.iter_mut().rev().find(|x| x.2 == d) {
+                    Some((_, end, _, c)) if *end == col && *c == color => *end = col + width,
+                    _ => shape.decorations.push((col, col + width, d, color)),
+                }
             }
         }
         let c = cell.c;
-        let blank = c == ' ' || c == '\t' || cell.flags.contains(Flags::HIDDEN);
+        let blank = c == ' ' || c == '\t' || hidden;
         // Anything else is shaped alone, as wide cells are: gpui puts a line's glyphs a cell
         // apart by count, and a narrow fallback glyph (Cyrillic і, Thai), a split vowel (Bengali)
         // or a right-to-left word reordered moved the rest of the line off its cells.
@@ -537,12 +562,19 @@ impl Element for TerminalElement {
             .unwrap_or(font_size * 0.6);
         let ascent = f32::from(ts.ascent(font_id, font_size));
         let descent = f32::from(ts.descent(font_id, font_size)).abs();
+        let x_height = ts.x_height(font_id, font_size);
+        let snap = |v: f32| (v * scale).round() / scale;
         let cell_w = px((f32::from(advance) * scale).round().max(1.) / scale);
+        // Round to nearest device pixel (Ghostty's Metrics.calc) and center the shared baseline.
         let cell_h = px(((ascent + descent) * config.line_height * scale)
-            .ceil()
+            .round()
             .max(1.)
             / scale);
-        let origin = bounds.origin + point(px(PAD_LEFT), px(PAD_TOP));
+        let baseline = px(snap((f32::from(cell_h) - (ascent + descent)) / 2. + ascent));
+        let origin = point(
+            px(snap(f32::from(bounds.origin.x) + PAD_LEFT)),
+            px(snap(f32::from(bounds.origin.y) + PAD_TOP)),
+        );
         let room_w = f32::from(bounds.size.width) - PAD_LEFT - PAD_RIGHT;
         let room_h = f32::from(bounds.size.height) - PAD_TOP - PAD_BOTTOM;
         let metrics = Metrics {
@@ -588,6 +620,7 @@ impl Element for TerminalElement {
         let palette = Palette {
             theme: &theme,
             colors: *term.colors(),
+            bold_is_bright: config.bold_is_bright,
         };
 
         // The shapes depend on the font, the cell size, grid width, scale, and palette changes.
@@ -595,6 +628,9 @@ impl Element for TerminalElement {
         let mut mix = |v: u64| key = (key ^ v).wrapping_mul(0x100000001b3);
         mix(f32::from(cell_w).to_bits() as u64);
         mix(config.font_size.to_bits() as u64);
+        mix(config.font_weight.to_bits() as u64);
+        mix(config.line_height.to_bits() as u64);
+        mix(config.bold_is_bright as u64);
         mix(scale.to_bits() as u64);
         mix(cols as u64);
         for i in 0..alacritty_terminal::term::color::COUNT {
@@ -702,16 +738,18 @@ impl Element for TerminalElement {
                 }
             }
         }
+        let link_t = stroke_thickness(config.font_size, scale);
         let link: Vec<Bounds<Pixels>> = pane
             .hovered_link()
             .map(|link| {
                 link.spans(cols)
                     .filter(|s| on_screen(s.0) && s.2 > s.1)
                     .map(|(l, from, to)| {
-                        let y = top + cell_h * (l + offset) as f32 + cell_h - px(2.);
+                        let row_y = top + cell_h * (l + offset) as f32;
+                        let y = underline_y(row_y, cell_h, baseline, px(descent), link_t, scale);
                         Bounds::new(
                             point(origin.x + cell_w * from as f32, y),
-                            size(cell_w * (to - from) as f32, px(1.)),
+                            size(cell_w * (to - from) as f32, link_t),
                         )
                     })
                     .collect()
@@ -764,15 +802,17 @@ impl Element for TerminalElement {
             });
         }
 
+        let default_fg = palette.named(NamedColor::Foreground);
+        let default_bg = palette.named(NamedColor::Background);
         let preedit = pane.ime.as_ref().filter(|t| !t.is_empty()).map(|text| {
             let run = TextRun {
                 len: text.len(),
                 font: fonts.regular.clone(),
-                color: theme.foreground,
-                background_color: Some(theme.background),
+                color: default_fg,
+                background_color: Some(default_bg),
                 underline: Some(gpui::UnderlineStyle {
                     thickness: px(1.),
-                    color: Some(theme.foreground),
+                    color: Some(default_fg),
                     wavy: false,
                 }),
                 strikethrough: None,
@@ -877,20 +917,23 @@ impl Element for TerminalElement {
         Frame {
             hitbox,
             metrics,
-            background: theme.background,
+            background: default_bg,
             rows,
             behind_images,
             front_images,
             highlights,
             cursor,
-            cursor_color: theme.cursor,
+            cursor_color: palette.named(NamedColor::Cursor),
             marks,
             preedit,
             scrollbar,
             takes_mouse,
             link,
-            link_color: theme.foreground,
+            link_color: default_fg,
             font_size: config.font_size,
+            baseline,
+            descent: px(descent),
+            x_height,
             clip,
         }
     }
@@ -948,10 +991,15 @@ impl Element for TerminalElement {
                     false,
                 );
             }
+            let paint_aligned =
+                |line: &ShapedLine, x: Pixels, y: Pixels, window: &mut Window, cx: &mut App| {
+                    let seg_baseline = (ch - line.ascent - line.descent) / 2. + line.ascent;
+                    let at = point(x, y + (frame.baseline - seg_baseline));
+                    let _ = line.paint(at, ch, TextAlign::Left, None, window, cx);
+                };
             for (y, row) in &frame.rows {
                 for (col, line) in &row.texts {
-                    let at = point(m.origin.x + cw * *col as f32, *y);
-                    let _ = line.paint(at, ch, TextAlign::Left, None, window, cx);
+                    paint_aligned(line, m.origin.x + cw * *col as f32, *y, window, cx);
                 }
                 for &(col, width, glyph, color) in &row.boxes {
                     let cell = Bounds::new(
@@ -967,6 +1015,10 @@ impl Element for TerminalElement {
                         cw * (to - from) as f32,
                         *y,
                         ch,
+                        frame.font_size,
+                        frame.baseline,
+                        frame.descent,
+                        frame.x_height,
                         color,
                         window,
                     );
@@ -987,7 +1039,7 @@ impl Element for TerminalElement {
                 match c.shape {
                     CursorShape::Block => {
                         if let Some(text) = &c.text {
-                            let _ = text.paint(b.origin, ch, TextAlign::Left, None, window, cx);
+                            paint_aligned(text, b.origin.x, b.origin.y, window, cx);
                         }
                     }
                     CursorShape::Beam => window.paint_quad(fill(
@@ -1009,7 +1061,7 @@ impl Element for TerminalElement {
             }
             if let Some((b, line)) = &frame.preedit {
                 window.paint_quad(fill(*b, frame.background));
-                let _ = line.paint(b.origin, ch, TextAlign::Left, None, window, cx);
+                paint_aligned(line, b.origin.x, b.origin.y, window, cx);
             }
             for b in &frame.link {
                 window.paint_quad(fill(*b, frame.link_color));
@@ -1123,27 +1175,58 @@ impl Element for TerminalElement {
     }
 }
 
+fn stroke_thickness(font_size: f32, scale: f32) -> Pixels {
+    px(((font_size / 14.) * scale).round().max(1.) / scale)
+}
+
+fn underline_y(
+    row_y: Pixels,
+    cell_h: Pixels,
+    baseline: Pixels,
+    descent: Pixels,
+    thickness: Pixels,
+    scale: f32,
+) -> Pixels {
+    let offset = (f32::from(descent) * 0.45).max(1.5);
+    let raw = f32::from(row_y) + f32::from(baseline) + offset;
+    let max_y = f32::from(row_y) + f32::from(cell_h) - f32::from(thickness);
+    px((raw.min(max_y) * scale).round() / scale)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn paint_decoration(
     deco: Deco,
     x: Pixels,
     w: Pixels,
     y: Pixels,
     h: Pixels,
+    font_size: f32,
+    baseline: Pixels,
+    descent: Pixels,
+    x_height: Pixels,
     color: Hsla,
     window: &mut Window,
 ) {
-    let t = px(1.);
-    let base = y + h - px(2.);
+    let scale = window.scale_factor();
+    let t = stroke_thickness(font_size, scale);
+    let base = underline_y(y, h, baseline, descent, t, scale);
     let mut line = |at: Pixels, from: Pixels, len: Pixels| {
         window.paint_quad(fill(Bounds::new(point(from, at), size(len, t)), color))
     };
     match deco {
         Deco::Under => line(base, x, w),
         Deco::Double => {
-            line(base, x, w);
-            line(base - px(2.), x, w);
+            let top = base.min(y + h - t * 3.);
+            line(top, x, w);
+            line(top + t * 2., x, w);
         }
-        Deco::Strike => line(y + h / 2., x, w),
+        Deco::Strike => {
+            let strike_y = px(
+                ((f32::from(y) + f32::from(baseline) - f32::from(x_height) * 0.5) * scale).round()
+                    / scale,
+            );
+            line(strike_y, x, w);
+        }
         Deco::Dotted | Deco::Dashed | Deco::Curl => {
             let (on, gap) = match deco {
                 Deco::Dotted => (px(1.), px(1.)),
@@ -1154,11 +1237,7 @@ fn paint_decoration(
             let mut up = false;
             while at < x + w {
                 let len = on.min(x + w - at);
-                let dy = if deco == Deco::Curl && up {
-                    px(-1.)
-                } else {
-                    px(0.)
-                };
+                let dy = if deco == Deco::Curl && up { -t } else { px(0.) };
                 line(base + dy, at, len);
                 at += on + if deco == Deco::Curl { px(0.) } else { gap };
                 up = !up;
@@ -1175,10 +1254,60 @@ mod tests {
     fn dim_theme_colors_are_lifted_until_they_read() {
         let bg = crate::config::hex("#002b36");
         let fg = crate::config::hex("#073642");
-        let lifted = contrast(fg, bg, 4.5);
-        assert!(ratio(luminance(lifted), luminance(bg)) >= 4.5);
+        let lifted = lift_contrast(fg, bg, 4.5);
+        let r = ratio(luminance(lifted), luminance(bg));
+        assert!(
+            (4.5..4.7).contains(&r),
+            "expected tight binary search, got {r}"
+        );
         let fine = crate::config::hex("#ececee");
-        assert_eq!(contrast(fine, bg, 4.5), fine);
+        assert_eq!(lift_contrast(fine, bg, 4.5), fine);
+        // At Ghostty's default (1.0), muted colors stay untouched.
+        assert_eq!(lift_contrast(fg, bg, 1.0), fg);
+        // Mid-tone background (lum ~0.21, above 0.179 crossover): darker reaches 4.5:1, lighter can't.
+        let mid_bg = crate::config::hex("#7f7f7f");
+        let mid_fg = crate::config::hex("#666666");
+        let lifted_mid = lift_contrast(mid_fg, mid_bg, 4.5);
+        assert!(ratio(luminance(lifted_mid), luminance(mid_bg)) >= 4.5);
+    }
+
+    #[test]
+    fn bold_is_bright_respects_config() {
+        let theme = TerminalTheme::dark();
+        let mut cell = Cell {
+            fg: Color::Named(NamedColor::Blue),
+            ..Default::default()
+        };
+        cell.flags.insert(Flags::BOLD);
+
+        let off = Palette {
+            theme: &theme,
+            colors: Colors::default(),
+            bold_is_bright: false,
+        };
+        let (fg_off, _, _) = off.cell(&cell);
+        assert_eq!(fg_off, theme.ansi[4]);
+
+        let on = Palette {
+            theme: &theme,
+            colors: Colors::default(),
+            bold_is_bright: true,
+        };
+        let (fg_on, _, _) = on.cell(&cell);
+        assert_eq!(fg_on, theme.ansi[12]);
+    }
+
+    #[test]
+    fn regular_weight_pairs_with_true_bold() {
+        let regular = Fonts::new(&"Menlo".into(), 400.);
+        assert_eq!(regular.regular.weight, FontWeight(400.));
+        assert_eq!(regular.bold.weight, FontWeight(700.));
+
+        let medium = Fonts::new(&"Menlo".into(), 500.);
+        assert_eq!(medium.bold.weight, FontWeight(700.));
+
+        let semibold = Fonts::new(&"Menlo".into(), 600.);
+        assert_eq!(semibold.bold.weight, FontWeight(800.));
     }
 
     #[test]
@@ -1242,6 +1371,7 @@ mod tests {
             let palette = Palette {
                 theme: &theme,
                 colors: *term.colors(),
+                bold_is_bright: config.bold_is_bright,
             };
             let row = &term.grid()[Line(0)];
             let cols = term.columns();
