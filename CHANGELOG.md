@@ -6,6 +6,19 @@ on GitHub are its section below.
 
 ## [Unreleased]
 
+## [0.1.35] - 2026-12-14
+
+### Added
+
+- **Browser-grade tab, split-pane & pop-out drag-and-drop across Terminal and Center tabs.**
+  - **Drop any terminal tab directly back into another tab without selecting it first:** Drag a terminal tab across the outer edges of another tab to reorder, or dwell briefly (~220 ms) over its center to switch to merge highlight and spring-load the tab open — release on the tab to split side-by-side immediately, or glide straight down into its viewport for exact Left/Right/Top/Bottom placement (plus outer-edge root-level splits and accurate full-panel previews for multi-pane merges).
+  - **Detach split panes at any tab position & spring-load polish:** Drag a split pane header or dot onto the left/right edge of *any* tab (including its own) to detach into a new tab at that exact slot, spring-load zoomed split tabs open temporarily to target any pane, return smoothly to the source tab mid-drag, or press `Esc` (or release over nothing) to cancel and restore the previous tab and zoom state.
+  - **Browser-style tear-off & cross-window docking:** Drag any terminal tab, terminal split pane, or center tab cleanly outside the window to tear it off into a new pop-out window at the drop location (`New Window` drag chip cue), and drag tabs or panes from pop-out windows back over the main window (or another terminal window) to dock them right back in without restarting PTYs or reloading tabs.
+  - **Center & Secondary tab strip parity and everyday shortcuts:** Pointer-midpoint drop edges, dimmed source tabs during drag, edge auto-scrolling on overflowing strips, 4-edge (Left/Right/Top/Bottom) and full-body split drop overlays in Center, indexed Primary↔Secondary tab drops and reachable strip tails, double-click empty terminal tab bar for a new tab, middle-click pane headers/dots to kill panes, and `Pop Out Terminal Pane` / `Move Terminal Pane to New Tab` in the Command Palette.
+- **Built-in browser compatibility for SSO/gov/HTTP sites, desktop Safari User-Agent, media & downloads.**
+  - Added `NSAppTransportSecurity` (`NSAllowsArbitraryLoadsInWebContent`, `NSAllowsLocalNetworking`) and camera/microphone usage descriptions (`NSCameraUsageDescription`, `NSMicrophoneUsageDescription`) to macOS `Info.plist` so HTTP/legacy-TLS pages (e.g. university/e-Devlet SSO portals) load in `WKWebView` without ATS failures and WebRTC `getUserMedia` never aborts under TCC.
+  - Set desktop Safari User-Agent (`Version/<system Safari> Safari/605.1.15` on macOS and `Safari/605.1.15` fallback on Linux WPE), desktop preferred content mode, HTML5 element fullscreen and two-finger back/forward swipe gestures on user tabs, safe `blob:`/`data:` `<a download>` and `blob:http(s):` popup PDF handling (e.g. e-Devlet/bank generated documents), camera/mic permission prompts on visible tabs (auto-denied for autonomous background agent tabs), and a one-click **Open in System Browser** button beside **Try Again** on failed page loads.
+
 ## [0.1.34] - 2026-12-14
 
 ### Added
@@ -1009,7 +1022,8 @@ with `.deb`, `.rpm` and AppImage builds for Linux.
   repository from the welcome screen.
 - Help → Show Logs and Copy Diagnostics for bug reports. No telemetry.
 
-[Unreleased]: https://github.com/emircan-sahin/gitviber/compare/v0.1.34...HEAD
+[Unreleased]: https://github.com/emircan-sahin/gitviber/compare/v0.1.35...HEAD
+[0.1.35]: https://github.com/emircan-sahin/gitviber/compare/v0.1.34...v0.1.35
 [0.1.34]: https://github.com/emircan-sahin/gitviber/compare/v0.1.33...v0.1.34
 [0.1.33]: https://github.com/emircan-sahin/gitviber/compare/v0.1.32...v0.1.33
 [0.1.32]: https://github.com/emircan-sahin/gitviber/compare/v0.1.31...v0.1.32
