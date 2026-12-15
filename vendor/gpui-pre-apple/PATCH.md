@@ -103,6 +103,12 @@ outside an update is skipped; the layer vends drawables again once its link is i
 trimmed window draws at its real size). The frame-rate effect needs a display (gpui-pre-macos
 PATCH.md, change 4).
 
+## 6. Terminal stroke weights (`src/text_system.rs`)
+
+`AppleTextSystem::without_dilation` scopes the zero-dilation atlas key to a synchronous paint
+call. Core Graphics also needs smoothing explicitly disabled for zero dilation. Antialiasing
+stays on. This keeps light terminal text from gaining extra stroke weight on dark backgrounds.
+
 ## Not changed
 
 `maximumDrawableCount` stays 3. With 2 (one drawable less: 21 MB at 1480x920, 75 MB at

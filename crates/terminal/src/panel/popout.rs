@@ -220,7 +220,6 @@ impl Render for PopoutTerminalWindow {
             .size_full()
             .flex()
             .flex_col()
-            .bg(t.terminal_background())
             .text_color(t.foreground)
             .on_action(|_: &view::ZoomIn, _, cx| Settings::step_ui_scale(cx, 1))
             .on_action(|_: &view::ZoomOut, _, cx| Settings::step_ui_scale(cx, -1))

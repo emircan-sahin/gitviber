@@ -60,6 +60,7 @@ Working with coding agents turns your workflow into orchestrating parallel runs,
 - **Instant worktree switching.** Every worktree in the top bar shows its change count, pull request, and CI check status. Spin one up from any branch, commit, issue, or PR — with `.env` copied via `.worktreeinclude` and your agent started automatically.
 - **Know who needs you.** Terminal tabs and split panes show live status indicators (working, waiting for you, finished unread) with an active-pane caret pointer, Dock badge counts, optional desktop notifications, and a top-bar **Agents** menu sorted by urgency.
 - **Seamless session resume.** Quit with agents running and restored terminals bring back splits, scrollback, and the resume command for Claude Code, Codex, Antigravity CLI (`agy`), Gemini CLI, or opencode ready to go.
+- **Read long agent replies.** The terminal opens with JetBrains Mono Light at 14 pt, bold headings, Gruber Darker colors and smooth trackpad scrolling. Customize these in Settings → Terminal.
 - **A terminal built for coding agents (`⌘J`).** Paste screenshots or drop files so agents receive paths, send `Shift+Enter` cleanly, scroll fullscreen TUIs with the trackpad, jump between failed/succeeded command marks (`⌘↑` / `⌘↓`), and jump to any printed file path, commit SHA, or `#PR` via `⌃⇧Space`.
 
 [More: worktrees, agents & terminal →](docs/FEATURES.md#worktrees-and-agents)

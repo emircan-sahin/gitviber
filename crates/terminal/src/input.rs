@@ -1,6 +1,16 @@
 //! What goes into a pane besides typed keys: wheel rows, pastes, dropped paths, a program's OSC 52
 //! copy, and the size a pane is given. Pure, so it's tested here.
 
+/// AppKit reports a slow notch as little as 0.1, and accelerates faster turns.
+#[cfg(any(target_os = "macos", test))]
+pub fn mac_wheel_rows(ticks: f32, max_rows: i32) -> i32 {
+    if ticks == 0. || !ticks.is_finite() {
+        return 0;
+    }
+    let rows = ticks.signum() * ticks.abs().max(1.) * 3.;
+    (rows as i32).clamp(-max_rows, max_rows)
+}
+
 /// Rows a wheel event scrolls, from the pixels still short of a row (`pending`) and its own: a
 /// row's height of pixels is a row, the rest waits for the next event. Past `max_rows` the rows
 /// are dropped, not owed to the next event. Returns (rows, pending).
@@ -149,6 +159,15 @@ pub fn plan_fit(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn discrete_wheel_keeps_small_notches_and_bounds_acceleration() {
+        assert_eq!(mac_wheel_rows(0., 40), 0);
+        assert_eq!(mac_wheel_rows(-0.1, 40), -3);
+        assert_eq!(mac_wheel_rows(1., 40), 3);
+        assert_eq!(mac_wheel_rows(2., 40), 6);
+        assert_eq!(mac_wheel_rows(100., 40), 40);
+    }
+
     use super::*;
 
     #[test]

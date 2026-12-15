@@ -23,7 +23,7 @@ pub enum CursorStyle {
     Underline,
 }
 
-pub const DEFAULT_FONT_SIZE: f32 = 13.;
+pub const DEFAULT_FONT_SIZE: f32 = gitviber_ui::settings::DEFAULT_TERMINAL_FONT_SIZE;
 pub const FONT_MIN: f32 = 8.;
 pub const FONT_MAX: f32 = 32.;
 /// `SCROLLBACK_LINES`: the history each terminal keeps.
@@ -36,7 +36,7 @@ pub struct TerminalConfig {
     pub font_family: SharedString,
     /// `terminalFontSize`, FONT_MIN to FONT_MAX.
     pub font_size: f32,
-    /// `terminalFontWeight`; Regular (400) jumps to Bold (700), heavier weights step two levels up.
+    /// `terminalFontWeight`; Light through Medium pair with Bold.
     pub font_weight: f32,
     /// `terminalLineHeight`, one of LINE_HEIGHTS.
     pub line_height: f32,
@@ -47,6 +47,7 @@ pub struct TerminalConfig {
     pub cursor_blink: bool,
     /// `terminalScrollback`, one of SCROLLBACK_LINES.
     pub scrollback: usize,
+    pub smooth_scroll: bool,
     /// `optionAsMeta`.
     pub option_as_meta: OptionAsMeta,
     /// `shellIntegration`: new terminals load it (zsh, bash 4.4+).
@@ -60,18 +61,15 @@ pub struct TerminalConfig {
 impl Default for TerminalConfig {
     fn default() -> Self {
         TerminalConfig {
-            font_family: if cfg!(target_os = "macos") {
-                "Menlo".into()
-            } else {
-                "DejaVu Sans Mono".into()
-            },
+            font_family: "JetBrains Mono".into(),
             font_size: DEFAULT_FONT_SIZE,
-            font_weight: 400.,
-            line_height: 1.2,
+            font_weight: 300.,
+            line_height: 1.,
             bold_is_bright: false,
-            cursor: CursorStyle::Block,
+            cursor: CursorStyle::Bar,
             cursor_blink: true,
             scrollback: 10_000,
+            smooth_scroll: true,
             option_as_meta: OptionAsMeta::Off,
             shell_integration: true,
             inactive_dim: 20.,
@@ -115,6 +113,7 @@ pub struct TerminalTheme {
     /// The text under a block cursor.
     pub cursor_text: Hsla,
     pub selection: Hsla,
+    pub selection_text: Option<Hsla>,
     /// Black, red, green, yellow, blue, magenta, cyan, white, then their bright ones.
     pub ansi: [Hsla; 16],
     /// The panel's chrome: tabs, headers, toolbar.
@@ -171,6 +170,7 @@ pub struct TerminalPalette {
     pub cursor: Hsla,
     pub cursor_text: Hsla,
     pub selection: Hsla,
+    pub selection_text: Option<Hsla>,
     pub ansi: [Hsla; 16],
 }
 
@@ -213,20 +213,12 @@ fn theme_ansi(theme: &str) -> Option<(&'static str, &'static str)> {
 /// Full terminal color palette for standalone presets (`TerminalColorTheme` other than `App`).
 pub fn preset_palette(id: &str) -> Option<TerminalPalette> {
     let (bg, fg, cursor, cursor_text, selection, ansi_id) = match id {
-        "ghostty" => (
-            "#282c34",
-            "#e4e4e4",
-            "#c5c8c6",
-            "#282c34",
-            "#3e4451aa",
-            "ghostty",
-        ),
         "gruber-darker" => (
             "#181818",
             "#e4e4e4",
             "#ffdb00",
-            "#181818",
-            "#54494eaa",
+            "#a6a6a6",
+            "#ffffff",
             "gruber-darker",
         ),
         "tokyo-night" => (
@@ -277,6 +269,7 @@ pub fn preset_palette(id: &str) -> Option<TerminalPalette> {
         cursor: hex(cursor),
         cursor_text: hex(cursor_text),
         selection: hex(selection),
+        selection_text: (id == "gruber-darker").then(|| hex("#54494e")),
         ansi: ansi_colors(ansi_id, true),
     })
 }
@@ -313,6 +306,7 @@ impl TerminalTheme {
             foreground: hex("#ececee"),
             cursor: hex("#4a9ff5"),
             cursor_text: hex("#171718"),
+            selection_text: None,
             selection: hex("#4a9ff555"),
             ansi: ansi_colors("dark", true),
             panel: hex("#131314"),
@@ -340,6 +334,7 @@ impl TerminalTheme {
             foreground: hex("#1d1d1f"),
             cursor: hex("#0969da"),
             cursor_text: hex("#ffffff"),
+            selection_text: None,
             selection: hex("#0969da55"),
             ansi: ansi_colors("light", false),
             panel: hex("#f8f8f9"),
@@ -377,13 +372,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ghostty_and_gruber_darker_presets_match_expected_colors() {
-        let ghostty = preset_palette("ghostty").expect("ghostty preset");
-        assert_eq!(ghostty.background, hex("#282c34"));
-        assert_eq!(ghostty.ansi[4], hex("#81a2be"));
-        assert_eq!(ghostty.ansi[6], hex("#8abeb7"));
-
+    fn gruber_darker_matches_expected_colors() {
+        assert!(preset_palette("ghostty").is_none());
         let gruber = preset_palette("gruber-darker").expect("gruber-darker preset");
+        assert_eq!(gruber.selection, hex("#ffffff"));
+        assert_eq!(gruber.selection_text, Some(hex("#54494e")));
+        assert_eq!(gruber.cursor_text, hex("#a6a6a6"));
         assert_eq!(gruber.background, hex("#181818"));
         assert_eq!(gruber.foreground, hex("#e4e4e4"));
         assert_eq!(gruber.cursor, hex("#ffdb00"));
@@ -394,10 +388,15 @@ mod tests {
     }
 
     #[test]
-    fn defaults_match_ghostty_readability() {
+    fn standalone_defaults_match_settings() {
         let cfg = TerminalConfig::default();
-        assert_eq!(cfg.font_weight, 400.);
-        assert_eq!(cfg.line_height, 1.2);
+        let settings = gitviber_ui::Settings::default();
+        assert_eq!(cfg.font_family.as_ref(), settings.terminal_font.as_str());
+        assert_eq!(cfg.font_size, settings.terminal_font_size);
+        assert_eq!(cfg.smooth_scroll, settings.terminal_smooth_scroll);
+        assert_eq!(cfg.cursor, CursorStyle::Bar);
+        assert_eq!(cfg.font_weight, 300.);
+        assert_eq!(cfg.line_height, 1.);
         assert!(!cfg.bold_is_bright);
         assert_eq!(TerminalTheme::dark().minimum_contrast, 1.0);
         assert_eq!(TerminalTheme::light().minimum_contrast, 1.0);

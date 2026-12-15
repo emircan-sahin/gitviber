@@ -59,6 +59,11 @@ use crate::open_type::apply_features_and_fallbacks;
 #[allow(non_upper_case_globals)]
 const kCGImageAlphaOnly: u32 = 7;
 
+#[cfg(target_os = "macos")]
+thread_local! {
+    static SKIP_DILATION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Apple text system using CoreText for font shaping.
 pub struct AppleTextSystem(RwLock<AppleTextSystemState>);
 
@@ -80,6 +85,19 @@ struct AppleTextSystemState {
 }
 
 impl AppleTextSystem {
+    /// Keep the original stroke widths for this paint pass. Dilation is part of the atlas key.
+    #[cfg(target_os = "macos")]
+    pub fn without_dilation<R>(paint: impl FnOnce() -> R) -> R {
+        struct Restore(bool);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                SKIP_DILATION.set(self.0);
+            }
+        }
+        let _restore = Restore(SKIP_DILATION.replace(true));
+        paint()
+    }
+
     /// Create a new AppleTextSystem.
     pub fn new() -> Self {
         Self(RwLock::new(AppleTextSystemState {
@@ -226,7 +244,7 @@ impl PlatformTextSystem for AppleTextSystem {
         // When font smoothing is enabled, CoreGraphics thickens glyph strokes by an amount that
         // depends on the foreground color's luminance. We replicate the logic used by CoreGraphics
         // to select between the different levels of dilation.
-        if !font_smoothing_allowed_by_user() {
+        if SKIP_DILATION.get() || !font_smoothing_allowed_by_user() {
             return 0;
         }
         let rgba: Rgba = color.into();
@@ -512,6 +530,7 @@ impl AppleTextSystemState {
                 cx.set_should_smooth_fonts(true);
                 cx.set_gray_fill_color(luminance, 1.0);
             } else {
+                cx.set_should_smooth_fonts(false);
                 cx.set_gray_fill_color(0.0, 1.0);
             }
             self.fonts[params.font_id.0]

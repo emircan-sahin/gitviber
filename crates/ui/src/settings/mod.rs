@@ -159,6 +159,20 @@ impl Settings {
         });
     }
 
+    pub fn reset_terminal_appearance(&mut self) {
+        let d = Settings::default();
+        self.terminal_font = d.terminal_font;
+        self.terminal_font_size = d.terminal_font_size;
+        self.terminal_font_weight = d.terminal_font_weight;
+        self.terminal_line_height = d.terminal_line_height;
+        self.terminal_theme = d.terminal_theme;
+        self.terminal_bold_is_bright = d.terminal_bold_is_bright;
+        self.terminal_minimum_contrast = d.terminal_minimum_contrast;
+        self.terminal_cursor = d.terminal_cursor;
+        self.terminal_cursor_blink = d.terminal_cursor_blink;
+        self.terminal_smooth_scroll = d.terminal_smooth_scroll;
+    }
+
     /// Parses a settings file's text; anything unreadable is a default.
     pub fn from_json(text: &str) -> Settings {
         Self::from_value(&serde_json::from_str(text).unwrap_or(Value::Null)).0
@@ -169,6 +183,21 @@ impl Settings {
         let map = value.as_object().unwrap_or(&empty);
         let mut settings = Settings::read(map);
         settings.normalize();
+        // Older builds saved every default when any setting changed. Only migrate the
+        // complete previous terminal look, leaving customized profiles alone.
+        if !map.contains_key("terminalSmoothScroll")
+            && settings.terminal_font == TerminalFont::Editor
+            && settings.terminal_font_size == 13.
+            && settings.terminal_font_weight == 400
+            && settings.terminal_line_height == 1.2
+            && settings.terminal_theme == TerminalColorTheme::App
+            && settings.terminal_cursor == TerminalCursor::Block
+            && settings.terminal_cursor_blink
+            && !settings.terminal_bold_is_bright
+            && settings.terminal_minimum_contrast == 1.
+        {
+            settings.reset_terminal_appearance();
+        }
         // A file from before presets: its rebound keys were made over the classic ones.
         if !map.contains_key("keymapPreset") && !settings.keybindings.is_empty() {
             settings.keymap_preset = crate::keymap::Preset::Classic;
@@ -256,6 +285,29 @@ mod tests {
     }
 
     #[test]
+    fn terminal_defaults_upgrade_together_and_keep_custom_choices() {
+        let old = r#"{"terminalFont":"Editor","terminalFontSize":13,"terminalFontWeight":400,
+            "terminalLineHeight":1.2,"terminalTheme":"app","terminalCursor":"block"}"#;
+        let fresh = Settings::from_json("{}");
+        assert!(fresh.terminal_smooth_scroll);
+        assert_eq!(fresh.terminal_font, TerminalFont::JetBrainsMono);
+        assert_eq!(fresh.terminal_theme, TerminalColorTheme::GruberDarker);
+        assert_eq!(Settings::from_json(old), fresh);
+        let retired = Settings::from_json(r#"{"terminalTheme":"ghostty","terminalFontSize":16}"#);
+        assert_eq!(retired.terminal_theme, TerminalColorTheme::GruberDarker);
+        assert_eq!(retired.terminal_font_size, 16.);
+        assert_eq!(TerminalColorTheme::parse("ghostty"), None);
+        let custom = Settings::from_json(&old.replace("Editor", "Geist Mono"));
+        assert_eq!(custom.terminal_font, TerminalFont::GeistMono);
+        assert_eq!(custom.terminal_font_size, 13.);
+        assert_eq!(custom.terminal_theme, TerminalColorTheme::App);
+        let deliberate =
+            Settings::from_json(&old.replace('{', r#"{"terminalSmoothScroll":false,"#));
+        assert_eq!(deliberate.terminal_font, TerminalFont::Editor);
+        assert!(!deliberate.terminal_smooth_scroll);
+    }
+
+    #[test]
     fn keys_are_the_old_apps() {
         let json: Value = serde_json::from_str(&Settings::default().to_json(&Map::new())).unwrap();
         let map = json.as_object().unwrap();
@@ -306,7 +358,7 @@ mod tests {
         assert_eq!(s.appearance, Appearance::Dark);
         assert_eq!(s.window_opacity, 50.0);
         assert_eq!(s.background_blur, 17.0);
-        assert_eq!(s.terminal_font, TerminalFont::Editor);
+        assert_eq!(s.terminal_font, TerminalFont::JetBrainsMono);
         assert_eq!(s.hidden_vaults, vec!["a".to_string(), "b".to_string()]);
         assert_eq!(s.keybindings.len(), 1);
         assert_eq!(s.keybindings["git.push"], vec!["cmd+u".to_string()]);

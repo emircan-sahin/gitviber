@@ -27,11 +27,13 @@ use crate::config::TerminalTheme;
 use crate::marks::{is_mark_char, mark_on};
 use crate::pane::{Metrics, PAD_BOTTOM, PAD_LEFT, PAD_RIGHT, PAD_TOP, TerminalPane};
 
+type RowKey = (u64, Option<(usize, usize)>);
+
 /// Rows shaped in the last frame, by their cells' hash: a row that only moved (scrolling) or
 /// didn't change is painted from here. Holds a screenful; cleared on a resize, font or theme change.
 #[derive(Default)]
 pub(crate) struct RowCache {
-    rows: HashMap<u64, Rc<RowShape>>,
+    rows: HashMap<RowKey, Rc<RowShape>>,
     key: u64,
 }
 
@@ -172,6 +174,7 @@ struct Palette<'a> {
     /// A program's own colors, copied: rows are shaped after the terminal's lock is let go.
     colors: Colors,
     bold_is_bright: bool,
+    selected: Option<(usize, usize)>,
 }
 
 impl Palette<'_> {
@@ -215,7 +218,7 @@ impl Palette<'_> {
     }
 
     /// A cell's text and background colors after bold, dim, inverse and hidden.
-    fn cell(&self, cell: &Cell) -> (Hsla, Hsla, bool) {
+    fn cell(&self, cell: &Cell, col: usize) -> (Hsla, Hsla, bool) {
         let bold = cell.flags.contains(Flags::BOLD);
         let mut fg = self.color(cell.fg, bold && self.bold_is_bright);
         let mut bg = self.color(cell.bg, false);
@@ -224,7 +227,11 @@ impl Palette<'_> {
             std::mem::swap(&mut fg, &mut bg);
             default_bg = false;
         }
-        if cell.flags.contains(Flags::DIM) {
+        if let Some(color) = self.theme.selection_text
+            && self.selected.is_some_and(|(a, b)| (a..=b).contains(&col))
+        {
+            fg = color;
+        } else if cell.flags.contains(Flags::DIM) {
             fg = fg.opacity(0.5);
         } else {
             fg = lift_contrast(fg, bg, self.theme.minimum_contrast);
@@ -290,6 +297,10 @@ struct Fonts {
     bold_italic: Font,
 }
 
+pub fn terminal_bold_weight(weight: f32) -> f32 {
+    (weight + 200.).clamp(700., 900.)
+}
+
 impl Fonts {
     fn new(family: &SharedString, weight: f32) -> Self {
         let font = |w: f32, style| Font {
@@ -301,13 +312,7 @@ impl Fonts {
             weight: FontWeight(w),
             style,
         };
-        // Regular (400) jumps to true Bold (700) for clear typographic contrast like Ghostty;
-        // heavier base weights stay two steps below bold so it still stands out at Semibold.
-        let bold = if weight <= 400. {
-            (weight + 300.).min(900.)
-        } else {
-            (weight + 200.).min(900.)
-        };
+        let bold = terminal_bold_weight(weight);
         Fonts {
             regular: font(weight, FontStyle::Normal),
             bold: font(bold, FontStyle::Normal),
@@ -370,7 +375,7 @@ fn build_row(
         } else {
             1
         };
-        let (fg, bg, default_bg) = palette.cell(cell);
+        let (fg, bg, default_bg) = palette.cell(cell, col);
         if !default_bg {
             match shape.backgrounds.last_mut() {
                 Some((_, end, c)) if *end == col && *c == bg => *end = col + width,
@@ -617,7 +622,8 @@ impl Element for TerminalElement {
         let shift = crate::pane::row_shift(frac, cell_h, scale);
         let shown = screen + (shift > px(0.)) as usize;
         let top = origin.y - shift;
-        let palette = Palette {
+        let mut palette = Palette {
+            selected: None,
             theme: &theme,
             colors: *term.colors(),
             bold_is_bright: config.bold_is_bright,
@@ -643,15 +649,24 @@ impl Element for TerminalElement {
             cache.clear();
             cache.key = key;
         }
-        let mut next: HashMap<u64, Rc<RowShape>> = HashMap::with_capacity(shown);
+        let mut next: HashMap<RowKey, Rc<RowShape>> = HashMap::with_capacity(shown);
         let mut rows: Vec<(Pixels, Option<Rc<RowShape>>)> = Vec::with_capacity(shown);
         // Rows to shape, copied out: the reader thread waits on the lock while it's held.
         let mut missed = Vec::new();
         let mut marks = Vec::new();
+        let selection = term.selection.as_ref().and_then(|s| s.to_range(term));
+        let selected = |line| {
+            selection
+                .as_ref()
+                .and_then(|sel| spans(sel.start, sel.end, sel.is_block, line, cols))
+        };
         for r in 0..shown {
             let line = Line(r as i32 - offset);
             let row = &grid[line];
-            let h = hash_row(row, cols);
+            let h = (
+                hash_row(row, cols),
+                theme.selection_text.and_then(|_| selected(line)),
+            );
             let y = top + cell_h * r as f32;
             match next.get(&h).cloned().or_else(|| cache.rows.remove(&h)) {
                 Some(shape) => {
@@ -710,10 +725,10 @@ impl Element for TerminalElement {
                 }
             }
         }
-        if let Some(sel) = term.selection.as_ref().and_then(|s| s.to_range(term)) {
+        if selection.is_some() {
             for r in 0..shown {
                 let line = Line(r as i32 - offset);
-                if let Some((a, b)) = spans(sel.start, sel.end, sel.is_block, line, cols) {
+                if let Some((a, b)) = selected(line) {
                     highlights.push((row_bounds(r, a, b), theme.selection));
                 }
             }
@@ -896,6 +911,7 @@ impl Element for TerminalElement {
             let shape = match next.get(&h) {
                 Some(shape) => shape.clone(),
                 None => {
+                    palette.selected = h.1;
                     let shape = Rc::new(build_row(
                         &row, cols, &palette, &fonts, font_size, cell_w, window,
                     ));
@@ -995,7 +1011,11 @@ impl Element for TerminalElement {
                 |line: &ShapedLine, x: Pixels, y: Pixels, window: &mut Window, cx: &mut App| {
                     let seg_baseline = (ch - line.ascent - line.descent) / 2. + line.ascent;
                     let at = point(x, y + (frame.baseline - seg_baseline));
-                    let _ = line.paint(at, ch, TextAlign::Left, None, window, cx);
+                    let mut paint = || line.paint(at, ch, TextAlign::Left, None, window, cx);
+                    #[cfg(target_os = "macos")]
+                    let _ = gpui_apple::AppleTextSystem::without_dilation(&mut paint);
+                    #[cfg(not(target_os = "macos"))]
+                    let _ = paint();
                 };
             for (y, row) in &frame.rows {
                 for (col, line) in &row.texts {
@@ -1043,7 +1063,7 @@ impl Element for TerminalElement {
                         }
                     }
                     CursorShape::Beam => window.paint_quad(fill(
-                        Bounds::new(b.origin, size(px(2.), ch)),
+                        Bounds::new(b.origin, size(px(1. / window.scale_factor()), ch)),
                         frame.cursor_color,
                     )),
                     CursorShape::Underline => window.paint_quad(fill(
@@ -1281,24 +1301,50 @@ mod tests {
         cell.flags.insert(Flags::BOLD);
 
         let off = Palette {
+            selected: None,
             theme: &theme,
             colors: Colors::default(),
             bold_is_bright: false,
         };
-        let (fg_off, _, _) = off.cell(&cell);
+        let (fg_off, _, _) = off.cell(&cell, 0);
         assert_eq!(fg_off, theme.ansi[4]);
 
         let on = Palette {
+            selected: None,
             theme: &theme,
             colors: Colors::default(),
             bold_is_bright: true,
         };
-        let (fg_on, _, _) = on.cell(&cell);
+        let (fg_on, _, _) = on.cell(&cell, 0);
         assert_eq!(fg_on, theme.ansi[12]);
     }
 
     #[test]
+    fn selection_overrides_dim_and_ansi_only_inside_the_span() {
+        let mut theme = TerminalTheme::dark();
+        theme.selection_text = Some(theme.ansi[8]);
+        let palette = Palette {
+            selected: Some((1, 2)),
+            theme: &theme,
+            colors: Colors::default(),
+            bold_is_bright: false,
+        };
+        let cell = Cell {
+            fg: Color::Indexed(4),
+            flags: Flags::DIM,
+            ..Cell::default()
+        };
+        assert_eq!(palette.cell(&cell, 0).0, theme.ansi[4].opacity(0.5));
+        assert_eq!(palette.cell(&cell, 1).0, theme.ansi[8]);
+        assert_eq!(palette.cell(&cell, 2).0, theme.ansi[8]);
+        assert_eq!(palette.cell(&cell, 3).0, theme.ansi[4].opacity(0.5));
+    }
+
+    #[test]
     fn regular_weight_pairs_with_true_bold() {
+        let light = Fonts::new(&"JetBrains Mono".into(), 300.);
+        assert_eq!(light.regular.weight, FontWeight(300.));
+        assert_eq!(light.bold.weight, FontWeight(700.));
         let regular = Fonts::new(&"Menlo".into(), 400.);
         assert_eq!(regular.regular.weight, FontWeight(400.));
         assert_eq!(regular.bold.weight, FontWeight(700.));
@@ -1363,12 +1409,23 @@ mod tests {
             .unwrap();
         let theme = TerminalTheme::dark();
         let config = crate::TerminalConfig::default();
+        cx.update(|cx| gitviber_ui::fonts::ensure(&config.font_family, cx));
         let fonts = Fonts::new(&config.font_family, config.font_weight);
         let font_size = px(config.font_size);
-        for text in ["ab і cd ef", "x שלום עולם y", "e\u{301}x yz", "fi fl"] {
+        for text in [
+            "ab і cd ef",
+            "x שלום עולם y",
+            "e\u{301}x yz",
+            "fi fl",
+            "1. \x1b[1mBelleği\x1b[0m (#1060)",
+            "    • Gerçek \x1b[34mçözüm\x1b[0m",
+            "        • \x1b[1mYol A\x1b[0m → çağrı",
+            "        devam satırı",
+        ] {
             let mut term = Term::new(Config::default(), &TermSize::new(30, 2), VoidListener);
             crate::vt::Parser::new().advance(&mut term, text.as_bytes());
             let palette = Palette {
+                selected: None,
                 theme: &theme,
                 colors: *term.colors(),
                 bold_is_bright: config.bold_is_bright,

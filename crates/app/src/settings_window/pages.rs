@@ -641,12 +641,15 @@ fn terminal_preview(cx: &App) -> AnyElement {
     let t = cx.app_theme();
     let s = Settings::get(cx);
     let term = terminal_theme_from(s, t);
-    let w = t.fonts.terminal_weight.0;
-    let bold_w = gpui_kit::FontWeight(if w <= 400. {
-        (w + 300.).min(900.)
-    } else {
-        (w + 200.).min(900.)
-    });
+    let mut font = gpui_kit::font(t.fonts.terminal.clone());
+    font.weight = t.fonts.terminal_weight;
+    let ts = cx.text_system();
+    let id = ts.resolve_font(&font);
+    let size = t.fonts.terminal_size;
+    let height = ts.ascent(id, size) + px(f32::from(ts.descent(id, size)).abs());
+    let bold_w = gpui_kit::FontWeight(gitviber_terminal::terminal_bold_weight(
+        t.fonts.terminal_weight.0,
+    ));
     let adj = |c: gpui_kit::Hsla| lift_contrast(c, term.background, s.terminal_minimum_contrast);
     let fg = adj(term.foreground);
     let bold_blue = adj(if s.terminal_bold_is_bright {
@@ -712,7 +715,7 @@ fn terminal_preview(cx: &App) -> AnyElement {
         .font_family(t.fonts.terminal.clone())
         .font_weight(t.fonts.terminal_weight)
         .text_size(t.fonts.terminal_size)
-        .line_height(t.fonts.terminal_size * (s.terminal_line_height * 1.2))
+        .line_height(height * s.terminal_line_height)
         .child(StyledText::new(text).with_highlights(styles))
         .into_any_element()
 }
@@ -778,7 +781,7 @@ pub fn terminal(cx: &App) -> Page {
         segmented(
             "terminal-weight",
             "Font weight",
-            "Regular keeps normal text light so bold stands out clearly, as in Ghostty.",
+            "Light keeps body text thin and uses Bold for emphasis.",
             CODE_FONT_WEIGHTS
                 .iter()
                 .map(|(w, l)| (w.to_string(), l.to_string()))
@@ -789,7 +792,7 @@ pub fn terminal(cx: &App) -> Page {
         segmented(
             "terminal-line-height",
             "Line height",
-            "1.2 leaves room between prose, lists and tables; taller lines fit fewer rows.",
+            "1.0 uses the font’s own spacing. Increase it to leave more room between rows.",
             options(TERMINAL_LINE_HEIGHTS, |h| format!("{h:.1}")),
             |s| s.terminal_line_height.to_string(),
             |s, v| s.terminal_line_height = v.parse().unwrap_or(s.terminal_line_height),
@@ -802,24 +805,21 @@ pub fn terminal(cx: &App) -> Page {
     let colors = vec![
         choice(
             "Theme",
-            "Follow app theme uses a calm ANSI palette matched to the app, or pick a standalone \
-             preset such as Ghostty or Gruber Darker.",
+            "Choose a terminal palette or follow the app theme.",
             color_themes,
             |s| s.terminal_theme.as_str().into(),
             |s, v| s.terminal_theme = TerminalColorTheme::parse(v).unwrap_or(s.terminal_theme),
         ),
         switch(
             "Brighten bold text",
-            "Shift bold ANSI colors to their bright variants. Off matches Ghostty: bold uses the \
-             bold font weight without changing color.",
+            "Use bright ANSI colors for bold text.",
             |s| s.terminal_bold_is_bright,
             |s, v| s.terminal_bold_is_bright = v,
         ),
         segmented(
             "terminal-min-contrast",
             "Minimum contrast",
-            "Lift low-contrast foreground colors so they stay readable. Off matches Ghostty and \
-             keeps muted borders and dim output as emitted.",
+            "Increase text contrast. Off preserves the colors sent by the program.",
             options(TERMINAL_MINIMUM_CONTRASTS, |r| {
                 if *r <= 1.0 {
                     "Off".into()
@@ -890,6 +890,13 @@ pub fn terminal(cx: &App) -> Page {
         Group::new()
             .plain()
             .item(Row::custom(|_, cx| terminal_preview(cx))),
+        Group::new().item(action(
+            "terminal-defaults",
+            "Terminal defaults",
+            "JetBrains Mono 14 Light, Gruber Darker, a blinking bar and smooth trackpad scrolling.",
+            "Restore defaults",
+            |_, cx| Settings::update(cx, Settings::reset_terminal_appearance),
+        )),
         Group::new().title("Font").items(font),
         Group::new().title("Colors").items(colors),
         Group::new().title("Cursor").items([
@@ -930,6 +937,12 @@ pub fn terminal(cx: &App) -> Page {
                 }),
                 |s| s.terminal_inactive_dim.to_string(),
                 |s, v| s.terminal_inactive_dim = v.parse().unwrap_or(s.terminal_inactive_dim),
+            ),
+            switch(
+                "Smooth scrolling",
+                "Move through terminal history pixel by pixel. Turn off to move one full row at a time.",
+                |s| s.terminal_smooth_scroll,
+                |s, v| s.terminal_smooth_scroll = v,
             ),
             choice(
                 "Scrollback",
@@ -1741,6 +1754,34 @@ pub fn browser(w: &SettingsWindow, cx: &App) -> Page {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_defaults_preserve_editor_and_history_settings() {
+        let mut s = Settings {
+            terminal_font_weight: 500,
+            terminal_theme: TerminalColorTheme::App,
+            terminal_font: TerminalFont::Editor,
+            terminal_smooth_scroll: false,
+            terminal_font_size: 15.,
+            terminal_bold_is_bright: true,
+            terminal_minimum_contrast: 4.5,
+            ..Settings::default()
+        };
+        let original = s.clone();
+        s.reset_terminal_appearance();
+        s.normalize();
+        assert_eq!(s.terminal_font, TerminalFont::JetBrainsMono);
+        assert_eq!(s.terminal_theme, TerminalColorTheme::GruberDarker);
+        assert_eq!(s.terminal_cursor, TerminalCursor::Bar);
+        assert!(s.terminal_smooth_scroll);
+        assert_eq!(s.terminal_font_weight, 300);
+        assert_eq!(s.terminal_font_size, 14.);
+        assert_eq!(s.terminal_line_height, 1.);
+        assert!(!s.terminal_bold_is_bright);
+        assert_eq!(s.terminal_minimum_contrast, 1.);
+        assert_eq!(s.code_font, original.code_font);
+        assert_eq!(s.terminal_scrollback, original.terminal_scrollback);
+    }
 
     #[test]
     fn numbers_read_as_the_old_app_wrote_them() {

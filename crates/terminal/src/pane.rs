@@ -90,9 +90,9 @@ pub(crate) fn row_shift(frac: f32, cell_h: Pixels, scale: f32) -> Pixels {
 
 /// The pane's padding: the left one holds the command marks.
 pub(crate) const PAD_LEFT: f32 = 12.;
-pub(crate) const PAD_TOP: f32 = 10.;
+pub(crate) const PAD_TOP: f32 = 12.;
 pub(crate) const PAD_RIGHT: f32 = 12.;
-pub(crate) const PAD_BOTTOM: f32 = 8.;
+pub(crate) const PAD_BOTTOM: f32 = 12.;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum PaneEvent {
@@ -551,6 +551,10 @@ impl TerminalPane {
             || config.bold_is_bright != self.config.bold_is_bright
         {
             self.cache.borrow_mut().clear();
+        }
+        if config.smooth_scroll != self.config.smooth_scroll {
+            self.scroll_frac = 0.;
+            self.wheel_pending = 0.;
         }
         self.config = config;
         self.restart_blink(cx);
@@ -1569,6 +1573,7 @@ impl TerminalPane {
         // The history itself follows a swipe pixel by pixel: stepped by rows, most events of a
         // slow swipe moved nothing and the view jumped a row every few frames.
         if let ScrollDelta::Pixels(p) = e.delta
+            && self.config.smooth_scroll
             && !self.program_takes_mouse(&e.modifiers, mode)
             && !mode.contains(TermMode::ALT_SCREEN)
         {
@@ -1603,6 +1608,12 @@ impl TerminalPane {
             }
             // A mouse wheel's notch arrives as 50-100 px off macOS: a report a notch.
             ScrollDelta::Pixels(p) => f32::from(p.y).signum() as i32,
+            #[cfg(target_os = "macos")]
+            ScrollDelta::Lines(l) => {
+                self.wheel_pending = 0.;
+                input::mac_wheel_rows(l.y, m.rows as i32)
+            }
+            #[cfg(not(target_os = "macos"))]
             ScrollDelta::Lines(l) => {
                 let n = l.y.round() as i32;
                 if n == 0 && l.y != 0. {
@@ -1613,6 +1624,7 @@ impl TerminalPane {
             }
         };
         if rows == 0 {
+            cx.stop_propagation();
             return;
         }
         let up = rows > 0;
@@ -2456,6 +2468,16 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert_eq!(view(cx), (0, 0.));
 
+        pane.update(cx, |p, cx| {
+            let mut config = p.config.clone();
+            config.smooth_scroll = false;
+            p.set_config(config, cx);
+        });
+        swipe(row_h * 0.6, cx);
+        assert_eq!(view(cx), (0, 0.));
+        swipe(row_h * 0.6, cx);
+        assert_eq!(view(cx), (1, 0.));
+        pane.update(cx, |p, cx| p.set_config(TerminalConfig::default(), cx));
         swipe(row_h * 2.5, cx);
         assert!(view(cx).1 > 0.);
         pane.update(cx, |p, _| p.session.emu.lock().feed(b"\x1b[?1049h"));

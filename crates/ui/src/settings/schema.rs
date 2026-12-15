@@ -9,7 +9,7 @@ use crate::theme::ThemeId;
 pub const DEFAULT_FONT_SIZE: f32 = 13.5;
 pub const CODE_FONT_MIN: f32 = 10.0;
 pub const CODE_FONT_MAX: f32 = 24.0;
-pub const DEFAULT_TERMINAL_FONT_SIZE: f32 = 13.0;
+pub const DEFAULT_TERMINAL_FONT_SIZE: f32 = 14.0;
 pub const TERMINAL_FONT_MIN: f32 = 8.0;
 pub const TERMINAL_FONT_MAX: f32 = 32.0;
 /// Whole-app zoom steps. Separate from the code font size.
@@ -120,10 +120,9 @@ string_enum!(
     }
 );
 string_enum!(
-    /// Terminal color palette: follow the app theme or pick a standalone Ghostty-style theme.
+    /// Terminal color palette: follow the app theme or pick a standalone theme.
     TerminalColorTheme {
         App = "app",
-        Ghostty = "ghostty",
         GruberDarker = "gruber-darker",
         TokyoNight = "tokyo-night",
         CatppuccinMocha = "catppuccin-mocha",
@@ -137,7 +136,6 @@ impl TerminalColorTheme {
     pub fn label(self) -> &'static str {
         match self {
             Self::App => "Follow app theme",
-            Self::Ghostty => "Ghostty",
             Self::GruberDarker => "Gruber Darker",
             Self::TokyoNight => "Tokyo Night",
             Self::CatppuccinMocha => "Catppuccin Mocha",
@@ -750,23 +748,24 @@ settings! {
     ask_before_quit: bool = true,
     /// One of DIM_LEVELS.
     terminal_inactive_dim: u32 = 20,
-    terminal_font: TerminalFont = TerminalFont::Editor,
+    terminal_font: TerminalFont = TerminalFont::JetBrainsMono,
     custom_terminal_font: String = String::new(),
     /// Its own, as in terminal apps: the terminal wants a bigger size than the dense diffs.
     terminal_font_size: f32 = DEFAULT_TERMINAL_FONT_SIZE,
-    /// One of CODE_FONT_WEIGHTS. Defaults to 400 (Regular) like Ghostty so regular and bold stay distinct.
-    terminal_font_weight: u16 = 400,
-    /// One of TERMINAL_LINE_HEIGHTS. Defaults to 1.2 so prose, lists and tables breathe cleanly.
-    terminal_line_height: f32 = 1.2,
-    terminal_theme: TerminalColorTheme = TerminalColorTheme::App,
+    /// One of CODE_FONT_WEIGHTS. Light text pairs with Bold for emphasis.
+    terminal_font_weight: u16 = 300,
+    /// One of TERMINAL_LINE_HEIGHTS. 1.0 uses the font’s own spacing.
+    terminal_line_height: f32 = 1.0,
+    terminal_theme: TerminalColorTheme = TerminalColorTheme::GruberDarker,
     /// Shift bold ANSI 0..7 colors to bright 8..15. Off by default, matching Ghostty's `bold-color`.
     terminal_bold_is_bright: bool = false,
     /// One of TERMINAL_MINIMUM_CONTRASTS. 1.0 (off, Ghostty's default) keeps muted borders and dim output intact.
     terminal_minimum_contrast: f32 = 1.0,
-    terminal_cursor: TerminalCursor = TerminalCursor::Block,
+    terminal_cursor: TerminalCursor = TerminalCursor::Bar,
     terminal_cursor_blink: bool = true,
     /// One of SCROLLBACK_LINES.
     terminal_scrollback: u32 = 10_000,
+    terminal_smooth_scroll: bool = true,
     terminal_screen_reader: bool = false,
     /// Markdown files open rendered rather than as source, as the last one was switched to
     /// (diffs always start on the diff).

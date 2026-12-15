@@ -809,7 +809,7 @@ impl WorkspaceView {
                 }
                 (_, None) => d.flex_1().min_w_0().min_h_0(),
             })
-            .bg(t.terminal_background())
+            .when(panel.is_none(), |d| d.bg(t.terminal_background()))
             .child(
                 div()
                     .flex_1()

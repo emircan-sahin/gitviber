@@ -65,13 +65,22 @@ or **Bottom** beside your code without reloading). Closing a pop-out window auto
 live terminal or tab back into the main window.
 Panes support inline terminal images via the Kitty Graphics Protocol and iTerm2 `OSC 1337` (with
 real cell/window pixel dimensions), so image previews render directly inside Codex CLI, Claude
-Code, `kitten icat`, `viu`, `yazi`, and `chafa`.
-Settings → Terminal lets you tune terminal typography and colors independently of the editor:
-font family, size, weight (Regular by default, paired with true Bold), line height (`1.0`–`1.4`,
-default `1.2`), standalone Ghostty-style color presets (`Ghostty`, `Gruber Darker`, `Tokyo Night`,
-`Catppuccin Mocha`, `Nord`, `Rosé Pine`, `Solarized Dark`, or `Follow app theme` with a calm
-low-glare ANSI palette), **Brighten bold text** (off by default), and **Minimum contrast** (off by
-default).
+Code, `kitten icat`, `viu`, `yazi`, and `chafa`. During synchronized updates, images appear with
+the surrounding text at the cursor position requested by the program.
+The terminal defaults to **Gruber Darker** and **JetBrains Mono Light at 14 pt**, with Bold
+for emphasis, native line spacing (1.0), 12 pt padding and a thin blinking bar. Settings →
+Terminal → **Restore defaults** restores the typography, palette, cursor and scrolling without
+changing the editor, shell or scrollback limit. Profiles with the complete previous defaults
+adopt the new look. The retired Ghostty palette falls back to Gruber Darker.
+
+Terminal programs control list indentation and wrapping using the available columns. Narrowing a
+pane gives programs fewer columns. Line height (1.0–1.4) controls the distance between rows.
+**Smooth scrolling** is on by default and moves through history by pixels. With it off, trackpad movement accumulates
+until it covers a row. On macOS a slow mouse wheel notch moves three rows. Full-screen programs
+can handle mouse events themselves.
+
+Choose Follow app theme, Gruber Darker, Tokyo Night, Catppuccin Mocha, Nord, Rosé Pine or
+Solarized Dark. **Brighten bold text** and **Minimum contrast** are off by default.
 
 ### Knowing when an agent needs you
 

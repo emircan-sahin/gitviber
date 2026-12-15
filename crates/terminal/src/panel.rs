@@ -564,6 +564,7 @@ pub fn config_from(s: &Settings, t: &AppTheme) -> TerminalConfig {
         },
         cursor_blink: s.terminal_cursor_blink,
         scrollback: s.terminal_scrollback as usize,
+        smooth_scroll: s.terminal_smooth_scroll,
         option_as_meta: match s.option_as_meta {
             OptionKey::Off => OptionAsMeta::Off,
             OptionKey::Left => OptionAsMeta::Left,
@@ -579,7 +580,7 @@ pub fn config_from(s: &Settings, t: &AppTheme) -> TerminalConfig {
 /// The terminal's colors from Settings and the app's theme: standalone preset when chosen,
 /// otherwise the app's surfaces and ANSI set.
 pub fn theme_from(s: &Settings, t: &AppTheme) -> TerminalTheme {
-    let (background, foreground, cursor, cursor_text, selection, ansi) =
+    let (background, foreground, cursor, cursor_text, selection, selection_text, ansi) =
         match preset_palette(s.terminal_theme.as_str()) {
             Some(p) => {
                 let bg = match t.glass {
@@ -592,6 +593,7 @@ pub fn theme_from(s: &Settings, t: &AppTheme) -> TerminalTheme {
                     p.cursor,
                     p.cursor_text,
                     p.selection,
+                    p.selection_text,
                     p.ansi,
                 )
             }
@@ -601,6 +603,7 @@ pub fn theme_from(s: &Settings, t: &AppTheme) -> TerminalTheme {
                 t.primary,
                 t.background,
                 t.primary.opacity(0x55 as f32 / 255.),
+                None,
                 ansi_colors(t.id.as_str(), t.dark),
             ),
         };
@@ -610,6 +613,7 @@ pub fn theme_from(s: &Settings, t: &AppTheme) -> TerminalTheme {
         cursor,
         cursor_text,
         selection,
+        selection_text,
         ansi,
         panel: t.panel,
         chrome_foreground: t.foreground,
@@ -4527,7 +4531,8 @@ impl Render for TerminalPanel {
                 }
             }))
             .size_full()
-            .bg(t.background)
+            // Each pane paints its own background. Stacking translucent fills hides the desktop.
+            .when(active_gid.is_none(), |d| d.bg(t.background))
             .on_action(cx.listener(|this, _: &terminal::New, w, cx| this.new_terminal(w, cx)))
             .on_action(
                 cx.listener(|this, _: &terminal::Split, w, cx| this.split(Dir::Row, None, w, cx)),
