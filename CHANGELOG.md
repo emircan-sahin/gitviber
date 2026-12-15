@@ -6,6 +6,23 @@ on GitHub are its section below.
 
 ## [Unreleased]
 
+## [0.1.38] - 2026-12-16
+
+### Added
+
+- **Trackpad horizontal swipe across terminal tabs and split panes.** Two-finger horizontal swipe over a terminal body steps across horizontal split panes first (with an in-place target pane outline and tab-dot highlight) and crosses into the adjacent terminal tab at the split edge (with a sliding viewport preview, incoming-edge peek pill, and edge-pane landing), keeping PTY grid dimensions unchanged. Configure direction (`Natural`, `Reversed`, `Off`) in `Settings → Terminal → Panes → Trackpad swipe`.
+- **Syntax-highlighted code and styled Markdown in `⌘+Hover` previews.** Hovering code files (or `.md:line` targets) shows syntax-highlighted snippets using the active syntax theme, while hovering `.md` files renders a compact styled Markdown preview (with YAML frontmatter stripped, unclosed fences closed, and remote/disk images blocked).
+
+### Changed
+
+- **PR & Issue Markdown typography and independent Reading & Markdown size.** Pull request and issue descriptions, comments, and Markdown previews now render with a dedicated embedded prose preset (14 px default, regular 400 weight for crisp bold contrast, proportional code blocks, compact headings, and horizontally scrollable tables). `Reading & Markdown size` is now an independent pixel setting (default 18 px, 1 px steps, migrating legacy `readingFontOffset`) so zooming code/diffs no longer resizes PR comments or vault notes.
+
+### Fixed
+
+- **Flex/scroll row-crush and UI zoom regressions.** Fixed fixed-height rows collapsing inside scrollable flex columns in the Switch Project dropdown, sidebar/welcome project lists, Co-Author picker (now with keyboard-tracked scrolling), Diff Go-to-Definition popup header (now pinned above the scrolling list), Licenses dialog, Obsidian vault headers, Branch picker `uniform_list` height and `Shift+F10` menu placement at non-100% zoom.
+- **Unbounded `PopupMenu`s and scrollable menu row compression.** Fixed `MenuItemElement` row crushing and unscaled `item_height` at UI zoom, fixed `select_down` skipping non-clickable section headers, added a systemic viewport-height clamp + vertical scroll safeguard to `PopupMenu`, and bounded the terminal `+` chevron menu (with two-column truncated name + muted branch/parent rows), branch/undo dropdowns, and the Open In popover.
+- **Horizontal text overflow on long PR/Issue titles and workspace rows.** Long PR and Issue titles now wrap inline with `#number` while preserving `⌘F` highlights across both parts, and horizontal overflow/wrapping is fixed across CI failure annotations, branch chips, Review/Create PR dialogs, Review Guide cards, Compare/Commit views, Co-Author chips, and Settings rows.
+
 ## [0.1.37] - 2026-12-15
 
 ### Changed
@@ -1045,7 +1062,8 @@ with `.deb`, `.rpm` and AppImage builds for Linux.
   repository from the welcome screen.
 - Help → Show Logs and Copy Diagnostics for bug reports. No telemetry.
 
-[Unreleased]: https://github.com/emircan-sahin/gitviber/compare/v0.1.37...HEAD
+[Unreleased]: https://github.com/emircan-sahin/gitviber/compare/v0.1.38...HEAD
+[0.1.38]: https://github.com/emircan-sahin/gitviber/compare/v0.1.37...v0.1.38
 [0.1.37]: https://github.com/emircan-sahin/gitviber/compare/v0.1.36...v0.1.37
 [0.1.36]: https://github.com/emircan-sahin/gitviber/compare/v0.1.35...v0.1.36
 [0.1.35]: https://github.com/emircan-sahin/gitviber/compare/v0.1.34...v0.1.35
