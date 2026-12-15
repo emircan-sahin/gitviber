@@ -25,6 +25,7 @@ pub enum Found {
     ColorScheme,
     /// CSI 16 t: cell size in pixels.
     CellSizePixels,
+    SyncEnd,
     /// Kitty Graphics Protocol APC (`ESC _ G <payload> ESC \`).
     KittyGraphics(Vec<u8>),
     /// iTerm2 Inline Images Protocol OSC (`ESC ] 1337;File=<payload> BEL|ST`).
@@ -125,6 +126,7 @@ impl Scanner {
                         match (b, &self.buf[..]) {
                             (b'q', b">" | b">0") => out.push((i + 1, Found::XtVersion)),
                             (b'n', b"?996") => out.push((i + 1, Found::ColorScheme)),
+                            (b'l', b"?2026") => out.push((i + 1, Found::SyncEnd)),
                             (b't', b"16") => out.push((i + 1, Found::CellSizePixels)),
                             _ => {}
                         }

@@ -277,6 +277,14 @@ impl EventListener for Listener {
     }
 }
 
+/// VTE buffers cursor moves during synchronized updates. Hold the first image and the
+/// rest of that frame until the moves can be applied, even across multiple PTY reads.
+#[derive(Default)]
+struct ImageFrame {
+    bytes: Vec<u8>,
+    events: Vec<(usize, Found)>,
+}
+
 /// The terminal and the parsers that feed it.
 pub(crate) struct Emu {
     pub term: Term<Listener>,
@@ -285,6 +293,7 @@ pub(crate) struct Emu {
     scanner: Scanner,
     pub marks: Marks,
     found: Vec<(usize, Found)>,
+    image_frame: Option<ImageFrame>,
     /// Inside an OSC that was cut: its bytes don't reach the parser.
     skipping: bool,
     counter: marks::ScrollCounter,
@@ -316,6 +325,7 @@ impl Emu {
             scanner: Scanner::default(),
             marks: Marks::default(),
             found: Vec::new(),
+            image_frame: None,
             skipping: false,
             counter: marks::ScrollCounter::default(),
             kitty_notes: Default::default(),
@@ -335,13 +345,20 @@ impl Emu {
 
     /// Shows a synchronized frame that never ended.
     pub fn stop_sync(&mut self) {
-        self.or_reset(|e| e.parser.stop_sync(&mut e.term));
+        self.or_reset(|e| {
+            if e.image_frame.is_some() {
+                e.finish_image_frame();
+            } else {
+                e.parser.stop_sync(&mut e.term);
+            }
+        });
     }
 
     /// A panic in the emulator ended core's reader thread: the pane froze, its program blocked on
     /// a full PTY. The terminal starts over instead, as at a program's RIS.
     fn or_reset(&mut self, f: impl FnOnce(&mut Self)) {
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self))).is_err() {
+            self.image_frame = None;
             self.scanner = Scanner::default();
             self.skipping = false;
             self.graphics.reset();
@@ -354,18 +371,59 @@ impl Emu {
         self.found.clear();
         self.scanner.feed(bytes, &mut self.found);
         if self.found.is_empty() {
-            self.advance(bytes);
+            self.frame_bytes(bytes);
             return;
         }
-        let found = std::mem::take(&mut self.found);
+        let mut found = std::mem::take(&mut self.found);
         let mut at = 0;
-        for (end, f) in &found {
-            self.advance(&bytes[at..*end]);
-            at = *end;
-            self.act(f);
+        for (end, event) in found.drain(..) {
+            self.frame_bytes(&bytes[at..end]);
+            at = end;
+            if event == Found::SyncEnd {
+                self.act(&event);
+                continue;
+            }
+            if self.image_frame.is_none()
+                && matches!(event, Found::KittyGraphics(_) | Found::ItermImage(_))
+                && self.parser.sync_timeout().sync_timeout().is_some()
+            {
+                self.image_frame = Some(ImageFrame::default());
+            }
+            if let Some(frame) = &mut self.image_frame {
+                frame.events.push((frame.bytes.len(), event));
+            } else {
+                self.act(&event);
+            }
         }
-        self.advance(&bytes[at..]);
+        self.frame_bytes(&bytes[at..]);
         self.found = found;
+    }
+
+    fn frame_bytes(&mut self, bytes: &[u8]) {
+        if let Some(frame) = &mut self.image_frame {
+            // Bound the deferred tail even if a program never sends the closing sequence.
+            if frame.bytes.len() + bytes.len() <= 2 * 1024 * 1024 && frame.events.len() < 4096 {
+                frame.bytes.extend_from_slice(bytes);
+                return;
+            }
+            self.finish_image_frame();
+        }
+        self.advance(bytes);
+    }
+
+    fn finish_image_frame(&mut self) {
+        let Some(frame) = self.image_frame.take() else {
+            return;
+        };
+        // Finish VTE's prefix through the scroll counter before reading the cursor.
+        self.advance(b"\x1b[?2026l");
+        let mut at = 0;
+        for (end, event) in frame.events {
+            self.advance(&frame.bytes[at..end]);
+            self.act(&event);
+            at = end;
+        }
+        self.advance(&frame.bytes[at..]);
     }
 
     fn advance(&mut self, bytes: &[u8]) {
@@ -406,6 +464,7 @@ impl Emu {
 
     fn act(&mut self, found: &Found) {
         match found {
+            Found::SyncEnd => self.finish_image_frame(),
             Found::CutOsc => {
                 self.parser.advance(&mut self.term, b"\x18");
                 self.skipping = true;
@@ -1359,6 +1418,60 @@ mod tests {
         assert!(!emu.mode().contains(TermMode::ALT_SCREEN));
         emu.feed(b"after");
         assert_eq!(screen(&emu), "after\n\n\n\n");
+    }
+
+    #[test]
+    fn synchronized_images_follow_cursor_moves_before_the_prompt() {
+        let mut emu = Emu::new(80, 24, test_config(), Arc::new(Outbox::default()));
+        emu.feed(b"\x1b[21;3Hprompt\x1b[?2026h\x1b[5;3H");
+        emu.feed(b"\x1b_Ga=T,f=24,s=1,v=1,i=5,c=4,r=2,C=1,q=2;AAAA\x1b\\");
+        assert!(emu.graphics.placements().is_empty());
+        emu.feed(b"\x1b[9;7H\x1b_Ga=p,i=5,c=4,r=2,C=1,q=2;\x1b\\\x1b[21;3H\x1b[?20");
+        emu.feed(b"26l");
+        let positions: Vec<_> = emu
+            .graphics
+            .placements()
+            .iter()
+            .map(|p| (p.anchor_line, p.col))
+            .collect();
+        assert_eq!(positions, [(4, 2), (8, 6)]);
+        assert_eq!(emu.term.grid().cursor.point.line.0, 20);
+    }
+
+    #[test]
+    fn scrolling_a_preview_replaces_it_without_covering_the_prompt() {
+        let mut emu = Emu::new(80, 24, test_config(), Arc::new(Outbox::default()));
+        emu.feed(b"\x1b[21;3Hprompt\x1b[?2026h\x1b[12;3H");
+        emu.feed(b"\x1b_Ga=T,f=24,s=1,v=1,i=5,c=43,r=9,C=1,q=2;AAAA\x1b\\");
+        emu.feed(b"\x1b[21;3H\x1b[?2026l");
+        for row in [9, 6, 3, 6] {
+            emu.feed(format!("\x1b[?2026h\x1b[{row};3H").as_bytes());
+            emu.feed(b"\x1b_Ga=d,d=i,i=5,q=2;\x1b\\");
+            emu.feed(b"\x1b_Ga=p,i=5,c=43,r=9,C=1,q=2;\x1b\\");
+            emu.feed(b"\x1b[21;3H\x1b[?2026l");
+            let placements = emu.graphics.placements();
+            assert_eq!(placements.len(), 1);
+            assert_eq!(placements[0].anchor_line, row - 1);
+            assert_eq!(emu.term.grid().cursor.point.line.0, 20);
+        }
+        emu.feed(b"\x1b[?2026h\x1b_Ga=d,d=I,i=5,q=2;\x1b\\\x1b[?2026l");
+        assert!(emu.graphics.placements().is_empty());
+    }
+
+    #[test]
+    fn image_frame_timeout_keeps_scroll_and_clear_in_order() {
+        let mut emu = Emu::new(40, 5, test_config(), Arc::new(Outbox::default()));
+        emu.feed(b"old\x1b[?2026h\x1b[2J\x1b[5;1H\r\n\x1b[3;2H");
+        emu.feed(b"\x1b_Ga=T,f=24,s=1,v=1,i=5,c=4,r=2,C=1,q=2;AAAA\x1b\\");
+        emu.feed(b"\x1b[5;1H\r\nprompt");
+        emu.stop_sync();
+        assert!(emu.image_frame.is_none());
+        assert!(emu.parser.sync_timeout().sync_timeout().is_none());
+        // ED 2 pushes "old" into history, followed by one linefeed on either side of the image.
+        assert_eq!(emu.scrolled, 3);
+        let image = &emu.graphics.placements()[0];
+        assert_eq!(image.anchor_line - emu.scrolled as i64, 1);
+        assert!(screen(&emu).contains("prompt"));
     }
 
     #[test]
