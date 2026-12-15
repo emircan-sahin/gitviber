@@ -496,13 +496,29 @@ impl CompareView {
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
+                    .items_center()
                     .min_w_0()
                     .gap_1()
                     .text_color(t.muted_foreground)
-                    .child(div().font_family(mono.clone()).text_color(t.foreground).child(self.head.label.clone()))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(mono.clone())
+                            .text_color(t.foreground)
+                            .child(self.head.label.clone()),
+                    )
                     .child("is")
                     .child(div().font_weight(t.semibold()).text_color(t.foreground).child(standing))
-                    .child(div().font_family(mono).text_color(t.foreground).child(self.base.label.clone()))
+                    .child(
+                        div()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(mono)
+                            .text_color(t.foreground)
+                            .child(self.base.label.clone()),
+                    )
                     .when(!c.files.is_empty(), |d| {
                         d.child(div().px_1().text_color(t.subtle).child("·"))
                             .child(plural(c.files.len(), "file"))

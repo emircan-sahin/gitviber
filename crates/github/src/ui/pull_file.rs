@@ -529,10 +529,23 @@ impl PullFileView {
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
+                            .items_center()
                             .gap(px(6.))
                             .text_size(rems(0.69))
-                            .child(div().font_weight(t.medium()).child(c.author.clone()))
-                            .child(div().text_color(t.subtle).child(ago(&c.created_at))),
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_weight(t.medium())
+                                    .child(c.author.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_color(t.subtle)
+                                    .child(ago(&c.created_at)),
+                            ),
                     )
                     .children(self.blocks.get(ci).map(|md| div().pt(px(4.)).child(md))),
             );

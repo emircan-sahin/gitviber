@@ -113,17 +113,13 @@ impl Settings {
         });
     }
 
-    /// Moves a rendered document's text a half point of the code font, within the code font's
-    /// range; 0 resets it to the code font's. The code font itself stays.
+    /// Moves the reading & markdown font size a point; 0 resets it.
     pub fn step_reading_size(cx: &mut App, dir: i32) {
         Settings::update(cx, |s| {
-            s.reading_font_offset = if dir == 0 {
-                0.0
+            s.reading_font_size = if dir == 0 {
+                DEFAULT_READING_FONT_SIZE
             } else {
-                (s.reading_font_offset + dir as f32 * 0.5).clamp(
-                    CODE_FONT_MIN - s.code_font_size,
-                    CODE_FONT_MAX - s.code_font_size,
-                )
+                (s.reading_font_size + dir as f32).clamp(READING_FONT_MIN, READING_FONT_MAX)
             }
         });
     }
@@ -145,7 +141,7 @@ impl Settings {
         self.ui_scale != d.ui_scale
             || self.code_font_size != d.code_font_size
             || self.terminal_font_size != d.terminal_font_size
-            || self.reading_font_offset != d.reading_font_offset
+            || self.reading_font_size != d.reading_font_size
     }
 
     /// Resets app zoom, code/diff, terminal and reading text sizes to their defaults.
@@ -155,7 +151,7 @@ impl Settings {
             s.ui_scale = d.ui_scale;
             s.code_font_size = d.code_font_size;
             s.terminal_font_size = d.terminal_font_size;
-            s.reading_font_offset = d.reading_font_offset;
+            s.reading_font_size = d.reading_font_size;
         });
     }
 
@@ -183,6 +179,15 @@ impl Settings {
         let map = value.as_object().unwrap_or(&empty);
         let mut settings = Settings::read(map);
         settings.normalize();
+        // Migrate legacy `readingFontOffset` (coupled to `codeFontSize`) into independent `readingFontSize`.
+        if !map.contains_key("readingFontSize")
+            && let Some(offset) = map.get("readingFontOffset").and_then(f32::from_setting)
+            && offset.is_finite()
+        {
+            settings.reading_font_size = ((settings.code_font_size + offset) * 4.0 / 3.0)
+                .round()
+                .clamp(READING_FONT_MIN, READING_FONT_MAX);
+        }
         // Older builds saved every default when any setting changed. Only migrate the
         // complete previous terminal look, leaving customized profiles alone.
         if !map.contains_key("terminalSmoothScroll")
@@ -500,31 +505,66 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn the_reading_size_steps_alone_and_stays_in_the_code_fonts_range(
-        cx: &mut gpui_kit::TestAppContext,
-    ) {
+    fn the_reading_size_steps_independently_of_code_font(cx: &mut gpui_kit::TestAppContext) {
         crate::test_support::config_dir("settings-reading");
         cx.update(init);
         let get = |cx: &mut gpui_kit::TestAppContext| {
             cx.update(|cx| {
                 let s = Settings::get(cx);
-                (s.code_font_size, s.reading_code_size())
+                (s.code_font_size, s.reading_font_size)
             })
         };
+        assert_eq!(get(cx), (DEFAULT_FONT_SIZE, DEFAULT_READING_FONT_SIZE));
         cx.update(|cx| Settings::step_reading_size(cx, 1));
-        assert_eq!(get(cx), (DEFAULT_FONT_SIZE, DEFAULT_FONT_SIZE + 0.5));
-        // The code font moves the reading along.
+        assert_eq!(
+            get(cx),
+            (DEFAULT_FONT_SIZE, DEFAULT_READING_FONT_SIZE + 1.0)
+        );
+        // Stepping the code font does not move the reading size.
         cx.update(|cx| Settings::step_code_font(cx, 1));
-        assert_eq!(get(cx), (14.0, 14.5));
+        assert_eq!(get(cx), (14.0, DEFAULT_READING_FONT_SIZE + 1.0));
         for _ in 0..40 {
             cx.update(|cx| Settings::step_reading_size(cx, 1));
         }
-        assert_eq!(get(cx), (14.0, CODE_FONT_MAX));
-        // The offset stopped at the top: one step down is a visible one.
+        assert_eq!(get(cx), (14.0, READING_FONT_MAX));
         cx.update(|cx| Settings::step_reading_size(cx, -1));
-        assert_eq!(get(cx), (14.0, CODE_FONT_MAX - 0.5));
+        assert_eq!(get(cx), (14.0, READING_FONT_MAX - 1.0));
+        for _ in 0..40 {
+            cx.update(|cx| Settings::step_reading_size(cx, -1));
+        }
+        assert_eq!(get(cx), (14.0, READING_FONT_MIN));
         cx.update(|cx| Settings::step_reading_size(cx, 0));
-        assert_eq!(get(cx), (14.0, 14.0));
+        assert_eq!(get(cx), (14.0, DEFAULT_READING_FONT_SIZE));
+    }
+
+    #[test]
+    fn legacy_reading_font_offset_migrates_to_reading_font_size() {
+        assert_eq!(
+            Settings::from_json(r#"{"readingFontOffset": 0}"#).reading_font_size,
+            18.0
+        );
+        assert_eq!(
+            Settings::from_json(r#"{"readingFontOffset": 1.5}"#).reading_font_size,
+            20.0
+        );
+        assert_eq!(
+            Settings::from_json(r#"{"readingFontOffset": 0, "codeFontSize": 15}"#)
+                .reading_font_size,
+            20.0
+        );
+        assert_eq!(
+            Settings::from_json(r#"{"readingFontOffset": 3.0, "readingFontSize": 16}"#)
+                .reading_font_size,
+            16.0
+        );
+        assert_eq!(
+            Settings::from_json(r#"{"readingFontOffset": -10}"#).reading_font_size,
+            READING_FONT_MIN
+        );
+        assert_eq!(
+            Settings::from_json(r#"{"readingFontOffset": 30}"#).reading_font_size,
+            READING_FONT_MAX
+        );
     }
 
     #[test]
@@ -582,7 +622,7 @@ mod tests {
                 s.ui_scale = 1.3;
                 s.code_font_size = 16.0;
                 s.terminal_font_size = 18.0;
-                s.reading_font_offset = 2.0;
+                s.reading_font_size = 22.0;
                 s.word_wrap = true;
             });
         });
@@ -595,7 +635,7 @@ mod tests {
             assert_eq!(s.ui_scale, d.ui_scale);
             assert_eq!(s.code_font_size, d.code_font_size);
             assert_eq!(s.terminal_font_size, d.terminal_font_size);
-            assert_eq!(s.reading_font_offset, d.reading_font_offset);
+            assert_eq!(s.reading_font_size, d.reading_font_size);
             assert!(s.word_wrap, "non-size settings stay untouched");
         });
     }

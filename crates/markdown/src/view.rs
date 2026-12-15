@@ -102,6 +102,17 @@ struct Found {
     current: Option<usize>,
 }
 
+/// How a [`MarkdownView`] sizes and styles its typography.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StyleMode {
+    /// Inherits parent font & rem-relative size (e.g. Obsidian canvas cards inside `Zoomed`).
+    Inherited,
+    /// Embedded prose inside app chrome (PR/issue descriptions, comments, compose previews).
+    Embedded,
+    /// Full-pane or split-part reading typography (markdown previews, vault notes).
+    Reading,
+}
+
 pub struct MarkdownView {
     state: Entity<TextViewState>,
     base: Arc<MarkdownBase>,
@@ -110,8 +121,8 @@ pub struct MarkdownView {
     extensions: MarkdownExtensions,
     /// Sized to its content, inside something else that scrolls (a PR body, a comment).
     inline: bool,
-    /// Set for reading ([`reading`]): a full-pane view, or an inline one asked to be.
-    reading: bool,
+    /// Typography mode: inherited (default for inline), embedded prose, or full reading.
+    style_mode: StyleMode,
     found: Option<Found>,
     /// The scrolling div an inline view sits in, for revealing a match.
     reveal_in: Option<ScrollHandle>,
@@ -154,7 +165,14 @@ impl MarkdownView {
     /// Set for reading as a full-pane view is, while inline: for a document shown in parts (a
     /// vault note).
     pub fn reading(mut self) -> Self {
-        self.reading = true;
+        self.style_mode = StyleMode::Reading;
+        self
+    }
+
+    /// Opt-in embedded prose typography for inline views inside app chrome (PR/issue descriptions,
+    /// comments, compose previews): scales with both app zoom and reading size.
+    pub fn embedded(mut self) -> Self {
+        self.style_mode = StyleMode::Embedded;
         self
     }
 
@@ -194,7 +212,11 @@ impl MarkdownView {
             diagrams,
             extensions,
             inline,
-            reading: !inline,
+            style_mode: if inline {
+                StyleMode::Inherited
+            } else {
+                StyleMode::Reading
+            },
             found: None,
             reveal_in: None,
             reveal: None,
@@ -695,9 +717,9 @@ fn is_open(view: &WeakEntity<MarkdownView>, key: u64, open: bool, cx: &App) -> b
         .map_or(open, |v| v.read(cx).is_open(key, open))
 }
 
-/// A line that opens and shuts what's under it, its chevron in front.
-fn is_reading(view: &WeakEntity<MarkdownView>, cx: &App) -> bool {
-    view.upgrade().is_some_and(|v| v.read(cx).reading)
+fn style_mode(view: &WeakEntity<MarkdownView>, cx: &App) -> StyleMode {
+    view.upgrade()
+        .map_or(StyleMode::Inherited, |v| v.read(cx).style_mode)
 }
 
 fn toggle_row(
@@ -784,10 +806,12 @@ fn extensions(
                 let Some(block) = node.data::<SourceBlock>() else {
                     return div().into_any_element();
                 };
-                let size = if is_reading(&view, cx) {
-                    reading::text_size(cx)
-                } else {
-                    window.rem_size()
+                let size = match style_mode(&view, cx) {
+                    StyleMode::Reading => reading::text_size(cx),
+                    StyleMode::Embedded => reading::embedded_text_size(window, cx),
+                    StyleMode::Inherited => {
+                        window.text_style().font_size.to_pixels(window.rem_size())
+                    }
                 };
                 let look = look(size, window, cx);
                 match drawn(&view, block.kind, &block.source, false, look, cx) {
@@ -821,16 +845,20 @@ fn extensions(
     let nested_view = {
         let (view, base, nested) = (view.clone(), base.clone(), nested.clone());
         move |id: String, source: &str, window: &Window, cx: &App| {
-            let reading = is_reading(&view, cx);
-            text_view(
+            let mode = style_mode(&view, cx);
+            let tv = text_view(
                 ElementId::Name(id.into()),
                 Some(source.to_string().into()),
                 None,
                 &view,
                 &base,
                 nested.clone().unwrap_or_default(),
-            )
-            .when(reading, |v| v.style(reading::style(window, cx)))
+            );
+            match mode {
+                StyleMode::Reading => tv.style(reading::style(window, cx)),
+                StyleMode::Embedded => tv.style(reading::embedded_style(window, cx)),
+                StyleMode::Inherited => tv,
+            }
         }
     };
     ext = ext.block_renderer("gv-details", {
@@ -949,15 +977,19 @@ impl Render for MarkdownView {
             &cx.weak_entity(),
             &self.base,
             self.extensions.clone(),
-        )
-        .when(self.reading, |v| {
-            let style = reading::style(window, cx);
-            // A full pane's document reads in a column; a note's parts cap themselves.
-            v.style(match self.inline {
-                true => style,
-                false => style.with_measure(reading::column(cx), COLUMN_PADDING),
-            })
-        })
+        );
+        let view = match self.style_mode {
+            StyleMode::Reading => {
+                let style = reading::style(window, cx);
+                // A full pane's document reads in a column; a note's parts cap themselves.
+                view.style(match self.inline {
+                    true => style,
+                    false => style.with_measure(reading::column(cx), COLUMN_PADDING),
+                })
+            }
+            StyleMode::Embedded => view.style(reading::embedded_style(window, cx)),
+            StyleMode::Inherited => view,
+        }
         .scrollable(!self.inline)
         .selectable(true)
         .when_some(
@@ -970,7 +1002,11 @@ impl Render for MarkdownView {
                 .key_context("MarkdownView")
                 .track_focus(&self.focus)
                 .w_full()
-                .when(self.reading, |el| reading::typography(el, cx))
+                .map(|el| match self.style_mode {
+                    StyleMode::Reading => reading::typography(el, cx),
+                    StyleMode::Embedded => reading::embedded_typography(el, window, cx),
+                    StyleMode::Inherited => el,
+                })
                 .child(image_cache(self.images.clone()).w_full().child(view));
         }
         div()
@@ -1290,7 +1326,7 @@ mod tests {
     fn sizes(cx: &mut VisualTestContext) -> (f32, f32) {
         cx.update(|_, cx| {
             let s = gitviber_ui::Settings::get(cx);
-            (s.code_font_size, s.reading_code_size())
+            (s.code_font_size, s.reading_font_size)
         })
     }
 
@@ -1310,7 +1346,7 @@ mod tests {
         pinch(0.05, cx);
         assert_eq!(sizes(cx).1, before, "under a step");
         pinch(0.05, cx);
-        assert_eq!(sizes(cx).1, before + 0.5);
+        assert_eq!(sizes(cx).1, before + 1.0);
         pinch(-0.1, cx);
         assert_eq!(sizes(cx).1, before);
         cx.update(|_, cx| gitviber_ui::Settings::step_reading_size(cx, 0));
@@ -1331,7 +1367,7 @@ mod tests {
             view
         });
         let size = cx.update(|_, cx| f32::from(reading::text_size(cx)));
-        assert!((size - 13.5 * 4. / 3.).abs() < 0.01, "{size}");
+        assert!((size - 18.0).abs() < 0.01, "{size}");
         // 36em of text and 32px each side: a wider pane wraps the same, a narrower one more.
         let wide = first_height(&view, 1600., cx);
         assert_eq!(first_height(&view, size * 36. + 64., cx), wide);
@@ -1342,19 +1378,20 @@ mod tests {
         // The code editors and diffs keep their size.
         cx.simulate_keystrokes("secondary-=");
         draw(cx);
-        assert_eq!(sizes(cx), (13.5, 14.));
+        assert_eq!(sizes(cx), (13.5, 19.));
         let wider = first_height(&view, 1600., cx);
-        assert_eq!(first_height(&view, 14. * 4. / 3. * 36. + 64., cx), wider);
+        assert_eq!(first_height(&view, 19. * 36. + 64., cx), wider);
         first_height(&view, 1600., cx);
         let (_, taller) = scrolled(&view, cx);
         assert!(taller > tall, "{taller} after {tall}");
         cx.simulate_keystrokes("secondary-- secondary--");
-        assert_eq!(sizes(cx), (13.5, 13.));
-        // The code font still moves the reading along.
+        assert_eq!(sizes(cx), (13.5, 17.));
+        // Stepping the code font does not alter the reading size.
         cx.update(|_, cx| gitviber_ui::Settings::step_code_font(cx, 1));
-        assert_eq!(sizes(cx), (14., 13.5));
+        assert_eq!(sizes(cx), (14., 17.));
+        assert_eq!(cx.update(|_, cx| reading::text_size(cx)), px(17.));
         cx.simulate_keystrokes("secondary-0");
-        assert_eq!(sizes(cx), (14., 14.));
+        assert_eq!(sizes(cx), (14., 18.));
         cx.update(|_, cx| gitviber_ui::Settings::step_code_font(cx, 0));
     }
 
@@ -1563,5 +1600,89 @@ mod tests {
             &MarkdownBase::default(),
             "https://img.shields.io/b.svg"
         ));
+    }
+
+    #[gpui_kit::test]
+    fn embedded_views_scale_with_reading_size_and_ui_scale_and_ignore_code_font(
+        cx: &mut TestAppContext,
+    ) {
+        let (host, cx) = window(cx);
+        let doc = "A paragraph with **bold** and `code`.\n\n```\nfn main() {}\n```\n\n| A | B |\n|---|---|\n| 1 | 2 |\n";
+        let view = cx.update(|window, cx| {
+            let base = MarkdownBase {
+                callouts: Callouts::GitHub,
+                ..Default::default()
+            };
+            let view = cx.new(|cx| MarkdownView::inline(doc, base, window, cx).embedded());
+            host.update(cx, |h, cx| {
+                h.0 = Some(view.clone().into());
+                cx.notify();
+            });
+            view
+        });
+        let measure_height = |cx: &mut VisualTestContext| {
+            draw(cx);
+            view.read_with(cx, |v, cx| f32::from(v.state.read(cx).bounds().size.height))
+        };
+
+        // Check default embedded typography & style properties.
+        cx.update(|window, cx| {
+            window.set_rem_size(px(16.));
+            let body = reading::embedded_text_size(window, cx);
+            assert!((f32::from(body) - 14.0).abs() < 0.01, "{body:?}");
+            let weight = reading::embedded_typography(div(), window, cx)
+                .style()
+                .text
+                .font_weight;
+            assert_eq!(weight, Some(gpui_kit::FontWeight::NORMAL));
+            let style = reading::embedded_style(window, cx);
+            let code_size = style
+                .code_block()
+                .text
+                .font_size
+                .expect("code block font size")
+                .to_pixels(window.rem_size());
+            assert!(
+                f32::from(code_size) < f32::from(body)
+                    && (f32::from(code_size) - f32::from(body) * 0.875).abs() < 0.01,
+                "code {code_size:?} vs body {body:?}"
+            );
+            assert_eq!(style.table().overflow.x, Some(gpui_kit::Overflow::Scroll));
+        });
+
+        // Stepping reading size grows embedded prose height; stepping code font does not.
+        let base_h = measure_height(cx);
+        cx.update(|_, cx| (0..4).for_each(|_| gitviber_ui::Settings::step_reading_size(cx, 1)));
+        let bigger_h = measure_height(cx);
+        assert!(bigger_h > base_h, "{bigger_h} after {base_h}");
+        cx.update(|_, cx| (0..4).for_each(|_| gitviber_ui::Settings::step_code_font(cx, 1)));
+        assert_eq!(measure_height(cx), bigger_h, "code font ignores embedded");
+        cx.update(|_, cx| gitviber_ui::Settings::step_code_font(cx, 0));
+
+        // Scales with ui_scale (window rem_size) and clamps ratio at bounds (0.8..=1.35).
+        cx.update(|window, cx| {
+            gitviber_ui::Settings::step_reading_size(cx, 0);
+            window.set_rem_size(px(16. * 1.2));
+            let scaled = reading::embedded_text_size(window, cx);
+            assert!((f32::from(scaled) - 14.0 * 1.2).abs() < 0.01, "{scaled:?}");
+            window.set_rem_size(px(16.));
+            gitviber_ui::Settings::update(cx, |s| {
+                s.reading_font_size = gitviber_ui::settings::READING_FONT_MIN;
+            });
+            let min_body = reading::embedded_text_size(window, cx);
+            assert!(
+                (f32::from(min_body) - 14.0 * 0.8).abs() < 0.01,
+                "clamped min {min_body:?}"
+            );
+            gitviber_ui::Settings::update(cx, |s| {
+                s.reading_font_size = gitviber_ui::settings::READING_FONT_MAX;
+            });
+            let max_body = reading::embedded_text_size(window, cx);
+            assert!(
+                (f32::from(max_body) - 14.0 * 1.35).abs() < 0.01,
+                "clamped max {max_body:?}"
+            );
+            gitviber_ui::Settings::step_reading_size(cx, 0);
+        });
     }
 }

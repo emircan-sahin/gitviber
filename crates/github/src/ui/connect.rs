@@ -156,6 +156,7 @@ fn step(n: &'static str, title: &'static str, t: &AppTheme) -> gpui_kit::Div {
                 .font_weight(t.medium())
                 .child(
                     div()
+                        .flex_none()
                         .size(px(16.))
                         .flex()
                         .items_center()
@@ -165,7 +166,7 @@ fn step(n: &'static str, title: &'static str, t: &AppTheme) -> gpui_kit::Div {
                         .text_size(rems(0.625))
                         .child(n),
                 )
-                .child(title),
+                .child(div().flex_1().min_w_0().child(title)),
         )
 }
 

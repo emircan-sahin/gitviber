@@ -4,6 +4,7 @@
 use gitviber_ui::actions::{tab as tab_act, view};
 use gitviber_ui::keymap;
 use gitviber_ui::memory::Live;
+use gitviber_ui::settings::PinchZoom;
 use gitviber_ui::state::SplitAxis;
 use gitviber_ui::widgets::{DragOutsideMode, drag_chip, is_outside_viewport, set_drag_outside};
 use gitviber_ui::workspace::{Tab, TabIcon, Workspace};
@@ -14,8 +15,8 @@ use gpui_kit::component::{Icon, Sizable as _, TitleBar};
 use gpui_kit::{
     AnyWindowHandle, App, AppContext as _, Context, DispatchPhase, Entity, FocusHandle, Global,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement as _, Pixels, Point, Render, SharedString, StyleRefinement, Styled as _,
-    Subscription, WeakEntity, Window, canvas, div, prelude::*, px, rems, size,
+    ParentElement as _, PinchEvent, Pixels, Point, Render, SharedString, StyleRefinement,
+    Styled as _, Subscription, WeakEntity, Window, canvas, div, prelude::*, px, rems, size,
 };
 
 const DEFAULT_SIZE: (f32, f32) = (1080., 740.);
@@ -114,6 +115,7 @@ pub struct PopoutTabWindow {
     /// while the main window still shows the same project. Browser tabs can always dock back.
     origin_project: Option<std::path::PathBuf>,
     focus: FocusHandle,
+    pinch: PinchZoom,
     dragging_back: bool,
     close_without_dock: bool,
     settling: bool,
@@ -180,6 +182,7 @@ impl PopoutTabWindow {
             main_window,
             origin_project,
             focus,
+            pinch: PinchZoom::new(),
             dragging_back: false,
             close_without_dock: false,
             settling: false,
@@ -632,6 +635,12 @@ impl Render for PopoutTabWindow {
             .on_action(|_: &view::ZoomIn, _, cx| Settings::step_ui_scale(cx, 1))
             .on_action(|_: &view::ZoomOut, _, cx| Settings::step_ui_scale(cx, -1))
             .on_action(|_: &view::ZoomReset, _, cx| Settings::step_ui_scale(cx, 0))
+            .on_pinch(cx.listener(|this, e: &PinchEvent, _, cx| {
+                let dir = this.pinch.step(e);
+                if dir != 0 {
+                    Settings::step_ui_scale(cx, dir);
+                }
+            }))
             .on_action(cx.listener(|this, _: &tab_act::Close, window, cx| {
                 this.request_window_close(window, cx);
             }))

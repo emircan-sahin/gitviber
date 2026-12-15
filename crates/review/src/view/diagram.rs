@@ -134,7 +134,8 @@ fn model_card(i: usize, m: &Model, t: &AppTheme, go: &OnSection) -> AnyElement {
                         .child(mark(f.status, t))
                         .child(
                             div()
-                                .flex_none()
+                                .min_w_0()
+                                .truncate()
                                 .font_family(t.fonts.code.clone())
                                 .child(f.name.clone()),
                         )

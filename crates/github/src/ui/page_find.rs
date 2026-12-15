@@ -199,6 +199,63 @@ impl Marks {
         self.draw(key, whole, range, shown, cx)
     }
 
+    /// Two parts drawn as one inline run (`"{head} {suffix}"`), with `suffix_style` over the
+    /// trailing `suffix` and ⌘F highlights from both parts merged into sorted, non-overlapping
+    /// byte runs while preserving both `FindHost` keys and `reveal` offsets.
+    pub fn joined_with_suffix(
+        &self,
+        head_key: Key,
+        head: &str,
+        suffix_key: Key,
+        suffix: &str,
+        suffix_style: HighlightStyle,
+        cx: &App,
+    ) -> FindText {
+        let (shown, suffix_offset) = if head.is_empty() {
+            (SharedString::from(suffix.to_string()), 0)
+        } else if suffix.is_empty() {
+            (SharedString::from(head.to_string()), head.len())
+        } else {
+            (
+                SharedString::from(format!("{head} {suffix}")),
+                head.len() + 1,
+            )
+        };
+        let mut layers = Vec::new();
+        if !suffix.is_empty() {
+            layers.push((suffix_offset..suffix_offset + suffix.len(), suffix_style));
+        }
+        let mut reveal = None;
+        self.collect_marks(
+            head_key,
+            head,
+            0..head.len(),
+            0,
+            &mut layers,
+            &mut reveal,
+            cx,
+        );
+        self.collect_marks(
+            suffix_key,
+            suffix,
+            0..suffix.len(),
+            suffix_offset,
+            &mut layers,
+            &mut reveal,
+            cx,
+        );
+        let merged = merge_highlights(&layers);
+        let mut text = StyledText::new(shown);
+        if !merged.is_empty() {
+            text = text.with_highlights(merged);
+        }
+        FindText {
+            text,
+            reveal,
+            within: None,
+        }
+    }
+
     /// Whether part `key` has matches to mark.
     pub fn any(&self, key: Key, cx: &App) -> bool {
         self.0.as_ref().is_some_and(|f| {
@@ -207,33 +264,30 @@ impl Marks {
         })
     }
 
-    fn draw(
+    #[allow(clippy::too_many_arguments)]
+    fn collect_marks(
         &self,
         key: Key,
         whole: &str,
         range: Range<usize>,
-        shown: SharedString,
+        offset: usize,
+        out: &mut Vec<(Range<usize>, HighlightStyle)>,
+        reveal: &mut Option<Reveal>,
         cx: &App,
-    ) -> FindText {
-        let mut text = FindText {
-            text: StyledText::new(shown),
-            reveal: None,
-            within: None,
-        };
-        let Some(finder) = &self.0 else { return text };
+    ) {
+        let Some(finder) = &self.0 else { return };
         let f = finder.read(cx);
         let Some(&p) = f.by_key.get(&key).filter(|_| f.open) else {
-            return text;
+            return;
         };
         let Part::Text(_, r) = &f.listing.parts[p] else {
-            return text;
+            return;
         };
         // The page drew other text than it listed (a time that moved on): the next sync recounts.
         if f.listing.text[r.clone()] != *whole || f.marks[p].is_empty() {
-            return text;
+            return;
         }
         let t = cx.app_theme();
-        let mut marks = Vec::new();
         for (i, m) in f.marks[p].iter().enumerate() {
             let (start, end) = (m.start.max(range.start), m.end.min(range.end));
             if start >= end {
@@ -241,8 +295,8 @@ impl Marks {
             }
             let current = f.current == Some(f.bases[p] + i);
             if current && f.reveal == Some(key) && range.contains(&m.start) {
-                text.reveal = Some(Reveal {
-                    at: m.start - range.start,
+                *reveal = Some(Reveal {
+                    at: offset + (m.start - range.start),
                     page: f.scroll.clone(),
                     finder: finder.downgrade(),
                 });
@@ -256,11 +310,71 @@ impl Marks {
                 background_color: Some(wash),
                 ..Default::default()
             };
-            marks.push((start - range.start..end - range.start, style));
+            out.push((
+                offset + (start - range.start)..offset + (end - range.start),
+                style,
+            ));
         }
-        text.text = text.text.with_highlights(marks);
-        text
     }
+
+    fn draw(
+        &self,
+        key: Key,
+        whole: &str,
+        range: Range<usize>,
+        shown: SharedString,
+        cx: &App,
+    ) -> FindText {
+        let mut marks = Vec::new();
+        let mut reveal = None;
+        self.collect_marks(key, whole, range, 0, &mut marks, &mut reveal, cx);
+        let mut text = StyledText::new(shown);
+        if !marks.is_empty() {
+            text = text.with_highlights(marks);
+        }
+        FindText {
+            text,
+            reveal,
+            within: None,
+        }
+    }
+}
+
+/// Splits and merges possibly-overlapping highlight layers into sorted, non-overlapping byte runs
+/// (`StyledText::with_highlights` requires strictly non-overlapping runs). Later layers win on
+/// conflicting fields via [`HighlightStyle::highlight`].
+fn merge_highlights(
+    layers: &[(Range<usize>, HighlightStyle)],
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let mut points = Vec::with_capacity(layers.len() * 2);
+    for (r, _) in layers {
+        if r.start < r.end {
+            points.push(r.start);
+            points.push(r.end);
+        }
+    }
+    if points.is_empty() {
+        return Vec::new();
+    }
+    points.sort_unstable();
+    points.dedup();
+    let mut merged = Vec::new();
+    for seg in points.windows(2) {
+        let (start, end) = (seg[0], seg[1]);
+        let mut style: Option<HighlightStyle> = None;
+        for (r, s) in layers {
+            if r.start <= start && end <= r.end {
+                style = Some(match style {
+                    Some(acc) => acc.highlight(*s),
+                    None => *s,
+                });
+            }
+        }
+        if let Some(s) = style {
+            merged.push((start..end, s));
+        }
+    }
+    merged
 }
 
 /// A part's text, its matches washed; the current one scrolled to once it's drawn.
@@ -889,5 +1003,62 @@ mod tests {
         cx.simulate_input("^cd|ab$");
         draw(cx);
         assert_eq!(total(cx), 2);
+    }
+
+    #[test]
+    fn merge_highlights_splits_and_merges_overlapping_runs() {
+        let subtle = gpui_kit::hsla(0.0, 0.0, 0.5, 1.0);
+        let wash = gpui_kit::hsla(0.15, 0.8, 0.5, 0.4);
+        let current = gpui_kit::hsla(0.1, 0.9, 0.5, 0.7);
+        let suffix_style = HighlightStyle {
+            color: Some(subtle),
+            font_weight: Some(gpui_kit::FontWeight::NORMAL),
+            ..Default::default()
+        };
+        let match_style = HighlightStyle {
+            background_color: Some(wash),
+            ..Default::default()
+        };
+        let current_style = HighlightStyle {
+            background_color: Some(current),
+            ..Default::default()
+        };
+
+        let merged = merge_highlights(&[
+            (10..15, suffix_style),
+            (2..5, match_style),
+            (11..14, current_style),
+        ]);
+        assert_eq!(merged.len(), 4);
+        for w in merged.windows(2) {
+            assert!(w[0].0.start < w[0].0.end);
+            assert!(w[0].0.end <= w[1].0.start);
+        }
+        assert_eq!(merged[0], (2..5, match_style));
+        assert_eq!(merged[1], (10..11, suffix_style));
+        assert_eq!(
+            merged[2],
+            (
+                11..14,
+                HighlightStyle {
+                    color: Some(subtle),
+                    font_weight: Some(gpui_kit::FontWeight::NORMAL),
+                    background_color: Some(current),
+                    ..Default::default()
+                }
+            )
+        );
+        assert_eq!(merged[3], (14..15, suffix_style));
+
+        // Partial overlap between two ranges splits into three sorted runs.
+        let partial = merge_highlights(&[(0..6, suffix_style), (3..9, match_style)]);
+        assert_eq!(
+            partial,
+            vec![
+                (0..3, suffix_style),
+                (3..6, suffix_style.highlight(match_style)),
+                (6..9, match_style),
+            ]
+        );
     }
 }

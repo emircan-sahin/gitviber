@@ -291,7 +291,8 @@ fn card_button(id: SharedString, icon: IconName, tip: &'static str) -> Button {
 
 /// A card's and a composer's text, set on them rather than taken from the view they're drawn
 /// in (a code view's line height), so the heights below are the ones they draw at.
-const NOTE_TEXT: Pixels = px(12.);
+const NOTE_TEXT_REM: f32 = 0.75;
+const NOTE_LINE_REM: f32 = 1.125;
 pub(crate) const NOTE_LINE: Pixels = px(18.);
 /// As wide as a card or a composer gets.
 const NOTE_W: Pixels = px(760.);
@@ -305,7 +306,9 @@ pub(crate) fn note_card_height(note: &ReviewNote, t: &AppTheme, cx: &App) -> Pix
         weight: t.fonts.ui_weight,
         ..font(t.fonts.ui.clone())
     };
-    let mut wrapper = cx.text_system().line_wrapper(font, NOTE_TEXT);
+    let mut wrapper = cx
+        .text_system()
+        .line_wrapper(font, px(16. * NOTE_TEXT_REM * t.ui_scale));
     // Inside its border and the body's padding.
     let width = NOTE_W - px(2. + 20.);
     let lines: usize = note
@@ -318,7 +321,7 @@ pub(crate) fn note_card_height(note: &ReviewNote, t: &AppTheme, cx: &App) -> Pix
                 .count()
         })
         .sum();
-    px(4. * 2. + 2. + 4. + 24. + 8.) + NOTE_LINE * lines.max(1) as f32
+    px(4. * 2. + 2. + 4. + 24. + 8.) + NOTE_LINE * t.ui_scale * lines.max(1) as f32
 }
 
 /// An empty composer's height, as [`note_card_height`] is a card's: padding and border, the
@@ -347,8 +350,8 @@ pub(crate) fn note_card(note: &ReviewNote, root: &str, t: &AppTheme) -> AnyEleme
                 .text_color(t.foreground)
                 .font_family(t.fonts.ui.clone())
                 .font_weight(t.fonts.ui_weight)
-                .text_size(NOTE_TEXT)
-                .line_height(NOTE_LINE)
+                .text_size(rems(NOTE_TEXT_REM))
+                .line_height(rems(NOTE_LINE_REM))
                 .child(
                     div()
                         .flex()
@@ -442,8 +445,8 @@ pub(crate) fn composer(
                 .bg(t.panel)
                 .font_family(t.fonts.ui.clone())
                 .font_weight(t.fonts.ui_weight)
-                .text_size(NOTE_TEXT)
-                .line_height(NOTE_LINE)
+                .text_size(rems(NOTE_TEXT_REM))
+                .line_height(rems(NOTE_LINE_REM))
                 .child(
                     div()
                         .text_color(t.muted_foreground)

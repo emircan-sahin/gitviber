@@ -1,11 +1,9 @@
 //! Reading typography, for a document a whole pane shows (a file's or a diff's preview, a vault
-//! note): body text in the reading font (the interface's by default) sized from the code font, one
-//! centered column of comfortable width for prose, code, tables and diagrams alike, and keys that
-//! zoom the text on its own. Text inside other pages (a pull request, a comment) keeps the
-//! interface's font and size.
+//! note) and embedded prose inside app chrome (pull request & issue descriptions and comments).
+//! Inline views that don't opt in (e.g. Obsidian canvas cards) keep their parent's font and size.
 
 use gitviber_ui::keymap::markdown;
-use gitviber_ui::settings::PinchZoom;
+use gitviber_ui::settings::{DEFAULT_READING_FONT_SIZE, PinchZoom};
 use gitviber_ui::{ActiveAppTheme as _, Settings};
 use gpui_kit::base::text::TextViewStyle;
 use gpui_kit::{
@@ -20,9 +18,8 @@ pub const KEY_CONTEXT: &str = "MarkdownView MarkdownReading";
 /// Where the zoom keys bind, for a place beside a reading view that's part of it (its find bar).
 pub const ZOOM_CONTEXT: &str = "MarkdownReading";
 
-/// The body over the code font: 18px at the default 13.5px, so code blocks (at the code font's
-/// size) sit a step under the prose, and changing the code font moves the reading along.
-const BODY_PER_CODE: f32 = 4. / 3.;
+/// Code blocks and inline code against the reading body: 13.5px at the 18px default.
+const CODE_PER_BODY: f32 = 0.75;
 
 const LINE_HEIGHT: f32 = 1.65;
 
@@ -34,18 +31,33 @@ const PARAGRAPH_GAP_EM: f32 = 1.;
 /// page.
 const MEASURE_EM: f32 = 36.;
 
-/// Inline code against the body: at the code font's own size, as the code blocks are.
-const INLINE_CODE_PER_BODY: f32 = 1. / BODY_PER_CODE;
-
 /// The body's share of the theme's text color.
 const BODY_INK: f32 = 0.85;
 
 /// Tables, in the interface font, a step under the body: rows of data scan better in a sans.
 const TABLE_PER_BODY: f32 = 0.85;
 
-/// The body text's size: 18px at the default 13.5px code font, before any zoom.
+/// Embedded prose base size in rems: 14px at 1rem = 16px (`ui_scale = 1.0`), matching GitHub web.
+const EMBEDDED_BASE_REM: f32 = 0.875;
+const EMBEDDED_RATIO_MIN: f32 = 0.8;
+const EMBEDDED_RATIO_MAX: f32 = 1.35;
+const EMBEDDED_LINE_HEIGHT: f32 = 1.55;
+const EMBEDDED_BODY_INK: f32 = 0.9;
+const EMBEDDED_CODE_PER_BODY: f32 = 0.875;
+const EMBEDDED_TABLE_PER_BODY: f32 = 0.9;
+const EMBEDDED_PARAGRAPH_GAP_EM: f32 = 0.75;
+
+/// The body text's size: 18px by default, independent of the code font.
 pub fn text_size(cx: &App) -> Pixels {
-    px(Settings::get(cx).reading_code_size() * BODY_PER_CODE)
+    px(Settings::get(cx).reading_font_size)
+}
+
+/// Embedded prose body size: 14px at default (`reading_font_size = 18.0`, `ui_scale = 1.0`).
+/// Clamped ratio prevents PR/issue comments from shrinking to micro-text or dwarfing the title.
+pub fn embedded_text_size(window: &Window, cx: &App) -> Pixels {
+    let ratio = (Settings::get(cx).reading_font_size / DEFAULT_READING_FONT_SIZE)
+        .clamp(EMBEDDED_RATIO_MIN, EMBEDDED_RATIO_MAX);
+    window.rem_size() * (EMBEDDED_BASE_REM * ratio)
 }
 
 /// The widest the readable column gets.
@@ -69,6 +81,16 @@ pub fn typography<E: Styled>(el: E, cx: &App) -> E {
     el.font_family(cx.app_theme().fonts.reading.clone())
         .text_size(text_size(cx))
         .line_height(relative(LINE_HEIGHT))
+        .font_weight(FontWeight::NORMAL)
+        .font_features(code_features(cx))
+}
+
+/// Embedded prose typography on `el`: interface sans-serif at Regular weight (restoring bold
+/// contrast over the workspace's Medium), 1.55 line height, and editor ligatures for code.
+pub fn embedded_typography<E: Styled>(el: E, window: &Window, cx: &App) -> E {
+    el.font_family(cx.app_theme().fonts.ui.clone())
+        .text_size(embedded_text_size(window, cx))
+        .line_height(relative(EMBEDDED_LINE_HEIGHT))
         .font_weight(FontWeight::NORMAL)
         .font_features(code_features(cx))
 }
@@ -103,7 +125,7 @@ pub fn style(window: &Window, cx: &App) -> TextViewStyle {
         // Long prose at the full text color glares on a dark theme.
         .with_foreground(ink.opacity(BODY_INK))
         .with_paragraph_gap(rems(PARAGRAPH_GAP_EM * (size / window.rem_size())))
-        .with_inline_code_scale(INLINE_CODE_PER_BODY)
+        .with_inline_code_scale(CODE_PER_BODY)
         // No background here: the text view falls back to its code background.
         .with_inline_code(HighlightStyle {
             font_weight: Some(fonts.code_weight),
@@ -116,10 +138,56 @@ pub fn style(window: &Window, cx: &App) -> TextViewStyle {
         })
         .with_code_block(
             StyleRefinement::default()
-                .text_size(size / BODY_PER_CODE)
+                .text_size(size * CODE_PER_BODY)
                 .font_weight(fonts.code_weight)
                 .line_height(relative(fonts.code_line_height))
                 .rounded(px(8.)),
+        )
+        .with_table(table)
+}
+
+/// Embedded markdown text style: compact headings that stay under the PR/issue title, code blocks
+/// smaller than prose and scaling with zoom, and horizontally scrollable GFM tables.
+pub fn embedded_style(window: &Window, cx: &App) -> TextViewStyle {
+    let body_size = embedded_text_size(window, cx);
+    let fonts = &cx.app_theme().fonts;
+    let ui = fonts.ui.clone();
+    let heading_font = ui.clone();
+    let ink = cx.app_theme().foreground;
+    let mut table = StyleRefinement::default()
+        .font_family(ui)
+        .font_weight(fonts.ui_weight)
+        .text_size(body_size * EMBEDDED_TABLE_PER_BODY)
+        .line_height(relative(1.45));
+    table.overflow.x = Some(gpui_kit::Overflow::Scroll);
+    TextViewStyle::from_theme(&gpui_kit::base::Theme::global(cx))
+        .with_foreground(ink.opacity(EMBEDDED_BODY_INK))
+        .with_paragraph_gap(rems(
+            EMBEDDED_PARAGRAPH_GAP_EM * (body_size / window.rem_size()),
+        ))
+        .with_inline_code_scale(EMBEDDED_CODE_PER_BODY)
+        .with_inline_code(HighlightStyle {
+            font_weight: Some(fonts.code_weight),
+            ..Default::default()
+        })
+        .with_heading(move |level| {
+            let scale = match level {
+                1 => 1.2,
+                2 => 1.12,
+                3 => 1.05,
+                _ => 1.0,
+            };
+            StyleRefinement::default()
+                .font_family(heading_font.clone())
+                .text_size(body_size * scale)
+                .text_color(ink)
+        })
+        .with_code_block(
+            StyleRefinement::default()
+                .text_size(body_size * EMBEDDED_CODE_PER_BODY)
+                .font_weight(fonts.code_weight)
+                .line_height(relative(fonts.code_line_height))
+                .rounded(px(6.)),
         )
         .with_table(table)
 }

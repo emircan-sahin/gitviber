@@ -23,9 +23,10 @@ use gitviber_terminal::agent::{Handoff, handoff_to};
 use gitviber_ui::actions::{conflict, diff};
 use gitviber_ui::keymap::shortcut_label;
 use gitviber_ui::memory::Live;
+use gitviber_ui::settings::PinchZoom;
 use gitviber_ui::widgets::{FileIcon, PathLabel, Toggle as _};
 use gitviber_ui::workspace::{Toast, Workspace};
-use gitviber_ui::{ActiveAppTheme as _, AppTheme};
+use gitviber_ui::{ActiveAppTheme as _, AppTheme, Settings};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::input::Rope;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -33,8 +34,8 @@ use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable, Font,
-    Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div,
+    Hsla, InteractiveElement as _, IntoElement, ParentElement as _, PinchEvent, Render,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div,
     prelude::FluentBuilder as _, px,
 };
 use std::collections::{HashMap, HashSet};
@@ -167,6 +168,7 @@ pub struct ConflictView {
     focus: FocusHandle,
     busy: bool,
     _load: Task<()>,
+    pinch: PinchZoom,
     _save: Task<()>,
     _tool: Task<()>,
     _ask: Task<()>,
@@ -203,6 +205,7 @@ impl ConflictView {
             in_tool: false,
             focus: cx.focus_handle(),
             busy: false,
+            pinch: PinchZoom::new(),
             _load: Task::ready(()),
             _save: Task::ready(()),
             _tool: Task::ready(()),
@@ -1372,6 +1375,13 @@ impl Render for ConflictView {
             }))
             .on_action(cx.listener(|this, _: &conflict::MarkResolved, window, cx| {
                 this.mark_resolved(window, cx)
+            }))
+            .on_pinch(cx.listener(|this, e: &PinchEvent, _, cx| {
+                cx.stop_propagation();
+                let dir = this.pinch.step(e);
+                if dir != 0 {
+                    Settings::step_code_font(cx, dir);
+                }
             }))
             .size_full()
             .bg(style.colors.background)

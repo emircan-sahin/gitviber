@@ -12,6 +12,9 @@ pub const CODE_FONT_MAX: f32 = 24.0;
 pub const DEFAULT_TERMINAL_FONT_SIZE: f32 = 14.0;
 pub const TERMINAL_FONT_MIN: f32 = 8.0;
 pub const TERMINAL_FONT_MAX: f32 = 32.0;
+pub const DEFAULT_READING_FONT_SIZE: f32 = 18.0;
+pub const READING_FONT_MIN: f32 = 12.0;
+pub const READING_FONT_MAX: f32 = 32.0;
 /// Whole-app zoom steps. Separate from the code font size.
 pub const UI_SCALES: &[f32] = &[0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5];
 pub const CODE_FONT_WEIGHTS: &[(u16, &str)] = &[
@@ -152,6 +155,14 @@ string_enum!(
         LocalInApp = "local_in_app",
         BuiltIn = "built_in",
         External = "external",
+    }
+);
+string_enum!(
+    /// Two-finger horizontal trackpad swipe direction for switching terminal panes and tabs.
+    TerminalSwipe {
+        Natural = "natural",
+        Reversed = "reversed",
+        Off = "off",
     }
 );
 
@@ -588,6 +599,7 @@ via_serde!(
     OptionKey,
     ResumeMode,
     TerminalCursor,
+    TerminalSwipe,
     ImageCompare,
     OpenLinksIn,
     NotifySound,
@@ -707,8 +719,8 @@ settings! {
     code_font: CodeFont = CodeFont::platform_default(),
     custom_code_font: String = String::new(),
     code_font_size: f32 = DEFAULT_FONT_SIZE,
-    /// Points a rendered document's text (a preview, a vault note) is set above the code font.
-    reading_font_offset: f32 = 0.0,
+    /// Body text size in pixels for rendered markdown documents, vault notes, and embedded PR/issue prose.
+    reading_font_size: f32 = DEFAULT_READING_FONT_SIZE,
     /// Read from `markdownFont`: 0.1.23 stored its Charter default as `readingFont`, so everyone
     /// starts again on the interface font.
     markdown_font: ReadingFont = ReadingFont::Interface,
@@ -766,6 +778,7 @@ settings! {
     /// One of SCROLLBACK_LINES.
     terminal_scrollback: u32 = 10_000,
     terminal_smooth_scroll: bool = true,
+    terminal_swipe: TerminalSwipe = TerminalSwipe::Natural,
     terminal_screen_reader: bool = false,
     /// Markdown files open rendered rather than as source, as the last one was switched to
     /// (diffs always start on the diff).
@@ -909,9 +922,13 @@ impl Settings {
             CODE_FONT_MAX,
             d.code_font_size,
         );
-        let span = CODE_FONT_MAX - CODE_FONT_MIN;
-        self.reading_font_offset =
-            clamp_half(self.reading_font_offset, -span, span, d.reading_font_offset);
+        self.reading_font_size = if self.reading_font_size.is_finite() {
+            self.reading_font_size
+                .round()
+                .clamp(READING_FONT_MIN, READING_FONT_MAX)
+        } else {
+            d.reading_font_size
+        };
         self.terminal_font_size = if self.terminal_font_size.is_finite() {
             self.terminal_font_size
                 .round()
@@ -1023,12 +1040,6 @@ impl Settings {
         } else {
             &self.light_syntax_theme
         }
-    }
-
-    /// The code font size a rendered document reads at: the code font's, moved by its own offset,
-    /// in the code font's range.
-    pub fn reading_code_size(&self) -> f32 {
-        (self.code_font_size + self.reading_font_offset).clamp(CODE_FONT_MIN, CODE_FONT_MAX)
     }
 
     /// The whitespace diffs ignore now, or None.

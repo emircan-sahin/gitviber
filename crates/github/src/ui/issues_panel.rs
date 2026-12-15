@@ -452,7 +452,9 @@ fn issue_row(
         .child(
             div()
                 .id(("author", pane * 100_000 + ix))
-                .flex_none()
+                .max_w(px(120.))
+                .min_w_0()
+                .truncate()
                 .cursor_pointer()
                 .hover(move |s| s.text_color(underline).underline())
                 .child(gitviber_ui::widgets::single_line(&i.author))

@@ -26,10 +26,11 @@ use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::InputEvent;
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EntityId, FocusHandle, FontWeight,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ListAlignment, ListState,
+    HighlightStyle, InteractiveElement as _, IntoElement, KeyDownEvent, ListAlignment, ListState,
     ParentElement as _, PinchEvent, Pixels, Render, ScrollHandle, ScrollStrategy, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, UniformListScrollHandle,
     WeakEntity, Window, div, list, prelude::FluentBuilder as _, px, rems, uniform_list,
@@ -179,7 +180,7 @@ pub struct PullView {
     bodies_asked: bool,
     files_scroll: UniformListScrollHandle,
     pinch: PinchZoom,
-    last_scale: f32,
+    measured_size: (f32, f32, f32),
     _ci: Option<CiWatch>,
     _detail: Task<()>,
     _files: Task<()>,
@@ -219,6 +220,7 @@ impl PullView {
                     cx.notify();
                 }
             }),
+            cx.observe_global::<Settings>(|_, cx| cx.notify()),
             cx.observe_window_activation(window, |_, window, cx| {
                 if window.is_window_active() {
                     Cache::wake(cx);
@@ -299,7 +301,10 @@ impl PullView {
             bodies_asked: false,
             files_scroll: UniformListScrollHandle::new(),
             pinch: PinchZoom::new(),
-            last_scale: theme(cx).ui_scale,
+            measured_size: {
+                let s = Settings::get(cx);
+                (theme(cx).ui_scale, s.reading_font_size, s.line_height)
+            },
             _ci: None,
             _detail: Task::ready(()),
             _files: Task::ready(()),
@@ -1409,16 +1414,25 @@ fn comment_chip(n: usize, t: &AppTheme) -> AnyElement {
         .into_any_element()
 }
 
-fn branch_chip(name: impl IntoElement, t: &AppTheme) -> AnyElement {
+fn branch_chip(
+    id: &'static str,
+    full: impl Into<SharedString>,
+    name: impl IntoElement,
+    t: &AppTheme,
+) -> AnyElement {
+    let tip: SharedString = full.into();
     div()
-        .flex_none()
+        .id(id)
+        .max_w(px(260.))
+        .min_w_0()
         .px(px(6.))
         .rounded(px(3.))
         .bg(t.primary.opacity(0.12))
         .text_color(t.primary)
         .font_family(t.fonts.code.clone())
         .text_size(rems(0.69))
-        .child(name)
+        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        .child(div().min_w_0().truncate().child(name))
         .into_any_element()
 }
 
@@ -1871,6 +1885,7 @@ impl PullView {
         let marks = self.find.marks();
         let f = &self.failures[&id];
         let mut col = div()
+            .debug_selector(|| "failure-box".into())
             .border_y_1()
             .border_color(t.border)
             .bg(t.panel.opacity(0.5))
@@ -1885,7 +1900,7 @@ impl PullView {
                             .flex()
                             .items_center()
                             .gap(px(8.))
-                            .child(div().flex_1().child(error_text(
+                            .child(div().flex_1().min_w_0().child(error_text(
                                 ("failure-error", row),
                                 &failure_error(e),
                                 t.removed,
@@ -1952,6 +1967,8 @@ impl PullView {
                     )
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .flex_wrap()
                             .gap(px(4.))
@@ -1963,6 +1980,8 @@ impl PullView {
                                         marks.text(("annotation-place", at), place, cx),
                                         &t,
                                     )
+                                    .max_w_full()
+                                    .min_w_0()
                                     .text_color(t.primary)
                                     .font_family(t.fonts.code.clone())
                                     .on_click(
@@ -1980,13 +1999,25 @@ impl PullView {
                                 )
                             })
                             .when(!a.title.is_empty(), |d| {
-                                d.child(div().font_weight(t.semibold()).child(marks.text(
-                                    ("annotation-title", at),
-                                    format!("{}:", a.title),
-                                    cx,
-                                )))
+                                d.child(div().min_w_0().font_weight(t.semibold()).child(
+                                    marks.text(
+                                        ("annotation-title", at),
+                                        format!("{}:", a.title),
+                                        cx,
+                                    ),
+                                ))
                             })
-                            .child(marks.text(("annotation-message", at), a.message.clone(), cx)),
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .max_w_full()
+                                    .debug_selector(move || format!("annotation-message-{i}"))
+                                    .child(marks.text(
+                                        ("annotation-message", at),
+                                        a.message.clone(),
+                                        cx,
+                                    )),
+                            ),
                     ),
             );
         }
@@ -2138,9 +2169,11 @@ impl PullView {
                         .text_size(rems(0.69))
                         .text_color(t.subtle)
                         .child(
-                            marks
-                                .text(("day", n), commits_on(&day), cx)
-                                .within(&self.commits_scroll),
+                            div().min_w_0().truncate().child(
+                                marks
+                                    .text(("day", n), commits_on(&day), cx)
+                                    .within(&self.commits_scroll),
+                            ),
                         )
                         .into_any_element(),
                 );
@@ -2683,16 +2716,19 @@ impl PullView {
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .gap(px(8.))
                             .text_size(rems(0.72))
-                            .child(div().font_weight(t.semibold()).child(marks.text(
-                                ("comment-author", i),
-                                c.author.clone(),
-                                cx,
-                            )))
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_weight(t.semibold())
+                                    .child(marks.text(("comment-author", i), c.author.clone(), cx)),
+                            )
                             .children(verdict)
-                            .child(div().text_color(t.subtle).child(marks.text(
+                            .child(div().flex_none().text_color(t.subtle).child(marks.text(
                                 ("comment-time", i),
                                 ago(&c.created_at),
                                 cx,
@@ -2895,23 +2931,32 @@ impl PullView {
             .child(pull_pill(p.state, p.draft, &t))
             .child(
                 div()
+                    .min_w_0()
                     .text_color(t.foreground.opacity(0.85))
                     .child(marks.text(("who", 0), who, cx)),
             )
-            .child(marks.text(("verb", 0), verb, cx))
+            .child(div().min_w_0().child(marks.text(("verb", 0), verb, cx)))
             .child(branch_chip(
+                "head-branch",
+                p.head_ref.clone(),
                 marks.text(("head", 0), p.head_ref.clone(), cx),
                 &t,
             ))
-            .child(marks.text(("into", 0), "into", cx))
+            .child(div().min_w_0().child(marks.text(("into", 0), "into", cx)))
             .child(branch_chip(
+                "base-branch",
+                p.base_ref.clone(),
                 marks.text(("base", 0), p.base_ref.clone(), cx),
                 &t,
             ))
             .children(ci_badge("head-ci", head_ci.filter(|_| open), &t))
             .when_some(d.clone(), |m, d| {
                 m.child(div().text_color(t.subtle).child("·"))
-                    .child(marks.text(("commit-count", 0), commit_count(d.commits), cx))
+                    .child(div().min_w_0().child(marks.text(
+                        ("commit-count", 0),
+                        commit_count(d.commits),
+                        cx,
+                    )))
                     .child(LineCounts::new(
                         Some(d.additions as u32),
                         Some(d.deletions as u32),
@@ -3025,24 +3070,24 @@ impl PullView {
                         div()
                             .flex_1()
                             .min_w_0()
+                            .debug_selector(|| "pull-title-col".into())
                             .child(
                                 div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .gap_x(px(6.))
+                                    .debug_selector(|| "pull-title".into())
                                     .text_size(rems(1.06))
                                     .font_weight(t.semibold())
-                                    .child(marks.text(("title", 0), p.title.clone(), cx))
-                                    .child(
-                                        div()
-                                            .text_color(t.subtle)
-                                            .font_weight(FontWeight::NORMAL)
-                                            .child(marks.text(
-                                                ("number", 0),
-                                                format!("#{}", p.number),
-                                                cx,
-                                            )),
-                                    ),
+                                    .child(marks.joined_with_suffix(
+                                        ("title", 0),
+                                        &p.title,
+                                        ("number", 0),
+                                        &format!("#{}", p.number),
+                                        HighlightStyle {
+                                            color: Some(t.subtle),
+                                            font_weight: Some(FontWeight::NORMAL),
+                                            ..Default::default()
+                                        },
+                                        cx,
+                                    )),
                             )
                             .child(meta),
                     ),
@@ -3063,7 +3108,12 @@ impl PullView {
             page.children(self.commits_section(total.max(self.commits().len() as u64), window, cx));
         page = page.child(self.files_section(d.as_deref(), cx));
         let desc = match (self.body_view(), &d) {
-            (Some(md), _) => div().px(px(12.)).py(px(10.)).child(md).into_any_element(),
+            (Some(md), _) => div()
+                .debug_selector(|| "pr-description".into())
+                .px(px(12.))
+                .py(px(10.))
+                .child(md)
+                .into_any_element(),
             (None, Some(_)) => div()
                 .px(px(12.))
                 .py(px(10.))
@@ -3111,9 +3161,15 @@ impl PullView {
 impl Render for PullView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
-        if (t.ui_scale - self.last_scale).abs() > f32::EPSILON {
+        let s = Settings::get(cx);
+        let size = (t.ui_scale, s.reading_font_size, s.line_height);
+        if (size.0 - self.measured_size.0).abs() > f32::EPSILON
+            || (size.1 - self.measured_size.1).abs() > f32::EPSILON
+            || (size.2 - self.measured_size.2).abs() > f32::EPSILON
+        {
             self.body_heights.clear();
-            self.last_scale = t.ui_scale;
+            self.page.remeasure();
+            self.measured_size = size;
         }
         // Shown again after a wake: read again if the last read is old.
         let (wakes, generation) = (Cache::wakes(cx), Cache::generation(cx));
@@ -4000,5 +4056,243 @@ mod tests {
             "stopped propagation so parent never double-zooms"
         );
         cx.update(|_, cx| Settings::step_ui_scale(cx, 0));
+    }
+
+    #[gpui_kit::test]
+    fn reading_font_size_change_remeasures_pull_view(cx: &mut TestAppContext) {
+        setup(cx);
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let ws = cx.new(Workspace::new);
+            Workspace::register_window(&ws, window, cx);
+            let p = pull(1);
+            let view =
+                cx.new(|cx| PullView::new(ws.downgrade(), p.url.clone(), Some(p), window, cx));
+            Host(ws, view)
+        });
+        cx.run_until_parked();
+        let view = host.read_with(cx, |h, _| h.1.clone());
+        view.update(cx, |v, cx| {
+            let mut d = detail("success");
+            d.body = "First paragraph of the pull request description.\n\nSecond paragraph with enough prose to grow noticeably when reading font size increases.\n\nThird paragraph for clear vertical measurement.".into();
+            d.changed_files = 0;
+            d.commits = 0;
+            d.ci.checks.clear();
+            v.detail = Some(Arc::new(d));
+            v.detail_error = None;
+            v.detail_at = Some(Instant::now());
+            v.text_stale = true;
+            cx.notify();
+        });
+        let total_height = |cx: &mut VisualTestContext| {
+            draw(cx);
+            draw(cx);
+            view.read_with(cx, |v, _| {
+                (0..v.page.item_count())
+                    .filter_map(|ix| v.page.bounds_for_item(ix))
+                    .map(|b| f32::from(b.size.height))
+                    .sum::<f32>()
+            })
+        };
+        let before = total_height(cx);
+        cx.update(|_, cx| (0..4).for_each(|_| Settings::step_reading_size(cx, 1)));
+        let after = total_height(cx);
+        let measured = view.read_with(cx, |v, _| v.measured_size.1);
+        assert_eq!(
+            measured,
+            gitviber_ui::settings::DEFAULT_READING_FONT_SIZE + 4.0
+        );
+        assert!(after > before, "{after} after {before}");
+        cx.update(|_, cx| Settings::step_reading_size(cx, 0));
+    }
+
+    #[gpui_kit::test]
+    fn long_pr_title_wraps_within_narrow_viewport_and_find_highlights_title_and_number(
+        cx: &mut TestAppContext,
+    ) {
+        #[expect(dead_code)]
+        struct NarrowHost(Entity<Workspace>, Entity<PullView>);
+        impl Render for NarrowHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(600.)).h(px(600.)).child(self.1.clone())
+            }
+        }
+
+        setup(cx);
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let ws = cx.new(Workspace::new);
+            Workspace::register_window(&ws, window, cx);
+            let p = pull(184);
+            let view =
+                cx.new(|cx| PullView::new(ws.downgrade(), p.url.clone(), Some(p), window, cx));
+            NarrowHost(ws, view)
+        });
+        cx.run_until_parked();
+        let view = host.read_with(cx, |h, _| h.1.clone());
+        let long_title = "Fix horizontal text overflow when rendering very long pull request titles with unbroken identifiers like pull_184_overflow_repro in narrow panes";
+        assert!(long_title.len() >= 140);
+        view.update(cx, |v, cx| {
+            let mut d = detail("success");
+            d.pull = crate::ui::core_pull(&pull(184));
+            d.pull.title = long_title.into();
+            d.changed_files = 0;
+            d.commits = 0;
+            d.ci.checks.clear();
+            v.detail = Some(Arc::new(d));
+            v.detail_error = None;
+            v.detail_at = Some(Instant::now());
+            v.text_stale = true;
+            cx.notify();
+        });
+        draw(cx);
+        draw(cx);
+        let col = cx.debug_bounds("pull-title-col").expect("title column");
+        let title = cx.debug_bounds("pull-title").expect("title");
+        assert!(
+            title.right() <= col.right() + px(0.5),
+            "title right {:?} exceeded column right {:?}",
+            title.right(),
+            col.right()
+        );
+        assert!(
+            title.size.height >= px(36.),
+            "expected wrapped multi-line title, got height {:?}",
+            title.size.height
+        );
+
+        cx.update(|window, cx| view.update(cx, |v, cx| v.open_find(window, cx)));
+        cx.simulate_input("184");
+        draw(cx);
+        draw(cx);
+        let finder = view.read_with(cx, |v, _| v.find.finder()).expect("open");
+        assert_eq!(finder.read_with(cx, |f, _| f.state()), (Some(0), 2, None));
+        cx.simulate_keystrokes("enter");
+        draw(cx);
+        draw(cx);
+        assert_eq!(finder.read_with(cx, |f, _| f.state()), (Some(1), 2, None));
+    }
+
+    #[gpui_kit::test]
+    fn ci_failure_annotation_wraps_long_message_within_section_bounds(cx: &mut TestAppContext) {
+        #[expect(dead_code)]
+        struct NarrowHost(Entity<Workspace>, Entity<PullView>);
+        impl Render for NarrowHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(600.)).h(px(900.)).child(self.1.clone())
+            }
+        }
+
+        setup(cx);
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let ws = cx.new(Workspace::new);
+            Workspace::register_window(&ws, window, cx);
+            let p = pull(1);
+            let view =
+                cx.new(|cx| PullView::new(ws.downgrade(), p.url.clone(), Some(p), window, cx));
+            NarrowHost(ws, view)
+        });
+        cx.run_until_parked();
+        let view = host.read_with(cx, |h, _| h.1.clone());
+        let long_msg = "error[E0308]: mismatched types in crates/github/src/ui/pull_view.rs — expected a wrapped annotation block that stays inside the checks section without clipping off the right edge";
+        assert!(long_msg.len() >= 160);
+        view.update(cx, |v, cx| {
+            let mut d = detail("failure");
+            d.changed_files = 0;
+            d.commits = 0;
+            v.detail = Some(Arc::new(d));
+            v.detail_error = None;
+            v.detail_at = Some(Instant::now());
+            v.text_stale = true;
+            v.failures.insert(
+                7,
+                Failure {
+                    data: Some(Arc::new(CheckFailure {
+                        title: "clippy failed".into(),
+                        summary: String::new(),
+                        annotations: vec![Annotation {
+                            path: "crates/github/src/ui/pull_view.rs".into(),
+                            line: 1942,
+                            level: "failure".into(),
+                            title: "mismatched types".into(),
+                            message: long_msg.into(),
+                        }],
+                        annotations_error: None,
+                        log: None,
+                        log_error: None,
+                    })),
+                    error: None,
+                    log: ScrollHandle::new(),
+                    _task: Task::ready(()),
+                },
+            );
+            cx.notify();
+        });
+        draw(cx);
+        draw(cx);
+        let section = cx.debug_bounds("failure-box").expect("failure box");
+        let msg = cx
+            .debug_bounds("annotation-message-0")
+            .expect("annotation message");
+        assert!(
+            msg.right() <= section.right() + px(0.5),
+            "annotation right {:?} exceeded section right {:?}",
+            msg.right(),
+            section.right()
+        );
+        assert!(
+            msg.size.height >= px(28.),
+            "expected wrapped annotation message, got height {:?}",
+            msg.size.height
+        );
+    }
+
+    #[gpui_kit::test]
+    fn wide_gfm_table_in_pr_description_enables_horizontal_scroll(cx: &mut TestAppContext) {
+        #[expect(dead_code)]
+        struct NarrowHost(Entity<Workspace>, Entity<PullView>);
+        impl Render for NarrowHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(600.)).h(px(900.)).child(self.1.clone())
+            }
+        }
+
+        setup(cx);
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let ws = cx.new(Workspace::new);
+            Workspace::register_window(&ws, window, cx);
+            let p = pull(1);
+            let view =
+                cx.new(|cx| PullView::new(ws.downgrade(), p.url.clone(), Some(p), window, cx));
+            NarrowHost(ws, view)
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            let style = gitviber_markdown::reading::embedded_style(window, cx);
+            assert_eq!(style.table().overflow.x, Some(gpui_kit::Overflow::Scroll));
+        });
+        let view = host.read_with(cx, |h, _| h.1.clone());
+        let table = "| Column One | Column Two | Column Three | Column Four | Column Five | Column Six |\n\
+                     | --- | --- | --- | --- | --- | --- |\n\
+                     | alpha_long_value | beta_long_value | gamma_long_value | delta_long_value | epsilon_long_value | zeta_long_value |";
+        view.update(cx, |v, cx| {
+            let mut d = detail("success");
+            d.body = table.into();
+            d.changed_files = 0;
+            d.commits = 0;
+            d.ci.checks.clear();
+            v.detail = Some(Arc::new(d));
+            v.detail_error = None;
+            v.detail_at = Some(Instant::now());
+            v.text_stale = true;
+            cx.notify();
+        });
+        draw(cx);
+        draw(cx);
+        let desc = cx.debug_bounds("pr-description").expect("pr description");
+        assert!(
+            desc.right() <= px(600.5),
+            "description right {:?} exceeded viewport",
+            desc.right()
+        );
+        assert!(desc.size.height > px(40.));
     }
 }

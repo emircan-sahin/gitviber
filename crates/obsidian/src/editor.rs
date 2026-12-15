@@ -16,13 +16,14 @@ use gitviber_files::text;
 use gitviber_ui::ActiveAppTheme as _;
 use gitviber_ui::keymap::{editor, file};
 use gitviber_ui::memory::Live;
+use gitviber_ui::settings::PinchZoom;
 use gitviber_ui::workspace::{SaveDone, Toast, Workspace};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{Editor, EditorState, InputEvent, TabSize};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, Styled as _, Subscription,
-    Task, WeakEntity, Window, div, prelude::FluentBuilder as _, relative,
+    InteractiveElement as _, IntoElement, ParentElement as _, PinchEvent, Render, Styled as _,
+    Subscription, Task, WeakEntity, Window, div, prelude::FluentBuilder as _, relative,
 };
 
 use crate::edits::{self, Edit};
@@ -57,6 +58,7 @@ pub struct NoteEditor {
     /// What was typed was dropped (Don't Save): it isn't kept as the view goes.
     forgotten: bool,
     focus: FocusHandle,
+    pinch: PinchZoom,
     _change: Subscription,
     _keep_on_exit: [Subscription; 2],
     _save: Task<()>,
@@ -168,6 +170,7 @@ impl NoteEditor {
             saving: false,
             forgotten: false,
             focus: cx.focus_handle(),
+            pinch: PinchZoom::new(),
             _change: change,
             _keep_on_exit: keep_on_exit,
             _save: Task::ready(()),
@@ -413,6 +416,13 @@ impl Render for NoteEditor {
             }))
             .on_action(cx.listener(|_, _: &editor::ToggleWrap, _, cx| {
                 gitviber_ui::Settings::update(cx, |s| s.word_wrap = !s.word_wrap);
+            }))
+            .on_pinch(cx.listener(|this, e: &PinchEvent, _, cx| {
+                cx.stop_propagation();
+                let dir = this.pinch.step(e);
+                if dir != 0 {
+                    gitviber_ui::Settings::step_code_font(cx, dir);
+                }
             }))
             .child(
                 Editor::new(&self.state)

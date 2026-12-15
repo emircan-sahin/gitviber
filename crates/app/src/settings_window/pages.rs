@@ -75,23 +75,16 @@ fn slider_row(slider: &Entity<SliderState>, label: String, disabled: bool) -> An
         .into_any_element()
 }
 
-/// Reading body size in pixels (`reading_code_size() * 4 / 3`, matching `markdown::reading`),
-/// formatted cleanly without trailing `.0`.
+/// Reading body size in pixels, formatted as a clean integer.
 fn reading_px_label(s: &Settings) -> String {
-    let body = s.reading_code_size() * 4.0 / 3.0;
-    let rounded = (body * 10.0).round() / 10.0;
-    if (rounded - rounded.round()).abs() < 0.05 {
-        format!("{:.0}", rounded.round())
-    } else {
-        format!("{rounded:.1}")
-    }
+    format!("{:.0}", s.reading_font_size.round())
 }
 
-/// Stepper for rendered Markdown & vault note text size, backed by `Settings::step_reading_size`.
+/// Stepper for rendered Markdown, vault note, and embedded PR/issue text size.
 fn reading_size_row(id: &'static str, title: &str, hint: super::shell::Hint) -> Row {
     Row::new(title.to_string(), move |_, _, cx| {
         let s = Settings::get(cx);
-        let code_size = s.reading_code_size();
+        let size = s.reading_font_size;
         let label = reading_px_label(s);
         let t = cx.app_theme();
         div()
@@ -102,7 +95,7 @@ fn reading_size_row(id: &'static str, title: &str, hint: super::shell::Hint) -> 
                 Button::new((id, 0usize))
                     .small()
                     .label("−")
-                    .disabled(code_size <= CODE_FONT_MIN)
+                    .disabled(size <= READING_FONT_MIN)
                     .on_click(|_, _, cx| Settings::step_reading_size(cx, -1)),
             )
             .child(
@@ -117,14 +110,14 @@ fn reading_size_row(id: &'static str, title: &str, hint: super::shell::Hint) -> 
                 Button::new((id, 1usize))
                     .small()
                     .label("+")
-                    .disabled(code_size >= CODE_FONT_MAX)
+                    .disabled(size >= READING_FONT_MAX)
                     .on_click(|_, _, cx| Settings::step_reading_size(cx, 1)),
             )
             .into_any_element()
     })
     .description(hint)
     .on_reset(
-        |cx| Settings::get(cx).reading_font_offset != 0.0,
+        |cx| Settings::get(cx).reading_font_size != DEFAULT_READING_FONT_SIZE,
         |cx| Settings::step_reading_size(cx, 0),
     )
 }
@@ -200,8 +193,8 @@ fn zoom_and_text_size() -> Group {
             "appearance-reading-size",
             "Reading & Markdown size",
             with_keys(
-                "Markdown previews and vault notes. Moves with Code & diff size until adjusted; \
-                 pinch to zoom.",
+                "Markdown previews, vault notes, and pull request & issue descriptions and \
+                 comments. Pinch in previews to adjust.",
                 &["markdown.zoomIn", "markdown.zoomOut", "markdown.zoomReset"],
             ),
         )
@@ -211,6 +204,11 @@ fn zoom_and_text_size() -> Group {
             "preview",
             "vault",
             "notes",
+            "pull request",
+            "pr",
+            "issue",
+            "comment",
+            "description",
             "zoom",
         ]),
         Row::new("Reset all sizes", |_, _, cx| {
@@ -563,12 +561,21 @@ pub fn markdown(cx: &App) -> Page {
             "markdown-reading-size",
             "Text size",
             with_keys(
-                "Also under Appearance → Zoom & Text Size. Moves with Code & diff size until \
-                 adjusted; pinch to zoom.",
+                "Also under Appearance → Zoom & Text Size. Markdown previews, vault notes, and \
+                 pull request & issue descriptions and comments. Pinch in previews to adjust.",
                 &["markdown.zoomIn", "markdown.zoomOut", "markdown.zoomReset"],
             ),
         )
-        .keywords(["markdown font size", "reading size", "zoom"]),
+        .keywords([
+            "markdown font size",
+            "reading size",
+            "pull request",
+            "pr",
+            "issue",
+            "comment",
+            "description",
+            "zoom",
+        ]),
     );
     let layout = segmented(
         "markdown-width",
@@ -943,6 +950,18 @@ pub fn terminal(cx: &App) -> Page {
                 "Move through terminal history pixel by pixel. Turn off to move one full row at a time.",
                 |s| s.terminal_smooth_scroll,
                 |s, v| s.terminal_smooth_scroll = v,
+            ),
+            segmented(
+                "terminal-swipe",
+                "Trackpad swipe",
+                "Swipe horizontally with two fingers in the terminal to move across split panes and tabs.",
+                vec![
+                    ("off".into(), "Off".into()),
+                    ("natural".into(), "Natural".into()),
+                    ("reversed".into(), "Reversed".into()),
+                ],
+                |s| s.terminal_swipe.as_str().into(),
+                |s, v| s.terminal_swipe = TerminalSwipe::parse(v).unwrap_or(s.terminal_swipe),
             ),
             choice(
                 "Scrollback",
@@ -1828,10 +1847,10 @@ mod tests {
     fn reading_size_labels_format_cleanly() {
         let mut s = Settings::default();
         assert_eq!(reading_px_label(&s), "18");
-        s.reading_font_offset = 0.5;
-        assert_eq!(reading_px_label(&s), "18.7");
-        s.reading_font_offset = 1.5;
-        assert_eq!(reading_px_label(&s), "20");
+        s.reading_font_size = 19.0;
+        assert_eq!(reading_px_label(&s), "19");
+        s.reading_font_size = 24.0;
+        assert_eq!(reading_px_label(&s), "24");
     }
 
     #[gpui_kit::test]

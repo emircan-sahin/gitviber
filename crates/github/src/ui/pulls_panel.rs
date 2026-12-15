@@ -804,7 +804,9 @@ fn pull_row(
         .child(
             div()
                 .id(("author", ix))
-                .flex_none()
+                .max_w(px(120.))
+                .min_w_0()
+                .truncate()
                 .cursor_pointer()
                 .hover(move |s| s.text_color(underline).underline())
                 .child(gitviber_ui::widgets::single_line(&p.author))

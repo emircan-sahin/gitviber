@@ -532,7 +532,7 @@ impl GuideView {
                     .text_size(rems(0.75))
                     .text_color(t.muted_foreground)
                     .child(icon(IconName::Sparkles, t.subtle))
-                    .child(meta.join(" · "))
+                    .child(div().min_w_0().child(meta.join(" · ")))
                     .child(counts),
             )
             .children(self.ask_box(AskAt::Whole, cx))
@@ -626,10 +626,10 @@ impl GuideView {
                     .flex_wrap()
                     .items_center()
                     .gap(px(8.))
-                    .child(format!(
+                    .child(div().min_w_0().child(format!(
                         "Asking {program} to find risks in this change. It goes on while you look at other tabs. {}",
                         elapsed(risks_run)
-                    ))
+                    )))
                     .child(
                         Button::new("cancel-risks")
                             .xsmall()
@@ -803,11 +803,13 @@ impl GuideView {
                             .flex_wrap()
                             .items_baseline()
                             .gap(px(8.))
-                            .child(div().font_weight(t.medium()).child(if r.title.is_empty() {
-                                "Untitled".to_string()
-                            } else {
-                                r.title.clone()
-                            }))
+                            .child(div().min_w_0().font_weight(t.medium()).child(
+                                if r.title.is_empty() {
+                                    "Untitled".to_string()
+                                } else {
+                                    r.title.clone()
+                                },
+                            ))
                             .children(place.map(|p| {
                                 div()
                                     .id(SharedString::from(format!("risk-at-{i}")))
@@ -1031,11 +1033,12 @@ impl GuideView {
                                     .gap(px(4.))
                                     .child(
                                         div()
+                                            .flex_none()
                                             .text_color(t.foreground)
                                             .font_weight(t.medium())
                                             .child("Check:"),
                                     )
-                                    .child(s.check.clone()),
+                                    .child(div().flex_1().min_w_0().child(s.check.clone())),
                             ),
                         ),
                 );
@@ -1290,14 +1293,19 @@ impl GuideView {
                         IconName::TriangleAlert,
                         t.foreground,
                         &t,
-                        div().flex().flex_wrap().gap(px(6.)).child(text).child(
-                            div()
-                                .id("see-other")
-                                .text_color(t.primary)
-                                .cursor_pointer()
-                                .child("See them under Other changes")
-                                .on_click(cx.listener(|this, _, _, cx| this.go_to(0, cx))),
-                        ),
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(px(6.))
+                            .child(div().min_w_0().child(text))
+                            .child(
+                                div()
+                                    .id("see-other")
+                                    .text_color(t.primary)
+                                    .cursor_pointer()
+                                    .child("See them under Other changes")
+                                    .on_click(cx.listener(|this, _, _, cx| this.go_to(0, cx))),
+                            ),
                     ))
                     .into_any_element(),
             );
@@ -1320,13 +1328,15 @@ impl GuideView {
                     .px(px(16.))
                     .py(px(10.))
                     .flex()
+                    .flex_wrap()
                     .gap(px(6.))
                     .text_size(rems(0.8))
                     .text_color(t.muted_foreground)
-                    .child(what)
+                    .child(div().min_w_0().child(what))
                     .child(
                         div()
                             .id("show-all")
+                            .flex_none()
                             .text_color(t.primary)
                             .cursor_pointer()
                             .child("Show all")

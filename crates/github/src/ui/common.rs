@@ -519,7 +519,8 @@ impl Blocks {
                         file: None,
                         callouts: Callouts::GitHub,
                     };
-                    let view = cx.new(|cx| MarkdownView::inline(&source, base, window, cx));
+                    let view =
+                        cx.new(|cx| MarkdownView::inline(&source, base, window, cx).embedded());
                     self.items.push((source, view));
                 }
             }

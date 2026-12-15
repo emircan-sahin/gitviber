@@ -186,6 +186,7 @@ impl Row {
                             .gap_y_1()
                             .child(
                                 text(TITLE_TEXT, 1.5)
+                                    .min_w_0()
                                     .font_weight(t.medium())
                                     .text_color(if off {
                                         t.muted_foreground

@@ -387,7 +387,7 @@ impl CommitView {
                                     .gap_2()
                                     .text_size(rems(0.71875))
                                     .text_color(t.muted_foreground)
-                                    .child(c.author.clone())
+                                    .child(div().min_w_0().child(c.author.clone()))
                                     .child(div().text_color(t.subtle).child("·"))
                                     .child({
                                         let tip: SharedString = full_date(c.timestamp).into();
@@ -406,6 +406,7 @@ impl CommitView {
                                         d.child(div().text_color(t.subtle).child("·")).child(
                                             div()
                                                 .id("committed")
+                                                .min_w_0()
                                                 .child(format!("committed {committed}{by}"))
                                                 .tooltip(move |w, cx| {
                                                     Tooltip::new(tip.clone()).build(w, cx)

@@ -140,7 +140,7 @@ impl MarkdownInput {
                 file: None,
                 callouts: Callouts::GitHub,
             };
-            cx.new(|cx| MarkdownView::inline(&source, base, window, cx))
+            cx.new(|cx| MarkdownView::inline(&source, base, window, cx).embedded())
         });
         self.focus.focus(window, cx);
         cx.notify();

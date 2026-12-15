@@ -939,6 +939,8 @@ impl Render for CommitBox {
                     on_remove: OnRemove| {
             h_flex()
                 .id(id.clone())
+                .max_w_full()
+                .min_w_0()
                 .gap_1()
                 .px_1p5()
                 .rounded_sm()
@@ -952,10 +954,11 @@ impl Render for CommitBox {
                 .tooltip(move |window, cx| {
                     gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
                 })
-                .child(div().child(label))
+                .child(div().min_w_0().truncate().child(label))
                 .child(
                     div()
                         .id(SharedString::from(format!("{id}-remove")))
+                        .flex_none()
                         .cursor_pointer()
                         .child("×")
                         .on_click(move |_, window, cx| on_remove(window, cx)),
@@ -1020,6 +1023,8 @@ impl Render for CommitBox {
                     let w2 = weak.clone();
                     el.child(
                         h_flex()
+                            .w_full()
+                            .min_w_0()
                             .flex_wrap()
                             .gap_1()
                             .when(self.no_verify, |el| {
@@ -1075,6 +1080,7 @@ impl Render for CommitBox {
             .when(self.facts.detached, |el| {
                 el.child(
                     h_flex()
+                        .flex_wrap()
                         .gap_1()
                         .text_size(px(11.))
                         .text_color(t.modified)

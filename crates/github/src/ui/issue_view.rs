@@ -21,9 +21,9 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, EntityId, FocusHandle, FontWeight,
-    InteractiveElement as _, IntoElement, ListAlignment, ListState, ParentElement as _, PinchEvent,
-    Pixels, Render, SharedString, Styled as _, Subscription, Task, WeakEntity, Window, div, list,
-    prelude::FluentBuilder as _, px, rems,
+    HighlightStyle, InteractiveElement as _, IntoElement, ListAlignment, ListState,
+    ParentElement as _, PinchEvent, Pixels, Render, SharedString, Styled as _, Subscription, Task,
+    WeakEntity, Window, div, list, prelude::FluentBuilder as _, px, rems,
 };
 
 use crate::cache::{Cache, MIN_AGE, Wakes};
@@ -121,6 +121,7 @@ pub struct IssueView {
     head_focus: FocusHandle,
     find: PageFind,
     pinch: PinchZoom,
+    measured_size: (f32, f32, f32),
     _detail: Task<()>,
     _action: Task<()>,
     _signed: Task<()>,
@@ -156,6 +157,7 @@ impl IssueView {
             }),
             // The account decides what the page offers.
             super::observe_cache(|this: &Self| this.wakes, cx),
+            cx.observe_global::<Settings>(|_, cx| cx.notify()),
             cx.observe_window_activation(window, |_, window, cx| {
                 if window.is_window_active() {
                     Cache::wake(cx);
@@ -193,6 +195,10 @@ impl IssueView {
             head_focus,
             find: PageFind::default(),
             pinch: PinchZoom::new(),
+            measured_size: {
+                let s = Settings::get(cx);
+                (theme(cx).ui_scale, s.reading_font_size, s.line_height)
+            },
             _detail: Task::ready(()),
             _action: Task::ready(()),
             _signed: Task::ready(()),
@@ -814,14 +820,21 @@ impl IssueView {
                 .child(issue_pill(&i, &t))
                 .child(
                     div()
+                        .min_w_0()
                         .text_color(t.foreground.opacity(0.85))
                         .child(marks.text(("author", 0), i.author.clone(), cx)),
                 )
-                .child(marks.text(("opened", 0), opened(&i), cx));
+                .child(
+                    div()
+                        .min_w_0()
+                        .child(marks.text(("opened", 0), opened(&i), cx)),
+                );
             if !i.assignees.is_empty() {
-                meta = meta
-                    .child(div().text_color(t.subtle).child("·"))
-                    .child(marks.text(("assignees", 0), assigned(&i), cx));
+                meta = meta.child(div().text_color(t.subtle).child("·")).child(
+                    div()
+                        .min_w_0()
+                        .child(marks.text(("assignees", 0), assigned(&i), cx)),
+                );
             }
             for (n, l) in labels.iter().enumerate() {
                 meta = meta.child(label_chip(
@@ -854,20 +867,24 @@ impl IssueView {
                     div()
                         .flex_1()
                         .min_w_0()
+                        .debug_selector(|| "issue-title-col".into())
                         .child(
                             div()
-                                .flex()
-                                .flex_wrap()
-                                .gap_x(px(6.))
+                                .debug_selector(|| "issue-title".into())
                                 .text_size(rems(1.06))
                                 .font_weight(t.semibold())
-                                .child(marks.text(("title", 0), i.title.clone(), cx))
-                                .child(
-                                    div()
-                                        .text_color(t.subtle)
-                                        .font_weight(FontWeight::NORMAL)
-                                        .child(marks.text(("number", 0), number(&i), cx)),
-                                ),
+                                .child(marks.joined_with_suffix(
+                                    ("title", 0),
+                                    &i.title,
+                                    ("number", 0),
+                                    &number(&i),
+                                    HighlightStyle {
+                                        color: Some(t.subtle),
+                                        font_weight: Some(FontWeight::NORMAL),
+                                        ..Default::default()
+                                    },
+                                    cx,
+                                )),
                         )
                         .child(meta),
                 )
@@ -1069,14 +1086,18 @@ impl IssueView {
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
+                            .items_center()
                             .gap(px(8.))
                             .text_size(rems(0.72))
-                            .child(div().font_weight(t.semibold()).child(marks.text(
-                                ("comment-author", n),
-                                c.author.clone(),
-                                cx,
-                            )))
-                            .child(div().text_color(t.subtle).child(marks.text(
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_weight(t.semibold())
+                                    .child(marks.text(("comment-author", n), c.author.clone(), cx)),
+                            )
+                            .child(div().flex_none().text_color(t.subtle).child(marks.text(
                                 ("comment-time", n),
                                 ago(&c.created_at),
                                 cx,
@@ -1117,6 +1138,15 @@ impl IssueView {
 impl Render for IssueView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme(cx);
+        let s = Settings::get(cx);
+        let size = (t.ui_scale, s.reading_font_size, s.line_height);
+        if (size.0 - self.measured_size.0).abs() > f32::EPSILON
+            || (size.1 - self.measured_size.1).abs() > f32::EPSILON
+            || (size.2 - self.measured_size.2).abs() > f32::EPSILON
+        {
+            self.page.remeasure();
+            self.measured_size = size;
+        }
         let (wakes, generation) = (Cache::wakes(cx), Cache::generation(cx));
         // Another repo or account (a restored tab reads before its project opened): read again now.
         let reset = generation != self.generation;
@@ -1506,5 +1536,98 @@ mod tests {
         pinch(-0.1, cx);
         assert_eq!(scale(cx), 1.0);
         cx.update(|_, cx| Settings::step_ui_scale(cx, 0));
+    }
+
+    #[gpui_kit::test]
+    fn reading_font_size_change_remeasures_issue_view(cx: &mut TestAppContext) {
+        let (view, cx) = open_long(2, cx);
+        let total_height = |cx: &mut VisualTestContext| {
+            draw(cx);
+            draw(cx);
+            view.read_with(cx, |v, _| {
+                (0..v.page.item_count())
+                    .filter_map(|ix| v.page.bounds_for_item(ix))
+                    .map(|b| f32::from(b.size.height))
+                    .sum::<f32>()
+            })
+        };
+        let before = total_height(cx);
+        cx.update(|_, cx| (0..4).for_each(|_| Settings::step_reading_size(cx, 1)));
+        let after = total_height(cx);
+        let measured = view.read_with(cx, |v, _| v.measured_size.1);
+        assert_eq!(
+            measured,
+            gitviber_ui::settings::DEFAULT_READING_FONT_SIZE + 4.0
+        );
+        assert!(after > before, "{after} after {before}");
+        cx.update(|_, cx| Settings::step_reading_size(cx, 0));
+    }
+
+    #[gpui_kit::test]
+    fn long_title_wraps_within_narrow_viewport_and_find_highlights_title_and_number(
+        cx: &mut TestAppContext,
+    ) {
+        #[expect(dead_code)]
+        struct NarrowHost(Entity<Workspace>, Entity<IssueView>);
+        impl Render for NarrowHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().w(px(600.)).h(px(600.)).child(self.1.clone())
+            }
+        }
+
+        setup(cx);
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let ws = cx.new(Workspace::new);
+            Workspace::register_window(&ws, window, cx);
+            let i = issue(184);
+            let view =
+                cx.new(|cx| IssueView::new(ws.downgrade(), i.url.clone(), Some(i), window, cx));
+            NarrowHost(ws, view)
+        });
+        cx.run_until_parked();
+        let view = host.read_with(cx, |h, _| h.1.clone());
+        let long_title = "Fix horizontal text overflow when rendering very long issue titles with unbroken identifiers like issue_184_overflow_repro inside narrow panes";
+        assert!(long_title.len() >= 140);
+        view.update(cx, |v, cx| {
+            let mut i = crate::ui::core_issue(&issue(184));
+            i.title = long_title.into();
+            v.detail = Some(Arc::new(IssueDetail {
+                issue: i,
+                body: "Body text".into(),
+                thread: vec![],
+                closed_by: None,
+            }));
+            v.detail_error = None;
+            v.detail_at = Some(Instant::now());
+            v.text_stale = true;
+            cx.notify();
+        });
+        draw(cx);
+        draw(cx);
+        let col = cx.debug_bounds("issue-title-col").expect("title column");
+        let title = cx.debug_bounds("issue-title").expect("title");
+        assert!(
+            title.right() <= col.right() + px(0.5),
+            "title right {:?} exceeded column right {:?}",
+            title.right(),
+            col.right()
+        );
+        assert!(
+            title.size.height >= px(36.),
+            "expected wrapped multi-line title, got height {:?}",
+            title.size.height
+        );
+
+        // ⌘F highlights matches across both title and #number without panicking on overlapping runs.
+        cx.update(|window, cx| view.update(cx, |v, cx| v.open_find(window, cx)));
+        cx.simulate_input("184");
+        draw(cx);
+        draw(cx);
+        let finder = view.read_with(cx, |v, _| v.find.finder()).expect("open");
+        assert_eq!(finder.read_with(cx, |f, _| f.state()), (Some(0), 2, None));
+        cx.simulate_keystrokes("enter");
+        draw(cx);
+        draw(cx);
+        assert_eq!(finder.read_with(cx, |f, _| f.state()), (Some(1), 2, None));
     }
 }

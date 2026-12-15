@@ -859,9 +859,9 @@ fn a_markdown_preview_opened_with_focus_scrolls_with_the_keys(cx: &mut TestAppCo
     cx.simulate_keystrokes("secondary-=");
     let sizes = cx.update(|_, cx| {
         let s = gitviber_ui::Settings::get(cx);
-        (s.code_font_size, s.reading_code_size())
+        (s.code_font_size, s.reading_font_size)
     });
-    assert_eq!(sizes, (13.5, 14.));
+    assert_eq!(sizes, (13.5, 19.0));
     cx.update(|_, cx| gitviber_ui::Settings::step_reading_size(cx, 0));
     cx.simulate_keystrokes("escape");
     draw(cx);

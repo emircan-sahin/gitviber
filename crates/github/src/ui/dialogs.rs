@@ -209,6 +209,8 @@ impl Render for ReviewDialog {
                     )
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .child(
                                 div()
                                     .text_size(rems(0.75))
@@ -774,7 +776,7 @@ impl Render for CreatePullDialog {
                         .py(px(6.))
                         .text_size(rems(0.72))
                         .text_color(t.removed)
-                        .child(div().flex_1().child(format!(
+                        .child(div().flex_1().min_w_0().child(format!(
                             "{} pushes to {remote}, but a pull request needs it on origin. Pulling can stay with {remote}; only pushes move.",
                             self.head
                         )))
@@ -786,7 +788,7 @@ impl Render for CreatePullDialog {
                     .flex()
                     .items_center()
                     .gap(px(4.))
-                    .child(div().flex_1().child(Input::new(&self.title)))
+                    .child(div().flex_1().min_w_0().child(Input::new(&self.title)))
                     .when(can_suggest, |d| {
                         d.child(
                             Button::new("suggest")
@@ -815,7 +817,7 @@ impl Render for CreatePullDialog {
                     .text_size(rems(0.75))
                     .child(field_label("Base", &t))
                     .child(Button::new("base").small().label(self.base.clone()).dropdown_caret(true).dropdown_menu(move |menu, _, _| {
-                        let mut menu = menu;
+                        let mut menu = menu.scrollable(true).max_h(px(320.));
                         for b in bases.clone() {
                             let weak = weak.clone();
                             menu = menu.item(PopupMenuItem::new(b.clone()).on_click(move |_, window, cx| {
