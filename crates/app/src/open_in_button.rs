@@ -14,8 +14,8 @@ use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::{
     Anchor, App, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
-    div, img, prelude::FluentBuilder as _, px, rems,
+    ParentElement as _, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, div, img, prelude::FluentBuilder as _, px, rems,
 };
 
 pub struct OpenInButton {
@@ -23,9 +23,34 @@ pub struct OpenInButton {
     open: bool,
     /// The list's: it takes the keys as it opens.
     focus: FocusHandle,
+    scroll: ScrollHandle,
     /// The row the keys are on: the apps as listed, then Add Your Own App….
     index: Option<usize>,
     _live: Live,
+}
+
+/// Maps a logical row index (`0..apps.len()` plus `apps.len()` for "Add Your Own App…")
+/// to its child index inside `#open-in-rows`, accounting for group headers and separators.
+fn scroll_item_index(apps: &[OpenApp], target: usize) -> usize {
+    let mut child = 0;
+    let mut row = 0;
+    for (i, (_, list)) in grouped(apps).into_iter().enumerate() {
+        if i > 0 {
+            child += 1; // separator
+        }
+        child += 1; // group header
+        for _ in list {
+            if row == target {
+                return child;
+            }
+            row += 1;
+            child += 1;
+        }
+    }
+    if apps.is_empty() {
+        child += 1; // empty notice
+    }
+    child + 1 // trailing separator -> "Add Your Own App…"
 }
 
 /// The apps in the list's order.
@@ -58,6 +83,7 @@ impl OpenInButton {
             workspace,
             open: false,
             focus: cx.focus_handle(),
+            scroll: ScrollHandle::new(),
             index: None,
             _live: Live::new("OpenInButton"),
         }
@@ -85,12 +111,13 @@ impl OpenInButton {
         if open && !self.open {
             open_in::refresh(cx);
             let last = open_in::last(cx).map(|a| a.id);
-            self.index = Some(
-                listed(cx)
-                    .iter()
-                    .position(|a| Some(&a.id) == last.as_ref())
-                    .unwrap_or(0),
-            );
+            let ix = listed(cx)
+                .iter()
+                .position(|a| Some(&a.id) == last.as_ref())
+                .unwrap_or(0);
+            self.index = Some(ix);
+            self.scroll
+                .scroll_to_item(scroll_item_index(&open_in::apps(cx), ix));
         }
         self.open = open;
         cx.notify();
@@ -102,6 +129,8 @@ impl OpenInButton {
         let k = &e.keystroke;
         if let Some(to) = list_step(k, self.index, apps.len() + 1, Ends::Wrap, false) {
             self.index = Some(to);
+            self.scroll
+                .scroll_to_item(scroll_item_index(&open_in::apps(cx), to));
         } else if k.key == "enter" && !k.modifiers.modified() {
             match self.index.map(|i| apps.get(i)) {
                 Some(Some(app)) => self.pick(app, cx),
@@ -166,10 +195,18 @@ impl Render for OpenInButton {
             };
             for (i, (group, list)) in grouped(&apps).into_iter().enumerate() {
                 if i > 0 {
-                    out.push(div().my_1().h_px().bg(t.border).into_any_element());
+                    out.push(
+                        div()
+                            .flex_none()
+                            .my_1()
+                            .h_px()
+                            .bg(t.border)
+                            .into_any_element(),
+                    );
                 }
                 out.push(
                     div()
+                        .flex_none()
                         .px_2()
                         .pt_1()
                         .text_size(rems(0.65625))
@@ -189,6 +226,7 @@ impl Render for OpenInButton {
                             div()
                                 .id(SharedString::from(format!("open-in-{}", app.id)))
                                 .flex()
+                                .flex_none()
                                 .items_center()
                                 .gap_2()
                                 .h(t.scaled(26.))
@@ -216,6 +254,7 @@ impl Render for OpenInButton {
             if apps.is_empty() {
                 out.push(
                     div()
+                        .flex_none()
                         .px_2()
                         .py_1()
                         .text_color(t.subtle)
@@ -223,7 +262,14 @@ impl Render for OpenInButton {
                         .into_any_element(),
                 );
             }
-            out.push(div().my_1().h_px().bg(t.border).into_any_element());
+            out.push(
+                div()
+                    .flex_none()
+                    .my_1()
+                    .h_px()
+                    .bg(t.border)
+                    .into_any_element(),
+            );
             let close = this.clone();
             out.push(
                 lit(
@@ -231,6 +277,7 @@ impl Render for OpenInButton {
                     div()
                         .id("open-in-add")
                         .flex()
+                        .flex_none()
                         .items_center()
                         .gap_2()
                         .h(t.scaled(26.))
@@ -249,6 +296,7 @@ impl Render for OpenInButton {
             out
         };
         let focus = self.focus.clone();
+        let scroll = self.scroll.clone();
         let on_key = std::rc::Rc::new(cx.listener(Self::on_key));
         let click = cx.entity().downgrade();
         let arrow = cx.entity().downgrade();
@@ -299,10 +347,15 @@ impl Render for OpenInButton {
                     )
                     .content(move |_, _, cx| {
                         let on_key = on_key.clone();
+                        let scroll = scroll.clone();
                         div()
+                            .id("open-in-rows")
                             .track_focus(&focus)
+                            .track_scroll(&scroll)
                             .on_key_down(move |e, window, cx| on_key(e, window, cx))
                             .w(px(240.))
+                            .max_h(px(360.))
+                            .overflow_y_scroll()
                             .p_1()
                             .flex()
                             .flex_col()

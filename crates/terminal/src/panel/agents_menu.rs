@@ -310,6 +310,7 @@ impl Render for AgentsButton {
                     .gap_0p5()
                     .child(
                         div()
+                            .flex_none()
                             .px_2()
                             .pt_2()
                             .pb_1()
@@ -333,6 +334,7 @@ impl Render for AgentsButton {
                     if headed {
                         col = col.child(
                             h_flex()
+                                .flex_none()
                                 .gap_1p5()
                                 .px_2()
                                 .pt_1p5()
@@ -369,6 +371,7 @@ impl Render for AgentsButton {
                         col = col.child(
                             h_flex()
                                 .id(("agent-row", e.pane))
+                                .flex_none()
                                 .items_start()
                                 .gap_2()
                                 .px_2()

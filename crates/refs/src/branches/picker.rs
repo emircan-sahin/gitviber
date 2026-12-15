@@ -126,9 +126,16 @@ impl Render for BranchChip {
                 .items_center()
                 .gap_1p5()
                 .max_w(px(288.))
-                .child(Icon::new(IconName::GitBranch).small().text_color(t.primary))
+                .child(
+                    Icon::new(IconName::GitBranch)
+                        .small()
+                        .flex_none()
+                        .text_color(t.primary),
+                )
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
                         .truncate()
                         .font_family(t.fonts.code.clone())
                         .text_size(rems(0.75))
@@ -137,6 +144,7 @@ impl Render for BranchChip {
                 .child(
                     Icon::new(IconName::ChevronsUpDown)
                         .xsmall()
+                        .flex_none()
                         .text_color(t.subtle),
                 ),
         );
@@ -502,11 +510,12 @@ impl BranchPicker {
     }
 
     /// Where line `ix` was last drawn, when all of it is in view.
-    fn shown_line(&self, ix: usize) -> Option<Bounds<Pixels>> {
+    fn shown_line(&self, ix: usize, cx: &App) -> Option<Bounds<Pixels>> {
         let s = self.scroll.0.borrow();
         let list = s.base_handle.bounds();
-        let top = list.origin.y + s.base_handle.offset().y + px(LINE) * ix as f32;
-        let line = Bounds::new(point(list.origin.x, top), size(list.size.width, px(LINE)));
+        let line_h = cx.app_theme().scaled(LINE);
+        let top = list.origin.y + s.base_handle.offset().y + line_h * ix as f32;
+        let line = Bounds::new(point(list.origin.x, top), size(list.size.width, line_h));
         (list.size.height > px(0.) && line.top() >= list.top() && line.bottom() <= list.bottom())
             .then_some(line)
     }
@@ -520,14 +529,17 @@ impl BranchPicker {
         else {
             return;
         };
-        if let Some(line) = self.shown_line(ix) {
+        if let Some(line) = self.shown_line(ix, cx) {
             return crate::ui::open_row_menu(line, window, cx);
         }
         self.scroll.scroll_to_item(ix, ScrollStrategy::Nearest);
         let this = cx.weak_entity();
         window.on_next_frame(move |window, _| {
             window.on_next_frame(move |window, cx| {
-                let line = this.read_with(cx, |p, _| p.shown_line(ix)).ok().flatten();
+                let line = this
+                    .read_with(cx, |p, cx| p.shown_line(ix, cx))
+                    .ok()
+                    .flatten();
                 if let Some(line) = line {
                     crate::ui::open_row_menu(line, window, cx);
                 }
@@ -714,9 +726,12 @@ impl BranchPicker {
                 return base
                     .cursor_pointer()
                     .child(Icon::new(IconName::Plus).small())
-                    .child(div().truncate().child("Create branch "))
+                    .child(div().flex_none().whitespace_nowrap().child("Create branch"))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
                             .font_family(t.fonts.code.clone())
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(name.clone()),
@@ -1161,7 +1176,7 @@ impl Render for BranchPicker {
                                     range.map(|ix| this.line(&layout, ix, cx)).collect()
                                 }),
                             )
-                            .h(px((lines as f32 * LINE).min(LIST_MAX)))
+                            .h(px((lines as f32 * f32::from(t.scaled(LINE))).min(LIST_MAX)))
                             .track_scroll(&self.scroll),
                         )
                     })
@@ -1228,7 +1243,7 @@ mod tests {
     use std::time::Instant;
 
     use gitviber_ui::Project;
-    use gpui_kit::{TestAppContext, VisualTestContext, point, px, size};
+    use gpui_kit::{BorrowAppContext as _, TestAppContext, VisualTestContext, point, px, size};
 
     use super::*;
 
@@ -1300,5 +1315,67 @@ mod tests {
         // Debug build, M-series: 960 ms a key while every row was built, 7 ms drawing the ones
         // in view.
         assert!(typing.as_millis() < 250, "{typing:?}");
+    }
+
+    #[gpui_kit::test]
+    fn shown_line_and_list_height_scale_with_ui_zoom(cx: &mut TestAppContext) {
+        let dir = gitviber_ui::test_support::config_dir("refs-picker-zoom");
+        cx.update(|cx| {
+            gitviber_ui::init(cx);
+            gitviber_ui::install_core(cx);
+        });
+        let (_, cx) = cx.add_window_view(|_, _| Host);
+        let state = cx.update(|_, cx| {
+            let project = cx.new(|cx| Project::new(dir.clone(), cx));
+            RepoState::get(&project, cx)
+        });
+        cx.run_until_parked();
+        let mut list: Vec<Branch> = (1..=5)
+            .map(|i| Branch {
+                name: format!("feat-{i}"),
+                sha: format!("{i:040x}"),
+                timestamp: 1_700_000_000 - i as i64,
+                ..Default::default()
+            })
+            .collect();
+        list.push(Branch {
+            name: "main".into(),
+            current: true,
+            ..Default::default()
+        });
+        state.update(cx, |s, _| s.branches = Rc::new(list));
+        let picker =
+            cx.update(|window, cx| cx.new(|cx| BranchPicker::new(state, None, window, cx)));
+        cx.update(|window, cx| {
+            cx.update_global::<gitviber_ui::Settings, _>(|s, _| s.ui_scale = 1.5);
+            gitviber_ui::theme::refresh(cx);
+            window.set_rem_size(px(16. * 1.5));
+        });
+        let p = picker.clone();
+        cx.draw(
+            point(px(0.), px(0.)),
+            size(px(400.), px(600.)),
+            move |_, _| div().child(p),
+        );
+        let line_h = cx.update(|_, cx| cx.app_theme().scaled(LINE));
+        assert_eq!(line_h, px(42.));
+        let (lines_count, list_bounds) = picker.read_with(cx, |p, cx| {
+            (
+                p.layout(cx).lines.len(),
+                p.scroll.0.borrow().base_handle.bounds(),
+            )
+        });
+        assert!(lines_count >= 6);
+        assert_eq!(
+            list_bounds.size.height,
+            px((lines_count as f32 * f32::from(line_h)).min(LIST_MAX))
+        );
+        for ix in 0..lines_count {
+            let b = picker
+                .read_with(cx, |p, cx| p.shown_line(ix, cx))
+                .expect("line in view");
+            assert_eq!(b.origin.y, list_bounds.origin.y + line_h * ix as f32);
+            assert_eq!(b.size.height, line_h);
+        }
     }
 }

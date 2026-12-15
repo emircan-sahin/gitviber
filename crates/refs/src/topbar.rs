@@ -445,7 +445,11 @@ fn history_menu(
     redos: &[Entry],
     blocked: Option<String>,
 ) -> PopupMenu {
-    menu = menu.min_w(px(320.)).label("Undo history");
+    menu = menu
+        .min_w(px(320.))
+        .scrollable(true)
+        .max_h(px(360.))
+        .label("Undo history");
     if undos.is_empty() && redos.is_empty() {
         return menu.label(format!("{} show up here, to undo and redo.", ops::UNDOABLE));
     }
@@ -464,6 +468,7 @@ fn history_menu(
             div()
                 .id(id)
                 .flex_1()
+                .min_w_0()
                 .child(text.clone())
                 .tooltip(move |window, cx| Tooltip::new(note.clone()).build(window, cx))
         })

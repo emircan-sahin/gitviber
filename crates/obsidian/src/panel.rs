@@ -704,7 +704,7 @@ impl VaultSection {
         div()
             .debug_selector(|| "vault-header".into())
             .flex_none()
-            .h(px(HEADER_HEIGHT))
+            .h(t.scaled(HEADER_HEIGHT))
             .flex()
             .items_center()
             .gap_1()
@@ -810,7 +810,8 @@ impl Render for VaultSection {
         // leave. Too short a window takes the files down to MIN_FILES first, then this.
         let notice_shown = self.error.is_some() || empty;
         let row_h = cx.app_theme().scaled(ROW_HEIGHT);
-        let rows = HEADER_HEIGHT + LIST_TOP + (count + 1) as f32 * f32::from(row_h);
+        let header_h = f32::from(cx.app_theme().scaled(HEADER_HEIGHT));
+        let rows = header_h + LIST_TOP + (count + 1) as f32 * f32::from(row_h);
         let fit = if notice_shown { size } else { size.min(rows) };
         base.relative()
             .when(!notice_shown, |d| d.h(px(fit)))

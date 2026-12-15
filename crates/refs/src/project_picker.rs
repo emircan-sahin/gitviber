@@ -289,6 +289,7 @@ impl ProjectPicker {
         };
         div()
             .id(label)
+            .flex_none()
             .flex()
             .items_end()
             .h(t.scaled(24.))
@@ -337,6 +338,7 @@ impl ProjectPicker {
         };
         div()
             .id(("project-folder", id as usize))
+            .flex_none()
             .flex()
             .items_center()
             .gap_1p5()
@@ -446,17 +448,18 @@ impl ProjectPicker {
         let weak = cx.weak_entity();
         div()
             .id(SharedString::from(format!("project-row-{path}")))
+            .flex_none()
             .flex()
             .items_center()
             .gap_2()
             .h(t.scaled(40.))
             .overflow_hidden()
             .px_2()
-            .when(matches!(place, Place::Folder(_)), |d| d.pl(px(26.)))
+            .when(matches!(place, Place::Folder(_)), |d| d.pl(t.scaled(26.)))
             .rounded(px(3.))
             .cursor_pointer()
             .when(hot, |d| d.bg(t.primary).text_color(t.primary_foreground))
-            .child(project_tile(&path, 18., cx))
+            .child(project_tile(&path, f32::from(t.scaled(18.)), cx))
             .child(
                 div()
                     .flex_1()
@@ -598,7 +601,7 @@ impl Render for ProjectPicker {
         on_list_keys(div(), cx.listener(Self::on_key))
             .key_context("ProjectPicker ListFilter")
             .capture_key_down(cx.listener(Self::on_key))
-            .w(px(340.))
+            .w(t.scaled(340.))
             .flex()
             .flex_col()
             .child(
@@ -684,7 +687,7 @@ impl Render for ProjectPicker {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{TestAppContext, VisualTestContext, point, size};
+    use gpui_kit::{BorrowAppContext as _, TestAppContext, VisualTestContext, point, size};
 
     use super::*;
 
@@ -757,5 +760,61 @@ mod tests {
         assert_eq!(hot(cx), Some(Hot::Folder(1)));
         key("down", cx);
         assert_eq!(hot(cx), Some(Hot::Project("/w/b".into())));
+    }
+
+    #[gpui_kit::test]
+    fn rows_keep_scaled_height_and_scroll_when_many_projects(cx: &mut TestAppContext) {
+        gitviber_ui::test_support::config_dir("refs-project-picker-layout");
+        cx.update(|cx| {
+            gitviber_ui::init(cx);
+            UiState::update(cx, |s| {
+                for i in 0..18 {
+                    s.add_recent_project(&format!("/w/p{i}"));
+                }
+                s.project_org.toggle_pin("/w/p0");
+                let f = s.project_org.new_folder("Work");
+                s.project_org.move_to("/w/p1", Place::Folder(f));
+            });
+        });
+        let (_, cx) = cx.add_window_view(|_, _| Host);
+        let picker = cx.update(|window, cx| {
+            cx.new(|cx| ProjectPicker::new("/w/p0".into(), WeakEntity::new_invalid(), window, cx))
+        });
+        for scale in [1.0_f32, 1.5_f32] {
+            cx.update(|window, cx| {
+                cx.update_global::<gitviber_ui::Settings, _>(|s, _| s.ui_scale = scale);
+                gitviber_ui::theme::refresh(cx);
+                window.set_rem_size(px(16. * scale));
+            });
+            let p = picker.clone();
+            cx.draw(
+                point(px(0.), px(0.)),
+                size(px(600.), px(700.)),
+                move |_, _| div().child(p),
+            );
+            let (lines, scroll, h_header, h_folder, h_project) = picker.read_with(cx, |p, cx| {
+                let t = cx.app_theme();
+                (
+                    p.lines(cx),
+                    p.scroll.clone(),
+                    t.scaled(24.),
+                    t.scaled(28.),
+                    t.scaled(40.),
+                )
+            });
+            assert!(
+                scroll.max_offset().y > px(0.),
+                "scale={scale}: expected vertical overflow"
+            );
+            for (i, line) in lines.iter().enumerate() {
+                let expected = match line {
+                    Line::Header(_) => h_header,
+                    Line::Folder { .. } => h_folder,
+                    Line::Project { .. } => h_project,
+                };
+                let b = scroll.bounds_for_item(i).expect("row bounds");
+                assert_eq!(b.size.height, expected, "scale={scale} line={i}");
+            }
+        }
     }
 }

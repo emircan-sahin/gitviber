@@ -171,6 +171,9 @@ pub(super) struct Places {
     side: Side,
     places: Vec<Location>,
     peek: Option<Peek>,
+    scroll: ScrollHandle,
+    #[cfg(test)]
+    header_bounds: Rc<Cell<Bounds<Pixels>>>,
 }
 
 /// The lines around a peeked place (`at` of the list), the first one's number.
@@ -408,6 +411,9 @@ impl DiffView {
             side,
             places,
             peek: None,
+            scroll: ScrollHandle::new(),
+            #[cfg(test)]
+            header_bounds: Rc::default(),
         });
         if kind == LookUp::Peek {
             self.peek_at(0, cx);
@@ -529,6 +535,44 @@ impl DiffView {
         let peeking = p.peek.as_ref().map(|k| k.at);
         // A single peeked place needs no list.
         let list = !(peeking.is_some() && p.places.len() == 1);
+        let max_h = px(if peeking.is_some() { 420. } else { 280. });
+        let header_h = style.scaled(26.);
+        let header = h_flex()
+            .relative()
+            .flex_none()
+            .px_2()
+            .h(header_h)
+            .overflow_hidden()
+            .gap_2()
+            .text_color(c.subtle)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .whitespace_nowrap()
+                    .truncate()
+                    .child(p.title.clone()),
+            )
+            .when(peeking.is_some(), |el| {
+                el.child("Click the code to open it")
+            })
+            .child(
+                icon_button("places-close", Lucide::Close, "Close")
+                    .tooltip_key_binding(gitviber_ui::widgets::chord_kbd("escape"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.places = None;
+                        cx.notify();
+                    })),
+            );
+        #[cfg(test)]
+        let header = {
+            let hb = p.header_bounds.clone();
+            header.child(
+                canvas(move |b, _, _| hb.set(b), |_, _, _, _| {})
+                    .absolute()
+                    .size_full(),
+            )
+        };
         Some(
             v_flex()
                 .id("diff-places")
@@ -537,121 +581,101 @@ impl DiffView {
                 .top_2()
                 .left_4()
                 .w(px(if peeking.is_some() { 640. } else { 420. }))
-                .max_h(px(if peeking.is_some() { 420. } else { 280. }))
-                .overflow_y_scroll()
                 .p_1()
                 .rounded(px(6.))
                 .bg(c.elevated)
                 .border_1()
                 .border_color(c.border)
                 .text_size(style.ui_font_size)
+                .child(header)
                 .child(
-                    h_flex()
-                        .px_2()
-                        .h(style.scaled(26.))
-                        .overflow_hidden()
-                        .gap_2()
-                        .text_color(c.subtle)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .whitespace_nowrap()
-                                .truncate()
-                                .child(p.title.clone()),
-                        )
-                        .when(peeking.is_some(), |el| {
-                            el.child("Click the code to open it")
-                        })
-                        .child(
-                            icon_button("places-close", Lucide::Close, "Close")
-                                .tooltip_key_binding(gitviber_ui::widgets::chord_kbd("escape"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.places = None;
-                                    cx.notify();
-                                })),
-                        ),
-                )
-                .when(list, |el| {
-                    el.children(p.places.iter().enumerate().map(|(i, place)| {
-                        let label = format!("{}:{}", place.path, place.line);
-                        let path = path.clone();
-                        div()
-                            .id(("diff-place", i))
-                            .flex_none()
-                            .px_2()
-                            .h(style.scaled(22.))
-                            .overflow_hidden()
-                            .rounded_sm()
-                            .whitespace_nowrap()
-                            .truncate()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(c.hover))
-                            .when(peeking == Some(i), |el| el.bg(c.selection))
-                            .child(label)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if peeking.is_some() {
-                                    return this.peek_at(i, cx);
-                                }
-                                let Some(place) =
-                                    this.places.as_mut().map(|p| p.places.swap_remove(i))
-                                else {
-                                    return;
-                                };
-                                this.go_to(side, &path, &place, window, cx);
-                            }))
-                    }))
-                })
-                .children(p.peek.as_ref().map(|k| {
-                    let place = &p.places[k.at];
-                    let numbers = format!("{}", k.first as usize + k.lines.len()).len();
-                    let path = path.clone();
                     v_flex()
-                        .id("diff-peek")
-                        .flex_none()
-                        .mt_1()
-                        .py_1()
-                        .rounded_sm()
-                        .bg(c.background)
-                        .cursor_pointer()
-                        .font_family(style.font_family.clone())
-                        .font_weight(weight)
-                        .font_features(features)
-                        .text_size(style.font_size)
-                        .line_height(self.line)
-                        .when(k.lines.is_empty(), |el| {
-                            el.child(div().px_2().text_color(c.subtle).child(format!(
-                                "{}:{} can't be shown here.",
-                                place.path, place.line
-                            )))
+                        .id("diff-places-body")
+                        .track_scroll(&p.scroll)
+                        .max_h((max_h - header_h).max(px(80.)))
+                        .overflow_y_scroll()
+                        .when(list, |el| {
+                            el.children(p.places.iter().enumerate().map(|(i, place)| {
+                                let label = format!("{}:{}", place.path, place.line);
+                                let path = path.clone();
+                                div()
+                                    .id(("diff-place", i))
+                                    .flex_none()
+                                    .px_2()
+                                    .h(style.scaled(22.))
+                                    .overflow_hidden()
+                                    .rounded_sm()
+                                    .whitespace_nowrap()
+                                    .truncate()
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(c.hover))
+                                    .when(peeking == Some(i), |el| el.bg(c.selection))
+                                    .child(label)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if peeking.is_some() {
+                                            return this.peek_at(i, cx);
+                                        }
+                                        let Some(place) =
+                                            this.places.as_mut().map(|p| p.places.swap_remove(i))
+                                        else {
+                                            return;
+                                        };
+                                        this.go_to(side, &path, &place, window, cx);
+                                    }))
+                            }))
                         })
-                        .children(k.lines.iter().enumerate().map(|(j, text)| {
-                            let n = k.first + j as u32;
-                            h_flex()
-                                .px_2()
-                                .gap_3()
-                                .when(n == place.line, |el| el.bg(c.selection))
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .w(style.font_size * (numbers as f32 * 0.6 + 0.4))
-                                        .text_right()
-                                        .text_color(c.subtle)
-                                        .child(n.to_string()),
-                                )
-                                .child(div().whitespace_nowrap().child(text.clone()))
-                        }))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            let Some(place) = this
-                                .places
-                                .as_ref()
-                                .and_then(|p| p.places.get(p.peek.as_ref()?.at).map(copy))
-                            else {
-                                return;
-                            };
-                            this.go_to(side, &path, &place, window, cx);
-                        }))
-                }))
+                        .children(p.peek.as_ref().map(|k| {
+                            let place = &p.places[k.at];
+                            let numbers = format!("{}", k.first as usize + k.lines.len()).len();
+                            let path = path.clone();
+                            v_flex()
+                                .id("diff-peek")
+                                .flex_none()
+                                .overflow_x_scroll()
+                                .mt_1()
+                                .py_1()
+                                .rounded_sm()
+                                .bg(c.background)
+                                .cursor_pointer()
+                                .font_family(style.font_family.clone())
+                                .font_weight(weight)
+                                .font_features(features)
+                                .text_size(style.font_size)
+                                .line_height(self.line)
+                                .when(k.lines.is_empty(), |el| {
+                                    el.child(div().px_2().text_color(c.subtle).child(format!(
+                                        "{}:{} can't be shown here.",
+                                        place.path, place.line
+                                    )))
+                                })
+                                .children(k.lines.iter().enumerate().map(|(j, text)| {
+                                    let n = k.first + j as u32;
+                                    h_flex()
+                                        .px_2()
+                                        .gap_3()
+                                        .when(n == place.line, |el| el.bg(c.selection))
+                                        .child(
+                                            div()
+                                                .flex_none()
+                                                .w(style.font_size * (numbers as f32 * 0.6 + 0.4))
+                                                .text_right()
+                                                .text_color(c.subtle)
+                                                .child(n.to_string()),
+                                        )
+                                        .child(div().whitespace_nowrap().child(text.clone()))
+                                }))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    let Some(place) = this
+                                        .places
+                                        .as_ref()
+                                        .and_then(|p| p.places.get(p.peek.as_ref()?.at).map(copy))
+                                    else {
+                                        return;
+                                    };
+                                    this.go_to(side, &path, &place, window, cx);
+                                }))
+                        })),
+                )
                 .into_any_element(),
         )
     }
@@ -778,5 +802,74 @@ mod tests {
         assert_eq!(byte_at_column("  foo", 2, 4), 2);
         assert_eq!(byte_at_column("ab", 0, 40), 2);
         assert_eq!(byte_at_column("ünï", 0, 1), 2);
+    }
+
+    #[gpui_kit::test]
+    fn places_popup_keeps_header_and_row_heights_and_scrolls(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::{point, size};
+
+        struct Host;
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+            }
+        }
+
+        cx.update(|cx| {
+            gpui_kit::component::init(cx);
+            gitviber_ui::test_support::install_theme(cx);
+            crate::set_core(Arc::new(Core::new(Arc::new(|_| {}))), cx);
+        });
+        let source = DiffSource::new(Compare::Unstaged, "a.rs");
+        let data = DiffData::from_texts("a\n", "b\n", &source);
+        let (_, cx) = cx.add_window_view(|_, _| Host);
+        let view = cx.update(|_, cx| cx.new(|cx| DiffView::with_data(source, data, cx)));
+        let places: Vec<Location> = (1..=18)
+            .map(|line| Location {
+                path: "a.rs".into(),
+                line,
+                column: 0,
+                end_column: 1,
+            })
+            .collect();
+        view.update(cx, |v, cx| {
+            v.places = Some(Places {
+                title: "18 references".into(),
+                side: Side::New,
+                places,
+                peek: None,
+                scroll: ScrollHandle::new(),
+                header_bounds: Rc::default(),
+            });
+            cx.notify();
+        });
+        for scale in [1.0_f32, 1.5_f32] {
+            cx.update(|window, cx| {
+                let mut style = DiffStyle::dark();
+                style.ui_font_size = px(12. * scale);
+                DiffStyle::set(style, cx);
+                window.set_rem_size(px(16. * scale));
+            });
+            let v = view.clone();
+            cx.draw(
+                point(px(0.), px(0.)),
+                size(px(800.), px(600.)),
+                move |_, _| div().size_full().child(v),
+            );
+            let style = cx.update(|_, cx| DiffStyle::get(cx).clone());
+            let (scroll, header_h) = view.read_with(cx, |v, _| {
+                let p = v.places.as_ref().expect("places");
+                (p.scroll.clone(), p.header_bounds.get().size.height)
+            });
+            assert_eq!(header_h, style.scaled(26.), "scale={scale}: header height");
+            assert!(
+                scroll.max_offset().y > px(0.),
+                "scale={scale}: expected vertical overflow"
+            );
+            for i in 0..18 {
+                let b = scroll.bounds_for_item(i).expect("place row bounds");
+                assert_eq!(b.size.height, style.scaled(22.), "scale={scale} row={i}");
+            }
+        }
     }
 }

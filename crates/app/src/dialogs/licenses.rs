@@ -143,7 +143,8 @@ impl Render for LicensesView {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .h(px(26.))
+                        .h(t.scaled(26.))
+                        .overflow_hidden()
                         .px_2()
                         .rounded(px(3.))
                         .cursor_pointer()
@@ -180,7 +181,7 @@ impl Render for LicensesView {
                         )
                         .child(
                             div()
-                                .w(px(36.))
+                                .w(t.scaled(36.))
                                 .flex_none()
                                 .text_right()
                                 .text_size(rems(0.65625))
@@ -241,23 +242,32 @@ impl Render for LicensesView {
                         .border_color(t.border)
                         .pt_2()
                         .child(
-                            Button::new("license-url")
-                                .link()
-                                .xsmall()
-                                .icon(IconName::ExternalLink)
-                                .label(p.url.clone())
-                                .on_click(move |_, _, cx| crate::help::open_url(url.clone(), cx)),
+                            div().flex_none().child(
+                                Button::new("license-url")
+                                    .link()
+                                    .xsmall()
+                                    .icon(IconName::ExternalLink)
+                                    .label(p.url.clone())
+                                    .on_click(move |_, _, cx| {
+                                        crate::help::open_url(url.clone(), cx)
+                                    }),
+                            ),
                         )
                         .when_some(p.standard.clone(), |d, id| {
-                            d.child(div().text_size(rems(0.6875)).text_color(t.subtle).child(
-                                format!(
-                                    "This package ships no license file, so this is the \
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .text_size(rems(0.6875))
+                                    .text_color(t.subtle)
+                                    .child(format!(
+                                        "This package ships no license file, so this is the \
                                          standard {id} text."
-                                ),
-                            ))
+                                    )),
+                            )
                         })
                         .children(texts.into_iter().map(|text| {
                             div()
+                                .flex_none()
                                 .p_2()
                                 .rounded(px(3.))
                                 .border_1()

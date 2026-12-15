@@ -88,5 +88,14 @@ size table once beats setting a size at ~360 call sites.
   window's activation restarts it, the time away not counted. Upstream's test
   `inactive_window_does_not_pause_autohide` is now `inactive_window_pauses_autohide`.
 
+- Scrollable and zoomed `PopupMenu`s (`menu/menu_item.rs`, `menu/popup_menu.rs`):
+  `MenuItemElement::render` sets `.flex_shrink_0()` so rows inside a scrollable menu never crush
+  under flex shrink; `item_height` scales with `rems(1.25)` / `rems(1.625)` (`min_h` on standard
+  items) so UI zoom scales row height with text; `select_down` starts/wraps on the first clickable
+  item instead of index `0` (skipping leading section labels); and `PopupMenu::render` always
+  clamps height against `window_height - 24px` (and auto-scrolls whenever `max_h` is set or content
+  exceeds the viewport cap) so dynamic menus never overflow off-screen. Submenus stay deferred so
+  scroll clipping never cuts them off.
+
 Untouched on purpose: icon sizes, tabs, toggles, lists' row padding, the switch's own sizes
 (28×16 at Small is the old app's).

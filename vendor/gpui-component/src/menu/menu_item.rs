@@ -115,6 +115,7 @@ impl RenderOnce for MenuItemElement {
         };
         h_flex()
             .id(self.id)
+            .flex_shrink_0()
             .test_support()
             .role(if self.checked {
                 Role::MenuItemCheckBox
@@ -150,12 +151,12 @@ impl RenderOnce for MenuItemElement {
                 // the pointer's item lit after a key moves the highlight away.
                 this.hover(|this| this.bg(lit_bg).text_color(lit_fg))
                     .when(self.selected, |this| this.bg(lit_bg).text_color(lit_fg))
-                .when_some(self.on_click, |this, on_click| {
-                    this.on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                        cx.stop_propagation();
+                    .when_some(self.on_click, |this, on_click| {
+                        this.on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .on_click(on_click)
                     })
-                    .on_click(on_click)
-                })
             })
             .when(self.disabled, |this| {
                 this.text_color(cx.theme().muted_foreground)

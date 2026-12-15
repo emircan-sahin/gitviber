@@ -950,8 +950,11 @@ impl PopupMenu {
 
     fn select_down(&mut self, _: &SelectDown, _: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
+        let first_clickable_ix = self.clickable_menu_items().next().map(|(ix, _)| ix);
         let Some(ix) = self.selected_index else {
-            self.set_selected_index(0, cx);
+            if let Some(first_ix) = first_clickable_ix {
+                self.set_selected_index(first_ix, cx);
+            }
             return;
         };
 
@@ -965,7 +968,9 @@ impl PopupMenu {
             return;
         }
 
-        self.set_selected_index(0, cx);
+        if let Some(first_ix) = first_clickable_ix {
+            self.set_selected_index(first_ix, cx);
+        }
     }
 
     fn select_left(&mut self, _: &SelectLeft, window: &mut Window, cx: &mut Context<Self>) {
@@ -1274,8 +1279,8 @@ impl PopupMenu {
         const INNER_PADDING: Pixels = px(8.);
 
         let (item_height, radius) = match self.size {
-            Size::Small => (px(20.), options.radius.half()),
-            _ => (px(26.), options.radius),
+            Size::Small => (rems(1.25), options.radius.half()),
+            _ => (rems(1.625), options.radius),
         };
 
         // GitViber: 12px rows, as the app's text around them (upstream: 14px).
@@ -1329,7 +1334,14 @@ impl PopupMenu {
                     .cursor_default()
                     .items_center()
                     .gap_x_1()
-                    .children(Self::render_icon(has_left_icon, false, None, false, window, cx))
+                    .children(Self::render_icon(
+                        has_left_icon,
+                        false,
+                        None,
+                        false,
+                        window,
+                        cx,
+                    ))
                     .child(div().flex_1().child(label.clone())),
             ),
             PopupMenuItem::ElementItem {
@@ -1379,7 +1391,7 @@ impl PopupMenu {
                     }))
                 })
                 .disabled(*disabled)
-                .h(item_height)
+                .min_h(item_height)
                 .gap_x_1()
                 .children(Self::render_icon(
                     has_left_icon,
@@ -1519,10 +1531,15 @@ impl Render for PopupMenu {
         let view = cx.entity().clone();
         let items_count = self.menu_items.len();
 
-        let max_height = self.max_height.unwrap_or_else(|| {
-            let window_half_height = window.window_bounds().get_bounds().size.height * 0.5;
-            window_half_height.min(px(450.))
-        });
+        // Clamp every menu against the viewport height and enable vertical scroll
+        // so dynamic menus never overflow off-screen even without `.scrollable(true)`.
+        let window_height = window.window_bounds().get_bounds().size.height;
+        let viewport_cap = (window_height - px(24.)).max(px(120.));
+        let max_height = match self.max_height {
+            Some(h) => h.min(viewport_cap),
+            None if self.scrollable => (window_height * 0.5).min(px(450.)).min(viewport_cap),
+            None => viewport_cap,
+        };
 
         let has_left_icon = self
             .menu_items
@@ -1561,11 +1578,9 @@ impl Render for PopupMenu {
                     .min_w(rems(8.))
                     .when_some(self.min_width, |this, min_width| this.min_w(min_width))
                     .max_w(max_width)
-                    .when(self.scrollable, |this| {
-                        this.max_h(max_height)
-                            .overflow_y_scroll()
-                            .track_scroll(&self.scroll_handle)
-                    })
+                    .max_h(max_height)
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll_handle)
                     .children(
                         self.menu_items
                             .iter()
@@ -1576,9 +1591,7 @@ impl Render for PopupMenu {
                     )
                     .on_prepaint(move |bounds, _, cx| view.update(cx, |r, _| r.bounds = bounds)),
             )
-            .when(self.scrollable, |this| {
-                this.vertical_scrollbar(&self.scroll_handle)
-            })
+            .vertical_scrollbar(&self.scroll_handle)
     }
 }
 
@@ -1651,5 +1664,93 @@ mod tests {
         );
         assert_eq!(PopupMenuItem::separator().a11y_label(), None);
         assert_eq!(PopupMenuItem::element(|_, _| div()).a11y_label(), None);
+    }
+
+    #[gpui::test]
+    fn scrollable_menu_preserves_scaled_item_heights(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        for (rem, expected_h) in [(16.0_f32, 26.0_f32), (24.0_f32, 39.0_f32)] {
+            let (menu, vcx) = cx.add_window_view(|_, cx| {
+                let mut menu = PopupMenu::new(cx).scrollable(true).max_h(px(200.));
+                for i in 0..20 {
+                    menu = menu.item(PopupMenuItem::new(format!("Item {i}")));
+                }
+                menu
+            });
+            vcx.update(|window, cx| {
+                window.set_rem_size(px(rem));
+                window.draw(cx).clear(cx);
+            });
+            menu.read_with(vcx, |m, _| {
+                assert!(
+                    m.scroll_handle.max_offset().y > px(0.),
+                    "rem={rem}: 20-item menu capped at 200px must scroll"
+                );
+                for ix in 0..20 {
+                    let bounds = m
+                        .scroll_handle
+                        .bounds_for_item(ix)
+                        .expect("each menu item should have tracked bounds");
+                    let h: f32 = bounds.size.height.into();
+                    assert!(
+                        (h - expected_h).abs() < 0.5,
+                        "rem={rem} item {ix}: expected height {expected_h}px, got {h}px"
+                    );
+                }
+            });
+            vcx.update(|window, _| window.remove_window());
+            vcx.run_until_parked();
+        }
+    }
+
+    #[gpui::test]
+    fn select_down_skips_non_clickable_label_header(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let (menu, vcx) = cx.add_window_view(|_, cx| {
+            PopupMenu::new(cx)
+                .label("Section")
+                .item(PopupMenuItem::new("First"))
+                .item(PopupMenuItem::new("Second"))
+        });
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+
+        menu.update_in(vcx, |m, window, cx| m.select_down(&SelectDown, window, cx));
+        assert_eq!(menu.read_with(vcx, |m, _| m.selected_index), Some(1));
+
+        menu.update_in(vcx, |m, window, cx| m.select_down(&SelectDown, window, cx));
+        assert_eq!(menu.read_with(vcx, |m, _| m.selected_index), Some(2));
+
+        menu.update_in(vcx, |m, window, cx| m.select_down(&SelectDown, window, cx));
+        assert_eq!(menu.read_with(vcx, |m, _| m.selected_index), Some(1));
+
+        vcx.update(|window, _| window.remove_window());
+        vcx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn unbounded_menu_clamps_to_viewport_and_scrolls(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        let (menu, vcx) = cx.add_window_view(|_, cx| {
+            let mut menu = PopupMenu::new(cx);
+            for i in 0..40 {
+                menu = menu.item(PopupMenuItem::new(format!("Item {i}")));
+            }
+            menu
+        });
+        vcx.simulate_resize(gpui::size(px(800.), px(400.)));
+        vcx.update(|window, cx| window.draw(cx).clear(cx));
+        menu.read_with(vcx, |m, _| {
+            assert!(
+                m.bounds.size.height <= px(377.),
+                "menu height {:?} should clamp to viewport cap (400 - 24)",
+                m.bounds.size.height
+            );
+            assert!(
+                m.scroll_handle.max_offset().y > px(0.),
+                "40-item menu must scroll when clamped to viewport"
+            );
+        });
+        vcx.update(|window, _| window.remove_window());
+        vcx.run_until_parked();
     }
 }

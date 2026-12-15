@@ -432,6 +432,7 @@ pub fn list(
         div()
             .id(SharedString::from(format!("{id}-{i}")))
             .group("project-row")
+            .flex_none()
             .flex()
             .items_center()
             .gap(px(if compact { 8. } else { 10. }))
@@ -617,6 +618,8 @@ pub fn list(
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::BorrowAppContext as _;
+
     use super::*;
 
     #[test]
@@ -664,5 +667,85 @@ mod tests {
         // A row removed meanwhile: the open project's, else the first.
         assert_eq!(key_row(&shown, Some("/gone"), None), 0);
         assert_eq!(key_row(&[], None, None), 0);
+    }
+
+    #[gpui_kit::test]
+    fn rows_keep_scaled_height_and_scroll_in_sidebar_and_welcome(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::Render;
+
+        struct Host {
+            id: &'static str,
+            compact: bool,
+            max_h: f32,
+            scroll: Rc<std::cell::RefCell<Option<ScrollHandle>>>,
+        }
+        impl Render for Host {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let id = self.id;
+                let el = list(id, None, None, self.compact, Some(self.max_h), window, cx);
+                let keys = window.use_keyed_state(
+                    SharedString::from(format!("{id}-keys")),
+                    cx,
+                    |_, cx| Keys {
+                        focus: cx.focus_handle().tab_stop(true),
+                        row: None,
+                        by_key: false,
+                        scroll: ScrollHandle::new(),
+                    },
+                );
+                *self.scroll.borrow_mut() = Some(keys.read(cx).scroll.clone());
+                div().w(px(320.)).child(el)
+            }
+        }
+
+        gitviber_ui::test_support::config_dir("app-projects-layout");
+        cx.update(|cx| {
+            gitviber_ui::init(cx);
+            UiState::update(cx, |s| {
+                for i in 0..18 {
+                    s.add_recent_project(&format!("/w/proj-{i}"));
+                }
+            });
+        });
+        let captured: Rc<std::cell::RefCell<Option<ScrollHandle>>> = Rc::default();
+        let slot = captured.clone();
+        let (host, cx) = cx.add_window_view(|_, _| Host {
+            id: "sidebar-projects",
+            compact: true,
+            max_h: 140.,
+            scroll: slot,
+        });
+        for (id, compact, max_h, base_h) in [
+            ("sidebar-projects", true, 140., 28.),
+            ("welcome-projects", false, 200., 42.),
+        ] {
+            for scale in [1.0_f32, 1.5_f32] {
+                cx.update(|window, cx| {
+                    cx.update_global::<gitviber_ui::Settings, _>(|s, _| s.ui_scale = scale);
+                    gitviber_ui::theme::refresh(cx);
+                    window.set_rem_size(px(16. * scale));
+                });
+                host.update(cx, |h, cx| {
+                    h.id = id;
+                    h.compact = compact;
+                    h.max_h = max_h;
+                    cx.notify();
+                });
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                let expected = cx.update(|_, cx| cx.app_theme().scaled(base_h));
+                let scroll = captured.borrow().clone().expect("scroll handle");
+                assert!(
+                    scroll.max_offset().y > px(0.),
+                    "{id} scale={scale}: expected vertical overflow"
+                );
+                for i in 0..18 {
+                    let b = scroll.bounds_for_item(i).expect("row bounds");
+                    assert_eq!(b.size.height, expected, "{id} scale={scale} row={i}");
+                }
+            }
+        }
+        cx.update(|_, cx| gitviber_ui::Settings::step_ui_scale(cx, 0));
     }
 }

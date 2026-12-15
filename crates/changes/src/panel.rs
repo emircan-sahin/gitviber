@@ -3528,6 +3528,7 @@ impl ChangesPanel {
                         .xsmall()
                         .label(review.label.clone())
                         .dropdown_menu(move |menu, _, _| {
+                            let menu = menu.scrollable(true).max_h(px(360.));
                             branches.iter().fold(menu, |menu, b| {
                                 let (w, b) = (weak.clone(), b.clone());
                                 let label = b
