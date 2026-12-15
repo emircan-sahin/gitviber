@@ -6,6 +6,20 @@ on GitHub are its section below.
 
 ## [Unreleased]
 
+## [0.1.37] - 2026-12-15
+
+### Changed
+
+- **Terminal** now defaults to Gruber Darker, JetBrains Mono Light at 14 pt, native line spacing, a blinking bar cursor and smooth trackpad scrolling. Settings → Terminal can restore these defaults or switch to whole rows.
+- **Terminal themes** no longer include the Ghostty preset. Saved selections of that preset use Gruber Darker.
+- **Terminal text on macOS** keeps the font’s original stroke width, and a slow mouse wheel notch moves three rows.
+
+### Fixed
+
+- **Inline terminal images** follow cursor moves during synchronized redraws, keeping previews off the input line.
+- **Gruber Darker** shows selected text in dark gray on white, including colored output.
+- **Terminal transparency** now applies the configured opacity once across docked and detached panes.
+
 ## [0.1.36] - 2026-12-15
 
 ### Changed
@@ -1031,7 +1045,8 @@ with `.deb`, `.rpm` and AppImage builds for Linux.
   repository from the welcome screen.
 - Help → Show Logs and Copy Diagnostics for bug reports. No telemetry.
 
-[Unreleased]: https://github.com/emircan-sahin/gitviber/compare/v0.1.36...HEAD
+[Unreleased]: https://github.com/emircan-sahin/gitviber/compare/v0.1.37...HEAD
+[0.1.37]: https://github.com/emircan-sahin/gitviber/compare/v0.1.36...v0.1.37
 [0.1.36]: https://github.com/emircan-sahin/gitviber/compare/v0.1.35...v0.1.36
 [0.1.35]: https://github.com/emircan-sahin/gitviber/compare/v0.1.34...v0.1.35
 [0.1.34]: https://github.com/emircan-sahin/gitviber/compare/v0.1.33...v0.1.34
