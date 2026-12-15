@@ -6,6 +6,15 @@ on GitHub are its section below.
 
 ## [Unreleased]
 
+## [0.1.36] - 2026-12-15
+
+### Changed
+
+- **Ghostty-style terminal readability, typography & color system.**
+  - **Calm, low-glare colors by default:** Replaced the saturated dark ANSI palette with a muted Tomorrow Night palette matching Ghostty's defaults, turned `bold-is-bright` off by default (bold now uses the bold font weight without shifting ANSI colors to bright variants), and set `minimum-contrast` to off (`1.0`) by default with a tight binary-search contrast solver (exact WCAG crossover) when enabled so muted gray table borders and dim output stay subtle instead of getting blasted toward white.
+  - **Crisper typography, bold contrast & line rhythm:** Gave the terminal its own font weight setting defaulting to `400 (Regular)` (paired with `700 (Bold)` instead of sharing the editor's `500 (Medium)`), raised default `terminal_line_height` from `1.0` to `1.2` (with `1.0–1.4` choices), snapped grid origins and all box-drawing cell edges (`Lines`, `Dashes`, `Arc`, `Shade`) and heavy strokes to whole device pixels, aligned every shaped text segment (regular, bold, italic, fallback, cursor, IME) to one shared primary baseline, anchored underlines, double underlines and strikethroughs to font metrics, suppressed decorations on hidden cells, honored dynamic OSC 10/11/12 foreground, background and cursor colors, and kept panel chrome text readable when pairing a light app theme with a dark terminal preset.
+  - **Standalone terminal themes & live Settings preview:** Added `Settings → Terminal → Colors` with **Theme** (`Follow app theme`, `Ghostty`, `Gruber Darker`, `Tokyo Night`, `Catppuccin Mocha`, `Nord`, `Rosé Pine`, `Solarized Dark`), **Brighten bold text**, **Minimum contrast**, independent **Font weight**, and a live styled list/table preview reflecting weight, bold brightening and minimum contrast.
+
 ## [0.1.35] - 2026-12-14
 
 ### Added
@@ -1022,7 +1031,8 @@ with `.deb`, `.rpm` and AppImage builds for Linux.
   repository from the welcome screen.
 - Help → Show Logs and Copy Diagnostics for bug reports. No telemetry.
 
-[Unreleased]: https://github.com/emircan-sahin/gitviber/compare/v0.1.35...HEAD
+[Unreleased]: https://github.com/emircan-sahin/gitviber/compare/v0.1.36...HEAD
+[0.1.36]: https://github.com/emircan-sahin/gitviber/compare/v0.1.35...v0.1.36
 [0.1.35]: https://github.com/emircan-sahin/gitviber/compare/v0.1.34...v0.1.35
 [0.1.34]: https://github.com/emircan-sahin/gitviber/compare/v0.1.33...v0.1.34
 [0.1.33]: https://github.com/emircan-sahin/gitviber/compare/v0.1.32...v0.1.33
