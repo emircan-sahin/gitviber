@@ -202,7 +202,10 @@ reading.
   sidebar beside the full-height terminal; focusing the code view or opening a file or diff tab
   exits maximize.
 - In the terminal, `⌃⌘T` puts focus on the tab strip: `←` / `→` switch tabs, `⌥←` / `⌥→` move
-  one, `⌘W` closes it, and `↵`, `Esc` or `⌃⌘T` again goes back to the pane.
+  one, `⌘W` closes it, and `↵`, `Esc` or `⌃⌘T` again goes back to the pane. Two-finger horizontal
+  trackpad swipe over the terminal body steps across horizontal split panes first (highlighting the
+  target pane in place) and crosses into the adjacent terminal tab at the split edge with a peek
+  card; configure direction (`Natural`, `Reversed`, or `Off`) in `Settings → Terminal → Panes`.
 - The terminal has its own font, size, line height, cursor and scrollback in Settings. `⌘=` / `⌘−`
   in the terminal, a pinch or Ctrl+scroll over it size its text.
 - `⌘F` finds in the terminal and its scrollback, with match case, whole word and regex.
@@ -212,7 +215,8 @@ reading.
 - `⌘`-click a path it prints to open the file at that line, or a folder to show it in the explorer.
   Hold `⌘` (or `Ctrl` on Linux) and hover a file link—or a file in the Explorer—for a floating
   preview card of images, animated GIFs, SVGs, videos (fitted to aspect ratio and file size), PDFs,
-  or code snippets around `:line`. A path that a program like Claude Code wrapped over two rows is
+  syntax-highlighted code snippets around `:line`, or compact styled Markdown previews for `.md`
+  files. A path that a program like Claude Code wrapped over two rows is
   still one link. A file outside the repo (an agent's screenshot in `/tmp`, `~/notes.md`, a
   relative path when the shell is in another folder, `../` or sibling-project paths, or an external
   OSC 8 `file://` hyperlink) opens read-only in a tab—even when no project is open—with Reveal in
@@ -483,8 +487,11 @@ at the full color and code drawn as the code editor draws it (its font, size, we
 and ligatures). Settings → Markdown picks the reading font (a book serif such as Charter, or one
 by name) and the width: a readable column about 70 characters wide that code blocks, tables and
 diagrams share, or half, three quarters or all of the pane. `⌘=` / `⌘−` / `⌘0` or a trackpad pinch
-there change that text's size alone, kept between launches; `⌥⌘=` / `⌥⌘−` / `⌥⌘0` change the code
-font size of every editor and diff, and the text moves along with it.
+there change that text's size alone, kept between launches; `Reading & Markdown size` is
+independent of `Code & diff size` (`⌥⌘=` / `⌥⌘−` / `⌥⌘0`), and pull request & issue descriptions
+and comments use a compact embedded prose preset (14 px default, regular weight, proportional code
+blocks, and horizontally scrollable tables) that scales cleanly with both App zoom and Reading &
+Markdown size.
 
 A document's properties (its frontmatter) show above it, each with an icon for its kind (text,
 date, link, number, checkbox, list, tags): links open, a list of `url` and `title` maps reads as

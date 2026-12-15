@@ -9,19 +9,25 @@
 
 use std::fs::File;
 use std::io::Read as _;
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use gitviber_diff::language::language_for;
 use gitviber_diff::raster::{self, Next, Player};
 use gitviber_ui::ActiveAppTheme as _;
 use gitviber_ui::memory::Live;
 use gitviber_ui::widgets::FileIcon;
+use gpui_kit::base::input::Rope;
+use gpui_kit::base::text::{TextView, TextViewState, TextViewStyle};
+use gpui_kit::component::highlighter::{HighlightTheme, SyntaxHighlighter};
 use gpui_kit::{
-    AnyElement, App, Context, DevicePixels, Entity, Global, ImageSource, InteractiveElement as _,
-    IntoElement, ObjectFit, ParentElement as _, Pixels, Point, Render, RenderImage, SharedString,
-    Styled as _, StyledImage as _, SvgRenderer, SvgSize, Task, Window, anchored, deferred, div,
-    img, point, prelude::FluentBuilder as _, px, size,
+    AnyElement, App, AppContext as _, Context, DevicePixels, Entity, FontWeight, Global,
+    HighlightStyle, ImageSource, InteractiveElement as _, IntoElement, ObjectFit,
+    ParentElement as _, Pixels, Point, Render, RenderImage, Resource, SharedString,
+    StyleRefinement, Styled as _, StyledImage as _, StyledText, SvgRenderer, SvgSize, Task, Window,
+    anchored, deferred, div, img, point, prelude::FluentBuilder as _, px, relative, rems, size,
 };
 
 use crate::media::{MediaKind, media_kind};
@@ -42,6 +48,16 @@ const MAX_SVG_BYTES: u64 = 4 << 20;
 const MAX_TEXT_READ: usize = 256 << 10;
 /// Maximum lines shown in a code/text snippet card.
 const MAX_CODE_LINES: usize = 12;
+/// Maximum displayed characters per code snippet line.
+const MAX_CODE_LINE_CHARS: usize = 86;
+/// Maximum source bytes parsed by tree-sitter for hover syntax highlighting.
+const MAX_HIGHLIGHT_BYTES: usize = 64 << 10;
+/// Lookback bytes parsed before a deep `:line` focus so multi-line constructs stay accurate.
+const HIGHLIGHT_LOOKBACK_BYTES: usize = 16 << 10;
+/// Maximum bytes passed to `TextViewState::markdown` for a hover preview card.
+const MAX_MD_PREVIEW_BYTES: usize = 4 << 10;
+/// Maximum non-frontmatter lines included in a Markdown hover preview card.
+const MAX_MD_PREVIEW_LINES: usize = 28;
 /// Videos up to this size decode a short looping storyboard; larger videos grab only 1 poster
 /// keyframe so multi-GB recordings open instantaneously with constant memory.
 #[cfg(any(target_os = "macos", test))]
@@ -170,6 +186,8 @@ pub(crate) fn format_duration(secs: f64) -> String {
 }
 
 /// Decoded payload produced off the UI thread.
+type HighlightRuns = Vec<(Range<usize>, HighlightStyle)>;
+
 enum Decoded {
     Image {
         image: Arc<RenderImage>,
@@ -191,8 +209,12 @@ enum Decoded {
         meta: String,
     },
     Code {
-        lines: Vec<(u32, String)>,
+        lines: Vec<(u32, String, HighlightRuns)>,
         highlight: Option<u32>,
+        meta: String,
+    },
+    Markdown {
+        source: String,
         meta: String,
     },
     Info {
@@ -213,8 +235,12 @@ enum PreviewBody {
         meta: SharedString,
     },
     Code {
-        lines: Vec<(u32, SharedString)>,
+        lines: Vec<(u32, SharedString, HighlightRuns)>,
         highlight: Option<u32>,
+        meta: SharedString,
+    },
+    Markdown {
+        state: Entity<TextViewState>,
         meta: SharedString,
     },
     Info {
@@ -227,6 +253,7 @@ pub struct HoverPreview {
     target: Option<PreviewTarget>,
     anchor: Point<Pixels>,
     body: PreviewBody,
+    syntax: Option<Arc<HighlightTheme>>,
     player: Option<Player>,
     active_counted: bool,
     _load: Task<()>,
@@ -255,6 +282,7 @@ impl HoverPreview {
             target: None,
             anchor: point(px(0.), px(0.)),
             body: PreviewBody::Idle,
+            syntax: None,
             player: None,
             active_counted: false,
             _load: Task::ready(()),
@@ -273,6 +301,7 @@ impl HoverPreview {
             return;
         }
         self.target = None;
+        self.syntax = None;
         self._load = Task::ready(());
         self._anim = Task::ready(());
         self.player = None;
@@ -296,7 +325,13 @@ impl HoverPreview {
             self.clear(cx);
             return;
         };
-        if self.target.as_ref() == Some(&target) {
+        let syntax = gitviber_ui::theme::syntax::current(cx);
+        let same_syntax = !matches!(self.body, PreviewBody::Code { .. })
+            || self
+                .syntax
+                .as_ref()
+                .is_some_and(|s| Arc::ptr_eq(s, &syntax));
+        if self.target.as_ref() == Some(&target) && same_syntax {
             if self.anchor != anchor {
                 self.anchor = anchor;
                 cx.notify();
@@ -305,6 +340,7 @@ impl HoverPreview {
         }
         self.anchor = anchor;
         self.target = Some(target.clone());
+        self.syntax = Some(syntax.clone());
         if !self.active_counted {
             self.active_counted = true;
             inc_active(cx);
@@ -319,7 +355,7 @@ impl HoverPreview {
             cx.background_executor().timer(DEBOUNCE).await;
             let decoded = cx
                 .background_executor()
-                .spawn(async move { load_preview(&wanted, &svg_renderer) })
+                .spawn(async move { load_preview(&wanted, &svg_renderer, &syntax) })
                 .await;
             _ = this.update(cx, |this, cx| {
                 if this.target.as_ref() != Some(&target) {
@@ -388,9 +424,16 @@ impl HoverPreview {
                         this.body = PreviewBody::Code {
                             lines: lines
                                 .into_iter()
-                                .map(|(n, s)| (n, SharedString::from(s)))
+                                .map(|(n, s, runs)| (n, SharedString::from(s), runs))
                                 .collect(),
                             highlight,
+                            meta: meta.into(),
+                        };
+                    }
+                    Some(Decoded::Markdown { source, meta }) => {
+                        let state = cx.new(|cx| TextViewState::markdown(&source, cx));
+                        this.body = PreviewBody::Markdown {
+                            state,
                             meta: meta.into(),
                         };
                     }
@@ -541,12 +584,19 @@ fn drop_decoded_images(d: Decoded, cx: &mut App) {
                 cx.drop_image(img, None);
             }
         }),
-        Decoded::Animated { .. } | Decoded::Code { .. } | Decoded::Info { .. } => {}
+        Decoded::Animated { .. }
+        | Decoded::Code { .. }
+        | Decoded::Markdown { .. }
+        | Decoded::Info { .. } => {}
     }
 }
 
 /// Runs off the UI thread to resolve, classify, and decode the preview payload.
-fn load_preview(target: &PreviewTarget, svg_renderer: &SvgRenderer) -> Option<Decoded> {
+fn load_preview(
+    target: &PreviewTarget,
+    svg_renderer: &SvgRenderer,
+    syntax: &HighlightTheme,
+) -> Option<Decoded> {
     let resolved = match &target.path {
         PreviewPath::Repo { root, rel } => gitviber_core::fs::resolve(root, rel).ok()?,
         PreviewPath::External(p) => p.canonicalize().ok()?,
@@ -571,7 +621,7 @@ fn load_preview(target: &PreviewTarget, svg_renderer: &SvgRenderer) -> Option<De
             badge: "AUDIO",
             meta: size_label,
         }),
-        None => Some(load_text(&resolved, len, &size_label, target.line)),
+        None => Some(load_text(&resolved, len, &size_label, target.line, syntax)),
     }
 }
 
@@ -711,7 +761,13 @@ fn load_pdf(path: &Path, size_label: &str) -> Decoded {
     }
 }
 
-fn load_text(path: &Path, len: u64, size_label: &str, focus_line: Option<u32>) -> Decoded {
+fn load_text(
+    path: &Path,
+    len: u64,
+    size_label: &str,
+    focus_line: Option<u32>,
+    syntax: &HighlightTheme,
+) -> Decoded {
     let Ok(file) = File::open(path) else {
         return Decoded::Info {
             badge: "FILE",
@@ -737,8 +793,21 @@ fn load_text(path: &Path, len: u64, size_label: &str, focus_line: Option<u32>) -
         };
     }
     let text = String::from_utf8_lossy(&buf);
-    let all_lines: Vec<&str> = text.lines().collect();
-    if all_lines.is_empty() {
+    let path_str = path.to_string_lossy();
+
+    if gitviber_markdown::is_markdown(&path_str) && focus_line.is_none() {
+        let source = prepare_markdown_preview(&text);
+        if !source.trim().is_empty() {
+            return Decoded::Markdown {
+                source,
+                meta: size_label.to_string(),
+            };
+        }
+        // Frontmatter-only `.md` files fall through to highlighted source instead of `EMPTY`.
+    }
+
+    let line_spans = line_byte_spans(&text);
+    if line_spans.is_empty() {
         return Decoded::Info {
             badge: "EMPTY",
             meta: size_label.to_string(),
@@ -748,17 +817,28 @@ fn load_text(path: &Path, len: u64, size_label: &str, focus_line: Option<u32>) -
         Some(l) if l > 0 => (l as usize)
             .saturating_sub(1)
             .saturating_sub(MAX_CODE_LINES / 2)
-            .min(all_lines.len().saturating_sub(MAX_CODE_LINES)),
+            .min(line_spans.len().saturating_sub(MAX_CODE_LINES)),
         _ => 0,
     };
-    let end_idx = (start_idx + MAX_CODE_LINES).min(all_lines.len());
-    let lines: Vec<(u32, String)> = all_lines[start_idx..end_idx]
+    let end_idx = (start_idx + MAX_CODE_LINES).min(line_spans.len());
+    let visible_spans = &line_spans[start_idx..end_idx];
+
+    let normalized: Vec<(String, Vec<usize>)> = visible_spans
         .iter()
+        .map(|&(s, e)| normalize_code_line(&text[s..e]))
+        .collect();
+
+    let lang = language_for(&path_str, Some(&text));
+    let line_runs =
+        highlight_visible_lines(&text, &line_spans, visible_spans, &normalized, lang, syntax);
+
+    let lines: Vec<(u32, String, HighlightRuns)> = normalized
+        .into_iter()
+        .zip(line_runs)
         .enumerate()
-        .map(|(i, raw)| {
+        .map(|(i, ((trimmed, _), runs))| {
             let line_no = (start_idx + i + 1) as u32;
-            let trimmed: String = raw.replace('\t', "  ").chars().take(86).collect();
-            (line_no, trimmed)
+            (line_no, trimmed, runs)
         })
         .collect();
     let meta = match focus_line {
@@ -770,6 +850,335 @@ fn load_text(path: &Path, len: u64, size_label: &str, focus_line: Option<u32>) -
         highlight: focus_line,
         meta,
     }
+}
+
+/// Byte `(start, end)` spans of every line in `text` (matching `str::lines()`, excluding `\r`/`\n`).
+fn line_byte_spans(text: &str) -> Vec<(usize, usize)> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let mut spans = Vec::new();
+    let mut start = 0;
+    for raw in text.split('\n') {
+        let raw_len = raw.len();
+        let content_len = raw.strip_suffix('\r').map_or(raw_len, str::len);
+        spans.push((start, start + content_len));
+        start += raw_len + 1;
+    }
+    if text.ends_with('\n') {
+        spans.pop();
+    }
+    spans
+}
+
+/// Expands tabs to two spaces and truncates to `MAX_CODE_LINE_CHARS` chars, returning
+/// `(displayed, byte_map)` where `byte_map[raw_byte.min(last)]` is the UTF-8 char-boundary offset
+/// in `displayed`. Stops once truncated so minified single-line files do not allocate megabytes.
+fn normalize_code_line(raw: &str) -> (String, Vec<usize>) {
+    let mut out = String::with_capacity(raw.len().min(MAX_CODE_LINE_CHARS * 2));
+    let mut map = Vec::with_capacity(raw.len().min(MAX_CODE_LINE_CHARS * 4) + 1);
+    let mut char_count = 0usize;
+
+    for (_, ch) in raw.char_indices() {
+        if char_count >= MAX_CODE_LINE_CHARS {
+            break;
+        }
+        let out_start = out.len();
+        if ch == '\t' {
+            for _ in 0..2 {
+                if char_count >= MAX_CODE_LINE_CHARS {
+                    break;
+                }
+                out.push(' ');
+                char_count += 1;
+            }
+        } else {
+            out.push(ch);
+            char_count += 1;
+        }
+        map.resize(map.len() + ch.len_utf8(), out_start);
+    }
+    map.push(out.len());
+    (out, map)
+}
+
+/// Runs tree-sitter on a bounded slice (<= `MAX_HIGHLIGHT_BYTES`), extracts per-line highlight runs
+/// mapped into the normalized display strings, and drops the parser/tree/rope before returning.
+fn highlight_visible_lines(
+    text: &str,
+    line_spans: &[(usize, usize)],
+    visible_spans: &[(usize, usize)],
+    normalized: &[(String, Vec<usize>)],
+    lang: &str,
+    syntax: &HighlightTheme,
+) -> Vec<Vec<(Range<usize>, HighlightStyle)>> {
+    let mut out = vec![Vec::new(); visible_spans.len()];
+    if lang == "text" || visible_spans.is_empty() {
+        return out;
+    }
+    let vis_start = visible_spans[0].0;
+    let vis_end = visible_spans[visible_spans.len() - 1].1;
+    if vis_start >= vis_end {
+        return out;
+    }
+
+    let parse_base = if vis_end <= MAX_HIGHLIGHT_BYTES {
+        0
+    } else {
+        let want = vis_start.saturating_sub(HIGHLIGHT_LOOKBACK_BYTES);
+        let idx = line_spans.partition_point(|&(s, _)| s < want);
+        line_spans
+            .get(idx)
+            .map_or(vis_start, |&(s, _)| s.min(vis_start))
+    };
+    let mut parse_end = vis_end.min(parse_base.saturating_add(MAX_HIGHLIGHT_BYTES));
+    while parse_end > parse_base && !text.is_char_boundary(parse_end) {
+        parse_end -= 1;
+    }
+    let query_start = vis_start.saturating_sub(parse_base);
+    let query_end = vis_end.min(parse_end).saturating_sub(parse_base);
+    if query_start >= query_end {
+        return out;
+    }
+
+    let raw_styles = {
+        let rope = Rope::from(&text[parse_base..parse_end]);
+        let mut highlighter = SyntaxHighlighter::new(lang);
+        highlighter.update(None, &rope, None);
+        highlighter.styles(&(query_start..query_end), syntax)
+    };
+
+    for (range, style) in raw_styles {
+        if style == HighlightStyle::default() || range.start >= range.end {
+            continue;
+        }
+        let abs_start = parse_base + range.start;
+        let abs_end = parse_base + range.end;
+        let mut idx = visible_spans
+            .partition_point(|&(s, _)| s <= abs_start)
+            .saturating_sub(1);
+        while idx < visible_spans.len() && visible_spans[idx].0 < abs_end {
+            let (ls, le) = visible_spans[idx];
+            if abs_end > ls && abs_start < le {
+                let raw_a = abs_start.max(ls) - ls;
+                let raw_b = abs_end.min(le) - ls;
+                let byte_map = &normalized[idx].1;
+                let max_idx = byte_map.len().saturating_sub(1);
+                let a = byte_map[raw_a.min(max_idx)];
+                let b = byte_map[raw_b.min(max_idx)];
+                if b > a {
+                    out[idx].push((a..b, style));
+                }
+            }
+            idx += 1;
+        }
+    }
+
+    for (runs, (display, _)) in out.iter_mut().zip(normalized.iter()) {
+        *runs = sanitize_highlight_runs(std::mem::take(runs), display);
+    }
+    out
+}
+
+/// Ensures highlight ranges are valid UTF-8 char boundaries, sorted, and strictly non-overlapping.
+fn sanitize_highlight_runs(
+    runs: Vec<(Range<usize>, HighlightStyle)>,
+    text: &str,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    let mut runs: Vec<_> = runs
+        .into_iter()
+        .filter(|(r, s)| {
+            *s != HighlightStyle::default()
+                && r.start < r.end
+                && r.end <= text.len()
+                && text.is_char_boundary(r.start)
+                && text.is_char_boundary(r.end)
+        })
+        .collect();
+    runs.sort_by_key(|(r, _)| (r.start, r.end));
+    let mut out = Vec::with_capacity(runs.len());
+    let mut cursor = 0usize;
+    for (r, style) in runs {
+        let start = r.start.max(cursor);
+        if start < r.end {
+            out.push((start..r.end, style));
+            cursor = r.end;
+        }
+    }
+    out
+}
+
+/// Strips leading YAML frontmatter (`---\n...\n---\n`) when properly closed and shaped like YAML
+/// (so a document starting with `---` horizontal rules is not eaten).
+fn strip_yaml_frontmatter(text: &str) -> &str {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let rest = if let Some(r) = text.strip_prefix("---\n") {
+        r
+    } else if let Some(r) = text.strip_prefix("---\r\n") {
+        r
+    } else {
+        return text;
+    };
+    let mut offset = 0;
+    let mut saw_yaml_key = false;
+    for (line_idx, raw) in rest.split('\n').enumerate() {
+        let line = raw.strip_suffix('\r').unwrap_or(raw);
+        let trimmed = line.trim_end();
+        let next_offset = offset + raw.len() + usize::from(offset + raw.len() < rest.len());
+        if trimmed == "---" || trimmed == "..." {
+            if saw_yaml_key {
+                return rest[next_offset..].trim_start_matches(['\r', '\n']);
+            }
+            return text;
+        }
+        let leading = trimmed.trim_start();
+        if leading.is_empty() {
+            // A blank line right after `---` is a horizontal rule, not YAML frontmatter.
+            if line_idx == 0 {
+                return text;
+            }
+        } else if leading.starts_with('#') {
+            // YAML comment inside frontmatter.
+        } else if line.starts_with([' ', '\t']) || leading.starts_with("- ") {
+            // Indented mapping/continuation or sequence item.
+        } else if leading.contains(':') {
+            saw_yaml_key = true;
+        } else {
+            return text;
+        }
+        offset = next_offset;
+    }
+    text
+}
+
+/// Tracks CommonMark fenced code blocks (` ``` ` / `~~~`) across lines.
+fn update_fence_state(open: Option<(char, usize)>, line: &str) -> Option<(char, usize)> {
+    let trimmed = line.trim_start_matches(' ');
+    if line.len() - trimmed.len() > 3 {
+        return open;
+    }
+    match open {
+        Some((ch, count)) => {
+            let n = trimmed.bytes().take_while(|&b| b == ch as u8).count();
+            if n >= count && trimmed[n..].trim().is_empty() {
+                None
+            } else {
+                open
+            }
+        }
+        None => {
+            let first = trimmed.as_bytes().first().copied()?;
+            if first == b'`' {
+                let n = trimmed.bytes().take_while(|&b| b == b'`').count();
+                if n >= 3 && !trimmed[n..].contains('`') {
+                    return Some(('`', n));
+                }
+            } else if first == b'~' {
+                let n = trimmed.bytes().take_while(|&b| b == b'~').count();
+                if n >= 3 {
+                    return Some(('~', n));
+                }
+            }
+            None
+        }
+    }
+}
+
+/// Prepares a compact Markdown snippet for hover: strips YAML frontmatter, bounds to
+/// `MAX_MD_PREVIEW_LINES` / `MAX_MD_PREVIEW_BYTES`, and closes any unclosed fenced code block.
+fn prepare_markdown_preview(text: &str) -> String {
+    let body = strip_yaml_frontmatter(text);
+    let mut out = String::new();
+    let mut open_fence: Option<(char, usize)> = None;
+
+    for (line_idx, raw_line) in body.lines().enumerate() {
+        if line_idx >= MAX_MD_PREVIEW_LINES {
+            break;
+        }
+        let next_fence = update_fence_state(open_fence, raw_line);
+        // Reserve the final line slot for a closing fence if we would otherwise end inside a fence.
+        if line_idx + 1 == MAX_MD_PREVIEW_LINES && next_fence.is_some() {
+            break;
+        }
+        let closing_reserve = next_fence.map_or(0, |(_, len)| 1 + len);
+        let sep = usize::from(!out.is_empty());
+        let needed = out.len() + sep + raw_line.len() + closing_reserve;
+        if needed > MAX_MD_PREVIEW_BYTES {
+            if out.is_empty() {
+                if closing_reserve >= MAX_MD_PREVIEW_BYTES {
+                    let mut end = raw_line.len().min(MAX_MD_PREVIEW_BYTES);
+                    while end > 0 && !raw_line.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    out.push_str(&raw_line[..end]);
+                } else {
+                    let budget = MAX_MD_PREVIEW_BYTES - closing_reserve;
+                    let mut end = raw_line.len().min(budget);
+                    while end > 0 && !raw_line.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    out.push_str(&raw_line[..end]);
+                    open_fence = next_fence;
+                }
+            }
+            break;
+        }
+        if sep == 1 {
+            out.push('\n');
+        }
+        out.push_str(raw_line);
+        open_fence = next_fence;
+    }
+
+    if let Some((ch, count)) = open_fence {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        for _ in 0..count {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn hover_markdown_style(cx: &App) -> TextViewStyle {
+    let t = cx.app_theme();
+    let base_px = f32::from(t.scaled(11.5));
+    let code_px = t.scaled(10.5);
+    let heading_font = t.fonts.ui.clone();
+    let heading_weight = t.semibold();
+    let code_weight = t.fonts.code_weight;
+    let ink = t.foreground;
+    let mut table = StyleRefinement::default().text_size(code_px);
+    table.overflow.x = Some(gpui_kit::Overflow::Scroll);
+    TextViewStyle::from_theme(&gpui_kit::base::Theme::global(cx))
+        .with_foreground(ink.opacity(0.9))
+        .with_paragraph_gap(rems(0.45))
+        .with_inline_code_scale(0.9)
+        .with_inline_code(HighlightStyle {
+            font_weight: Some(code_weight),
+            ..Default::default()
+        })
+        .with_heading(move |level| {
+            let scale = match level {
+                1 => 1.35,
+                2 => 1.2,
+                3 => 1.08,
+                _ => 1.0,
+            };
+            StyleRefinement::default()
+                .font_family(heading_font.clone())
+                .font_weight(heading_weight)
+                .text_size(px(base_px * scale))
+                .text_color(ink)
+        })
+        .with_code_block(
+            StyleRefinement::default()
+                .text_size(code_px)
+                .font_weight(code_weight)
+                .rounded(px(4.)),
+        )
+        .with_table(table)
 }
 
 impl Render for HoverPreview {
@@ -881,7 +1290,7 @@ impl Render for HoverPreview {
                     .text_size(px(11.))
                     .line_height(px(16.))
                     .overflow_hidden()
-                    .children(lines.iter().map(|(no, text)| {
+                    .children(lines.iter().map(|(no, text, runs)| {
                         let active = *highlight == Some(*no);
                         div()
                             .flex()
@@ -904,13 +1313,45 @@ impl Render for HoverPreview {
                                     .truncate()
                                     .text_color(t.foreground)
                                     .child(if text.is_empty() {
-                                        SharedString::from(" ")
+                                        SharedString::from(" ").into_any_element()
+                                    } else if !runs.is_empty() {
+                                        StyledText::new(text.clone())
+                                            .with_highlights(runs.clone())
+                                            .into_any_element()
                                     } else {
-                                        text.clone()
+                                        text.clone().into_any_element()
                                     }),
                             )
                     }));
                 (code_box.into_any_element(), meta.clone())
+            }
+            PreviewBody::Markdown { state, meta } => {
+                let style = hover_markdown_style(cx);
+                let md_box = div()
+                    .w(px(380.))
+                    .max_w(px(420.))
+                    .max_h(px(260.))
+                    .overflow_hidden()
+                    .px(px(10.))
+                    .py(px(8.))
+                    .bg(t.code(t.background))
+                    .rounded(px(4.))
+                    .border_1()
+                    .border_color(t.border.opacity(0.6))
+                    .font_family(t.fonts.ui.clone())
+                    .text_size(t.scaled(11.5))
+                    .line_height(relative(1.45))
+                    .font_weight(FontWeight::NORMAL)
+                    .child(
+                        TextView::new(state)
+                            .style(style)
+                            .selectable(false)
+                            .scrollable(false)
+                            .image_source(|_| {
+                                ImageSource::Resource(Resource::Path(Arc::from(Path::new(""))))
+                            }),
+                    );
+                (md_box.into_any_element(), meta.clone())
             }
             PreviewBody::Info { badge, meta } => {
                 let info = div()
@@ -1334,7 +1775,7 @@ mod mac_media {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui_kit::{AppContext as _, TestAppContext};
+    use gpui_kit::TestAppContext;
 
     #[test]
     fn preview_box_adapts_to_landscape_portrait_square_and_small_media() {
@@ -1368,18 +1809,303 @@ mod tests {
         let file = dir.join("sample.rs");
         let body: String = (1..=30).map(|i| format!("let x{i} = {i};\n")).collect();
         std::fs::write(&file, body).unwrap();
+        let syntax = gitviber_ui::theme::syntax::theme("dark-plus");
         let Decoded::Code {
             lines,
             highlight,
             meta,
-        } = load_text(&file, 400, "400 B", Some(20))
+        } = load_text(&file, 400, "400 B", Some(20), &syntax)
         else {
             panic!("expected code preview");
         };
         assert_eq!(highlight, Some(20));
         assert!(meta.contains("Line 20"));
-        assert!(lines.iter().any(|(n, s)| *n == 20 && s.contains("let x20")));
+        assert!(
+            lines
+                .iter()
+                .any(|(n, s, _)| *n == 20 && s.contains("let x20"))
+        );
         assert_eq!(lines.len(), MAX_CODE_LINES);
+    }
+
+    fn assert_valid_highlight_lines(lines: &[(u32, String, HighlightRuns)]) {
+        let mut total_runs = 0usize;
+        for (line_no, text, runs) in lines {
+            assert!(
+                text.chars().count() <= MAX_CODE_LINE_CHARS,
+                "line {line_no} exceeded char cap"
+            );
+            assert!(!text.contains('\t'), "line {line_no} still contained a tab");
+            for (range, style) in runs {
+                assert_ne!(
+                    *style,
+                    HighlightStyle::default(),
+                    "line {line_no} had default style"
+                );
+                assert!(
+                    range.start < range.end && range.end <= text.len(),
+                    "line {line_no} out-of-bounds range {range:?} for len {}",
+                    text.len()
+                );
+                assert!(
+                    text.is_char_boundary(range.start) && text.is_char_boundary(range.end),
+                    "line {line_no} non-char-boundary range {range:?} in {text:?}"
+                );
+            }
+            for pair in runs.windows(2) {
+                assert!(
+                    pair[0].0.end <= pair[1].0.start,
+                    "line {line_no} unsorted or overlapping runs: {:?} then {:?}",
+                    pair[0].0,
+                    pair[1].0
+                );
+            }
+            total_runs += runs.len();
+        }
+        assert!(total_runs > 0, "expected non-empty syntax highlight runs");
+    }
+
+    #[test]
+    fn code_preview_highlights_rust_and_ts_with_safe_utf8_tab_and_truncation_ranges() {
+        let dir = gitviber_ui::test_support::temp_dir("hover-code-highlight");
+        let syntax = gitviber_ui::theme::syntax::theme("dark-plus");
+
+        // Rust snippet with tabs, multibyte Turkish UTF-8, and a >86-char line.
+        let rs_file = dir.join("sample.rs");
+        let rs_src = concat!(
+            "// Türkçe yorum: ğşıöçü ĞŞİÖÇÜ\n",
+            "pub fn selamla(isim: &str) -> String {\n",
+            "\tlet mesaj = \"Merhaba ğşıöçü — bu satır seksen altı karakterden çok daha uzun bir Rust dizgisidir!\";\n",
+            "\tformat!(\"{mesaj}: {isim}\")\n",
+            "}\n",
+        );
+        std::fs::write(&rs_file, rs_src).unwrap();
+        let Decoded::Code { lines, .. } =
+            load_text(&rs_file, rs_src.len() as u64, "220 B", None, &syntax)
+        else {
+            panic!("expected Decoded::Code for .rs");
+        };
+        assert_valid_highlight_lines(&lines);
+
+        // TypeScript snippet with tabs, multibyte Turkish UTF-8, and a >86-char line.
+        let ts_file = dir.join("sample.ts");
+        let ts_src = concat!(
+            "export interface Kullanici {\n",
+            "\tad: string;\n",
+            "\taciklama: string; // ğşıöçü açıklaması seksen altı karakter sınırını aşan uzun bir yorum satırıdır\n",
+            "}\n",
+            "export const selam = (k: Kullanici): string => `Merhaba ${k.ad} ğşıöçü`;\n",
+        );
+        std::fs::write(&ts_file, ts_src).unwrap();
+        let Decoded::Code { lines, .. } =
+            load_text(&ts_file, ts_src.len() as u64, "240 B", None, &syntax)
+        else {
+            panic!("expected Decoded::Code for .ts");
+        };
+        assert_valid_highlight_lines(&lines);
+
+        // Deep :line beyond MAX_HIGHLIGHT_BYTES (exercises 16 KiB lookback window).
+        let deep_file = dir.join("deep.rs");
+        let mut deep_src = String::with_capacity(80 << 10);
+        for i in 1..=2200 {
+            deep_src.push_str(&format!(
+                "pub fn func_{i}(arg: usize) -> usize {{ arg + {i} }} // ğşıöçü\n"
+            ));
+        }
+        assert!(deep_src.len() > MAX_HIGHLIGHT_BYTES);
+        std::fs::write(&deep_file, &deep_src).unwrap();
+        let Decoded::Code {
+            lines, highlight, ..
+        } = load_text(
+            &deep_file,
+            deep_src.len() as u64,
+            "120 KB",
+            Some(2100),
+            &syntax,
+        )
+        else {
+            panic!("expected Decoded::Code for deep .rs");
+        };
+        assert_eq!(highlight, Some(2100));
+        assert_valid_highlight_lines(&lines);
+    }
+
+    #[test]
+    fn markdown_preview_routes_and_sanitizes_frontmatter_fences_and_bounds() {
+        let dir = gitviber_ui::test_support::temp_dir("hover-md-preview");
+        let syntax = gitviber_ui::theme::syntax::theme("dark-plus");
+
+        // 1. `.md` without :line strips YAML frontmatter, closes an unclosed ``` fence, and stays bounded.
+        let md_file = dir.join("README.md");
+        let mut md_src = String::from(
+            "---\ntitle: Frontmatter Title\ntags: [rust, gpui]\n---\n\n# Heading ğşıöçü\n\nIntro paragraph.\n\n```rust\n",
+        );
+        for i in 1..=45 {
+            md_src.push_str(&format!(
+                "let line_{i} = \"padding text to exercise line and byte limits ({i})\";\n"
+            ));
+        }
+        std::fs::write(&md_file, &md_src).unwrap();
+
+        let Decoded::Markdown { source, meta } =
+            load_text(&md_file, md_src.len() as u64, "3 KB", None, &syntax)
+        else {
+            panic!("expected Decoded::Markdown for .md without :line");
+        };
+        assert_eq!(meta, "3 KB");
+        assert!(!source.contains("Frontmatter Title"), "{source}");
+        assert!(source.starts_with("# Heading"), "{source}");
+        assert!(source.len() <= MAX_MD_PREVIEW_BYTES, "len={}", source.len());
+        assert!(
+            source.lines().count() <= MAX_MD_PREVIEW_LINES,
+            "lines={}",
+            source.lines().count()
+        );
+        assert!(source.ends_with("\n```"), "expected closed fence: {source}");
+
+        // 2. Unclosed `~~~` fence is also closed cleanly within the 4 KiB cap.
+        let mut tilde_md = String::from("~~~python\n");
+        for i in 0..200 {
+            tilde_md.push_str(&format!("print('row {i} — ğşıöçü padding line')\n"));
+        }
+        let prepared = prepare_markdown_preview(&tilde_md);
+        assert!(prepared.len() <= MAX_MD_PREVIEW_BYTES);
+        assert!(prepared.lines().count() <= MAX_MD_PREVIEW_LINES);
+        assert!(
+            prepared.ends_with("\n~~~"),
+            "expected closed tilde fence: {prepared}"
+        );
+
+        // 2b. Huge first-line fence opener (> MAX_MD_PREVIEW_BYTES) stays strictly bounded.
+        let huge_fence = "`".repeat(MAX_MD_PREVIEW_BYTES + 500);
+        let prepared_huge = prepare_markdown_preview(&huge_fence);
+        assert!(prepared_huge.len() <= MAX_MD_PREVIEW_BYTES);
+
+        // 2c. Leading `---` horizontal rules are preserved (not eaten as YAML frontmatter).
+        let hr_md = "---\n\n# Real Heading\n\nBody text\n\n---\n\nFooter\n";
+        let prepared_hr = prepare_markdown_preview(hr_md);
+        assert!(prepared_hr.contains("# Real Heading"), "{prepared_hr}");
+        assert!(prepared_hr.contains("Body text"), "{prepared_hr}");
+
+        // 2d. Frontmatter-only `.md` falls through to highlighted source instead of `EMPTY`.
+        let fm_only = dir.join("meta-only.md");
+        std::fs::write(&fm_only, "---\ntitle: Only Meta\n---\n").unwrap();
+        assert!(matches!(
+            load_text(&fm_only, 26, "26 B", None, &syntax),
+            Decoded::Code { .. }
+        ));
+
+        // 2e. Minified single-line file bounds `normalize_code_line` byte_map allocation.
+        let minified = "a".repeat(100_000);
+        let (norm, map) = normalize_code_line(&minified);
+        assert_eq!(norm.len(), MAX_CODE_LINE_CHARS);
+        assert!(map.len() <= MAX_CODE_LINE_CHARS * 4 + 1);
+
+        // 3. `.md` WITH :line stays Decoded::Code with Markdown syntax highlights.
+        let Decoded::Code {
+            lines,
+            highlight,
+            meta,
+        } = load_text(&md_file, md_src.len() as u64, "3 KB", Some(6), &syntax)
+        else {
+            panic!("expected Decoded::Code for .md with :line");
+        };
+        assert_eq!(highlight, Some(6));
+        assert!(meta.contains("Line 6"));
+        assert_valid_highlight_lines(&lines);
+    }
+
+    #[gpui_kit::test]
+    fn hover_preview_renders_highlighted_code_and_markdown_10_cycles_without_leaks(
+        cx: &mut TestAppContext,
+    ) {
+        gitviber_ui::test_support::config_dir("hover-preview-code-md-leak");
+        cx.update(gitviber_ui::init);
+        let dir = gitviber_ui::test_support::temp_dir("hover-preview-code-md");
+        let rs_path = dir.join("lib.rs");
+        std::fs::write(
+            &rs_path,
+            "// ğşıöçü\npub fn add(a: i32, b: i32) -> i32 {\n\ta + b\n}\n",
+        )
+        .unwrap();
+        let md_path = dir.join("GUIDE.md");
+        std::fs::write(
+            &md_path,
+            concat!(
+                "---\ntitle: Guide\n---\n\n",
+                "# Guide\n\n",
+                "- Item with `inline_code`\n",
+                "- Another item\n\n",
+                "```rust\nfn demo() { println!(\"ok\"); }\n```\n\n",
+                "![remote](https://example.invalid/never-fetch.png)\n",
+            ),
+        )
+        .unwrap();
+
+        let (host, cx) = cx.add_window_view(|_, _| Host(None));
+        let snapshot = cx.update(|_, cx| cx.leak_detector_snapshot());
+
+        for _ in 0..10 {
+            let preview = cx.update(|_, cx| cx.new(HoverPreview::new));
+            host.update(cx, |h, cx| {
+                h.0 = Some(preview.clone());
+                cx.notify();
+            });
+
+            // 1. Highlighted Rust code preview.
+            preview.update(cx, |p, cx| {
+                p.set_target(
+                    Some(PreviewTarget::external(
+                        rs_path.clone(),
+                        "lib.rs".into(),
+                        Some(2),
+                    )),
+                    point(px(120.), px(120.)),
+                    cx,
+                );
+            });
+            cx.executor()
+                .advance_clock(DEBOUNCE + Duration::from_millis(20));
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert!(preview.read_with(cx, |p, _| matches!(
+                &p.body,
+                PreviewBody::Code { lines, .. } if lines.iter().any(|(_, _, r)| !r.is_empty())
+            )));
+
+            // 2. Styled Markdown preview (with blocked remote image link).
+            preview.update(cx, |p, cx| {
+                p.set_target(
+                    Some(PreviewTarget::external(
+                        md_path.clone(),
+                        "GUIDE.md".into(),
+                        None,
+                    )),
+                    point(px(140.), px(140.)),
+                    cx,
+                );
+            });
+            cx.executor()
+                .advance_clock(DEBOUNCE + Duration::from_millis(20));
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            assert!(preview.read_with(cx, |p, _| matches!(p.body, PreviewBody::Markdown { .. })));
+
+            // 3. Clear & drop cleanly.
+            preview.update(cx, |p, cx| p.clear(cx));
+            assert!(!cx.update(|_, cx| is_active(cx)));
+            host.update(cx, |h, cx| {
+                h.0 = None;
+                cx.notify();
+            });
+            drop(preview);
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked();
+        }
+
+        cx.update(|_, cx| cx.assert_no_new_leaks(&snapshot));
     }
 
     struct Host(Option<Entity<HoverPreview>>);
