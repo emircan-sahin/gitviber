@@ -48,6 +48,8 @@ pub struct TerminalConfig {
     /// `terminalScrollback`, one of SCROLLBACK_LINES.
     pub scrollback: usize,
     pub smooth_scroll: bool,
+    /// Two-finger horizontal trackpad swipe direction for switching panes and tabs.
+    pub swipe: gitviber_ui::settings::TerminalSwipe,
     /// `optionAsMeta`.
     pub option_as_meta: OptionAsMeta,
     /// `shellIntegration`: new terminals load it (zsh, bash 4.4+).
@@ -70,6 +72,7 @@ impl Default for TerminalConfig {
             cursor_blink: true,
             scrollback: 10_000,
             smooth_scroll: true,
+            swipe: gitviber_ui::settings::TerminalSwipe::Natural,
             option_as_meta: OptionAsMeta::Off,
             shell_integration: true,
             inactive_dim: 20.,
@@ -394,6 +397,7 @@ mod tests {
         assert_eq!(cfg.font_family.as_ref(), settings.terminal_font.as_str());
         assert_eq!(cfg.font_size, settings.terminal_font_size);
         assert_eq!(cfg.smooth_scroll, settings.terminal_smooth_scroll);
+        assert_eq!(cfg.swipe, settings.terminal_swipe);
         assert_eq!(cfg.cursor, CursorStyle::Bar);
         assert_eq!(cfg.font_weight, 300.);
         assert_eq!(cfg.line_height, 1.);

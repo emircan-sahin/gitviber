@@ -21,7 +21,7 @@ use gpui::{
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 
 use crate::config::{
@@ -47,6 +47,7 @@ mod popout;
 mod reorder;
 mod resume;
 mod saved;
+mod swipe;
 mod tab_dots;
 
 pub use attention::{agents_in, calling, paste_to_agent, stopped_by_quit, worktree_agent};
@@ -248,6 +249,8 @@ pub struct TerminalPanel {
     /// The tab strip, reached by keyboard only (a click goes into the terminal).
     strip_focus: FocusHandle,
     strip_scroll: ScrollHandle,
+    /// Two-finger horizontal trackpad swipe state for switching panes and tabs.
+    swipe: swipe::SwipeState,
     /// The open tab as last drawn: a newly opened one is scrolled into view.
     strip_shown: Option<u64>,
     /// Tabs outside the repo's worktrees, read once each time one leaves them: nothing watches
@@ -565,6 +568,7 @@ pub fn config_from(s: &Settings, t: &AppTheme) -> TerminalConfig {
         cursor_blink: s.terminal_cursor_blink,
         scrollback: s.terminal_scrollback as usize,
         smooth_scroll: s.terminal_smooth_scroll,
+        swipe: s.terminal_swipe,
         option_as_meta: match s.option_as_meta {
             OptionKey::Off => OptionAsMeta::Off,
             OptionKey::Left => OptionAsMeta::Left,
@@ -658,8 +662,15 @@ impl TerminalPanel {
         let subscriptions = vec![cx.observe_window_activation(window, |this, window, cx| {
             // Minimizing or switching away mid-drag can drop the mouse-up; end the drag so
             // returning doesn't drag the divider with no button held.
-            if !window.is_window_active() && this.divider.take().is_some() {
-                cx.notify();
+            if !window.is_window_active() {
+                let mut changed = this.divider.take().is_some();
+                if this.swipe.is_visible() {
+                    changed = true;
+                }
+                this.swipe.reset();
+                if changed {
+                    cx.notify();
+                }
             }
         })];
         TerminalPanel {
@@ -697,6 +708,7 @@ impl TerminalPanel {
             focus: cx.focus_handle(),
             strip_focus: cx.focus_handle().tab_stop(true),
             strip_scroll: ScrollHandle::new(),
+            swipe: swipe::SwipeState::new(),
             strip_shown: None,
             outside: HashMap::new(),
             outside_reads: HashMap::new(),
@@ -804,6 +816,7 @@ impl TerminalPanel {
         cx: &mut Context<Self>,
     ) -> Option<DetachedTerminal> {
         let idx = self.tabs.groups.iter().position(|g| g.id == gid)?;
+        self.swipe.reset();
         let group = self.tabs.groups.remove(idx);
         self.outside.remove(&gid);
         self.outside_reads.remove(&gid);
@@ -849,6 +862,7 @@ impl TerminalPanel {
         pane: PaneId,
         cx: &mut Context<Self>,
     ) -> Option<DetachedTerminal> {
+        self.swipe.reset();
         let idx = self
             .tabs
             .groups
@@ -896,6 +910,7 @@ impl TerminalPanel {
 
     /// Extracts every live tab and pane from this panel (used when docking a pop-out window back).
     fn detach_all_for_dock_back(&mut self, cx: &mut Context<Self>) -> Option<DetachedTerminal> {
+        self.swipe.reset();
         if self.tabs.groups.is_empty() {
             return None;
         }
@@ -926,6 +941,7 @@ impl TerminalPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.swipe.reset();
         for (id, slot) in detached.slots {
             self.attach_slot(id, slot, window, cx);
         }
@@ -1622,6 +1638,9 @@ impl TerminalPanel {
         if config == self.config {
             return;
         }
+        if config.swipe != self.config.swipe {
+            self.swipe.reset();
+        }
         self.config = config.clone();
         for slot in self.panes.values() {
             slot.view
@@ -1838,6 +1857,7 @@ impl TerminalPanel {
         let Some(slot) = self.panes.remove(&id) else {
             return;
         };
+        self.swipe.reset();
         let had_focus = window.focused(cx).is_some();
         // What goes with the pane: keys in any of it move on once the close is done.
         let mut going = vec![slot.view.read(cx).focus_handle(cx)];
@@ -2004,6 +2024,7 @@ impl TerminalPanel {
     }
 
     fn close_group(&mut self, gid: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.swipe.reset();
         let ids = self
             .tabs
             .groups
@@ -2051,6 +2072,7 @@ impl TerminalPanel {
         Self::release_memory_soon(cx);
         self.tabs = TabSet::default();
         self.divider = None;
+        self.swipe.reset();
         self.find = None;
         self.rename = None;
         self.forget_saved_window(cx);
@@ -2345,6 +2367,7 @@ impl TerminalPanel {
     /// The open tab's focused pane alone, or all of them again.
     pub fn toggle_zoom(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.divider = None;
+        self.swipe.reset();
         if let Some(g) = self
             .tabs
             .groups
@@ -2388,6 +2411,7 @@ impl TerminalPanel {
     }
 
     fn start_rename(&mut self, target: RenameTarget, window: &mut Window, cx: &mut Context<Self>) {
+        self.swipe.reset();
         let current = match target {
             RenameTarget::Pane(id) => self.pane_title(id, cx),
             RenameTarget::Tab(gid) => self.group_title(gid, cx),
@@ -2570,6 +2594,7 @@ impl TerminalPanel {
     }
 
     fn start_divider_drag(&mut self, gid: u64, path: Vec<usize>, index: usize, pos: Point<Pixels>) {
+        self.swipe.reset();
         let Some(g) = self.tabs.groups.iter().find(|g| g.id == gid) else {
             return;
         };
@@ -2871,60 +2896,7 @@ impl TerminalPanel {
                             "New terminal in another folder, or resume a conversation",
                         )
                         .dropdown_menu(move |menu, _, _| {
-                            let resume = weak.clone();
-                            let mut menu = menu
-                                .min_w(px(260.))
-                                .item(PopupMenuItem::new("Resume a Conversation…").on_click(
-                                    move |_, window, cx| {
-                                        let _ = resume.update(cx, |this, cx| {
-                                            this.ask_conversation(this.root.clone(), window, cx)
-                                        });
-                                    },
-                                ))
-                                .separator();
-                            if !worktrees.is_empty() {
-                                menu = menu.label("New terminal in worktree");
-                                for w in &worktrees {
-                                    let (weak, path) = (weak.clone(), w.path.clone());
-                                    let label = match &w.branch {
-                                        Some(b) => format!("{}  {b}", folder_name(&w.path)),
-                                        None => folder_name(&w.path),
-                                    };
-                                    menu = menu.item(PopupMenuItem::new(label).on_click(
-                                        move |_, window, cx| {
-                                            let _ = weak.update(cx, |this, cx| {
-                                                this.open_terminal(path.clone(), None, window, cx)
-                                            });
-                                        },
-                                    ));
-                                }
-                                menu = menu.separator();
-                            }
-                            if !projects.is_empty() {
-                                menu = menu.label("New terminal in project");
-                                for path in &projects {
-                                    let (weak, at) = (weak.clone(), PathBuf::from(path));
-                                    // Where it is, as a worktree shows its branch: same-named
-                                    // projects tell apart.
-                                    let parent = at.parent().map(folder_name).unwrap_or_default();
-                                    let label = format!("{}  {parent}", folder_name(&at));
-                                    menu = menu.item(PopupMenuItem::new(label).on_click(
-                                        move |_, window, cx| {
-                                            let _ = weak.update(cx, |this, cx| {
-                                                this.open_terminal(at.clone(), None, window, cx)
-                                            });
-                                        },
-                                    ));
-                                }
-                                menu = menu.separator();
-                            }
-                            let weak = weak.clone();
-                            menu.item(PopupMenuItem::new("Choose Folder…").on_click(
-                                move |_, window, cx| {
-                                    let _ =
-                                        weak.update(cx, |this, cx| this.choose_folder(window, cx));
-                                },
-                            ))
+                            build_new_elsewhere_menu(menu, weak.clone(), &worktrees, &projects)
                         }),
                     )
                     .child(
@@ -3145,7 +3117,15 @@ impl TerminalPanel {
                     label: lines.get(i).cloned().unwrap_or_default(),
                 })
                 .collect();
-            Some(tab_dots::split_dots(gid, active, &panes, &other_tabs, cx))
+            let swipe_pane = active.then(|| self.swipe.target_pane_progress()).flatten();
+            Some(tab_dots::split_dots(
+                gid,
+                active,
+                &panes,
+                &other_tabs,
+                swipe_pane,
+                cx,
+            ))
         } else {
             look.map(|l| attention::look_dot(l, cx))
         };
@@ -3155,6 +3135,11 @@ impl TerminalPanel {
         let dragged = reorder::DraggedTerminal::new(gid, at, g.panes.len(), title.clone());
         let dragging_this = self.active_drag == Some(ActiveTermDrag::Tab(gid));
         let tab_drop_mode = self.tab_drop.filter(|h| h.gid == gid).map(|h| h.mode);
+        let swipe_tab_p = (!active)
+            .then(|| self.swipe.target_tab())
+            .flatten()
+            .filter(|(target_gid, _)| *target_gid == gid)
+            .map(|(_, p)| p);
         let weak_drag = weak.clone();
         let line = t.primary;
         let (focus_ring, medium) = {
@@ -3194,6 +3179,9 @@ impl TerminalPanel {
                     .border_b_1()
                     .text_color(t.muted_foreground)
                     .hover(|s| s.bg(t.hover).text_color(t.chrome_foreground))
+            })
+            .when_some(swipe_tab_p, |d, p| {
+                d.child(div().absolute().inset_0().bg(t.primary.opacity(0.14 * p)))
             })
             .when(active, |d| {
                 d.child(
@@ -3633,6 +3621,7 @@ impl TerminalPanel {
                         _ => None,
                     })
                     .map(|side| Self::drop_side_overlay(side, t.primary));
+                let swipe_preview = self.render_pane_swipe_overlay(pane_id, cx);
                 v_flex()
                     .id(("pane-node", pane_id))
                     .size_full()
@@ -3788,6 +3777,7 @@ impl TerminalPanel {
                     .children(header)
                     .child(div().flex_1().min_w_0().min_h_0().child(view))
                     .children(drop_preview)
+                    .children(swipe_preview)
                     .children(flash)
                     .into_any_element()
             }
@@ -3941,12 +3931,14 @@ impl TerminalPanel {
     }
 
     pub(super) fn begin_tab_drag(&mut self, gid: u64, cx: &mut Context<Self>) {
+        self.swipe.reset();
         self.active_drag = Some(ActiveTermDrag::Tab(gid));
         reorder::set_drag_outside(reorder::DragOutsideMode::Inside, cx);
         cx.notify();
     }
 
     pub(super) fn begin_pane_drag(&mut self, pane: PaneId, cx: &mut Context<Self>) {
+        self.swipe.reset();
         self.active_drag = Some(ActiveTermDrag::Pane(pane));
         reorder::set_drag_outside(reorder::DragOutsideMode::Inside, cx);
         cx.notify();
@@ -4295,6 +4287,7 @@ impl TerminalPanel {
         };
         Some(
             h_flex()
+                .occlude()
                 .key_context("TerminalFind")
                 .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, _, cx| {
                     let k = &e.keystroke;
@@ -4408,6 +4401,18 @@ impl Render for TerminalPanel {
             self.active_drag = None;
             reorder::set_drag_outside(reorder::DragOutsideMode::Inside, cx);
         }
+        let reduce_motion = cx.reduce_motion();
+        if self
+            .swipe
+            .step_spring(cx.background_executor().now(), reduce_motion)
+        {
+            let weak = cx.entity().downgrade();
+            window.on_next_frame(move |_, cx| {
+                let _ = weak.update(cx, |_, cx| cx.notify());
+            });
+        }
+        let swipe_offset_x = self.swipe.offset_x(reduce_motion);
+        let swipe_overlay = self.render_swipe_overlay(cx);
         let t = self.theme.clone();
         let toolbar = self.render_toolbar(window, cx);
         let group = self
@@ -4718,12 +4723,125 @@ impl Render for TerminalPanel {
                         },
                     ))
                     .child(body_bounds_probe)
-                    .child(body)
+                    .child(swipe::SwipeViewport::new(
+                        "terminal-swipe-viewport",
+                        cx.entity().downgrade(),
+                        swipe_offset_x,
+                        body,
+                    ))
                     .children(root_drop_preview)
+                    .children(swipe_overlay)
                     .children(find),
             )
             .children(dragging)
     }
+}
+
+/// Builds the `+` chevron dropdown for opening a terminal in another worktree/project or resuming.
+fn build_new_elsewhere_menu(
+    menu: PopupMenu,
+    weak: WeakEntity<TerminalPanel>,
+    worktrees: &[WorktreeInfo],
+    projects: &[String],
+) -> PopupMenu {
+    let resume = weak.clone();
+    let mut menu = menu
+        .min_w(px(260.))
+        .scrollable(true)
+        .max_h(px(420.))
+        .item(
+            PopupMenuItem::new("Resume a Conversation…").on_click(move |_, window, cx| {
+                let _ = resume.update(cx, |this, cx| {
+                    this.ask_conversation(this.root.clone(), window, cx)
+                });
+            }),
+        )
+        .separator();
+    if !worktrees.is_empty() {
+        menu = menu.label("New terminal in worktree");
+        for (ix, w) in worktrees.iter().enumerate() {
+            let (weak, path) = (weak.clone(), w.path.clone());
+            let name: SharedString = folder_name(&w.path).into();
+            let branch: Option<SharedString> = w.branch.clone().map(SharedString::from);
+            menu = menu.item(
+                PopupMenuItem::element(move |_, _| {
+                    h_flex()
+                        .debug_selector(move || format!("new-elsewhere-wt-{ix}"))
+                        .flex_1()
+                        .min_w_0()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                        .when_some(branch.clone(), |row, b| {
+                            row.child(
+                                div()
+                                    .flex_none()
+                                    .max_w(px(120.))
+                                    .truncate()
+                                    .opacity(0.65)
+                                    .child(b),
+                            )
+                        })
+                })
+                .on_click(move |_, window, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.open_terminal(path.clone(), None, window, cx)
+                    });
+                }),
+            );
+        }
+        menu = menu.separator();
+    }
+    if !projects.is_empty() {
+        menu = menu.label("New terminal in project");
+        for (ix, path) in projects.iter().enumerate() {
+            let (weak, at) = (weak.clone(), PathBuf::from(path));
+            // Where it is, as a worktree shows its branch: same-named
+            // projects tell apart.
+            let name: SharedString = folder_name(&at).into();
+            let parent: Option<SharedString> = at
+                .parent()
+                .map(folder_name)
+                .filter(|s| !s.is_empty())
+                .map(SharedString::from);
+            menu = menu.item(
+                PopupMenuItem::element(move |_, _| {
+                    h_flex()
+                        .debug_selector(move || format!("new-elsewhere-proj-{ix}"))
+                        .flex_1()
+                        .min_w_0()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+                        .when_some(parent.clone(), |row, p| {
+                            row.child(
+                                div()
+                                    .flex_none()
+                                    .max_w(px(120.))
+                                    .truncate()
+                                    .opacity(0.65)
+                                    .child(p),
+                            )
+                        })
+                })
+                .on_click(move |_, window, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.open_terminal(at.clone(), None, window, cx)
+                    });
+                }),
+            );
+        }
+        menu = menu.separator();
+    }
+    menu.item(
+        PopupMenuItem::new("Choose Folder…").on_click(move |_, window, cx| {
+            let _ = weak.update(cx, |this, cx| this.choose_folder(window, cx));
+        }),
+    )
 }
 
 #[cfg(test)]
@@ -5661,8 +5779,44 @@ mod tests {
                     });
                 }
                 panel.update_in(cx, |p, window, cx| p.split(Dir::Row, None, window, cx));
+                cx.update(|window, _| window.activate_window());
                 cx.update(|window, cx| window.draw(cx).clear(cx));
                 cx.run_until_parked();
+                // Exercise horizontal swipe commit, cancel, and wall bounce under the leak check.
+                if let Some(center) = panel
+                    .read_with(cx, |p, _| p.body_bounds.get())
+                    .map(|b| b.center())
+                {
+                    for (steps, end_phase) in [
+                        (&[-30.0_f32, -50.0][..], gpui::TouchPhase::Ended),
+                        (&[20.0_f32, 10.0][..], gpui::TouchPhase::Cancelled),
+                        (&[40.0_f32, 40.0][..], gpui::TouchPhase::Ended),
+                    ] {
+                        cx.simulate_event(gpui::ScrollWheelEvent {
+                            position: center,
+                            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(0.))),
+                            touch_phase: gpui::TouchPhase::Started,
+                            ..Default::default()
+                        });
+                        for &dx in steps {
+                            cx.simulate_event(gpui::ScrollWheelEvent {
+                                position: center,
+                                delta: gpui::ScrollDelta::Pixels(gpui::point(px(dx), px(0.))),
+                                touch_phase: gpui::TouchPhase::Moved,
+                                ..Default::default()
+                            });
+                            cx.update(|window, cx| window.draw(cx).clear(cx));
+                        }
+                        cx.simulate_event(gpui::ScrollWheelEvent {
+                            position: center,
+                            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(0.))),
+                            touch_phase: end_phase,
+                            ..Default::default()
+                        });
+                        cx.update(|window, cx| window.draw(cx).clear(cx));
+                    }
+                    cx.run_until_parked();
+                }
                 // Links looked up under a held ⌘, and labels asked for: their tasks go with the panes.
                 panel.update_in(cx, |p, window, cx| {
                     for v in p.panes().cloned().collect::<Vec<_>>() {
@@ -6816,6 +6970,464 @@ mod tests {
                 "Tab B stays unzoomed because Tab C merged into it"
             );
         });
+
+        panel.update(cx, |p, cx| p.close_all(cx));
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn new_elsewhere_menu_clamps_and_scrolls_many_worktrees_and_projects(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        struct MenuHost {
+            _panel: Entity<TerminalPanel>,
+            menu: Entity<PopupMenu>,
+        }
+        impl Render for MenuHost {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().flex().items_start().child(
+                    div()
+                        .debug_selector(|| "new-elsewhere-menu".into())
+                        .child(self.menu.clone()),
+                )
+            }
+        }
+
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            gitviber_ui::test_support::install_theme(cx);
+            crate::init(cx);
+        });
+        let core = Arc::new(Core::new(Arc::new(|_| {})));
+        let worktrees: Vec<WorktreeInfo> = (0..20)
+            .map(|i| WorktreeInfo {
+                path: PathBuf::from(format!("/tmp/repo-wt-{i}")),
+                branch: Some(format!("feat/branch-{i}")),
+            })
+            .collect();
+        let projects: Vec<String> = (0..20)
+            .map(|i| format!("/tmp/workspace-{i}/project-{i}"))
+            .collect();
+
+        let (host, vcx) = cx.add_window_view(|window, cx| {
+            let panel = cx.new(|cx| {
+                TerminalPanel::new(
+                    core,
+                    std::env::temp_dir(),
+                    TerminalConfig::default(),
+                    TerminalTheme::dark(),
+                    window,
+                    cx,
+                )
+            });
+            let weak = panel.downgrade();
+            let menu = PopupMenu::build(window, cx, |menu, _, _| {
+                build_new_elsewhere_menu(menu, weak.clone(), &worktrees, &projects)
+            });
+            MenuHost {
+                _panel: panel,
+                menu,
+            }
+        });
+        let _ = &host;
+        vcx.simulate_resize(gpui::size(px(1000.), px(800.)));
+        draw(vcx);
+
+        let menu_bounds = vcx
+            .debug_bounds("new-elsewhere-menu")
+            .expect("new-elsewhere menu should render");
+        assert!(
+            menu_bounds.size.height <= px(430.),
+            "menu height {:?} must clamp to ~420px cap",
+            menu_bounds.size.height
+        );
+        assert!(
+            menu_bounds.size.height >= px(400.),
+            "menu height {:?} should fill up to the cap",
+            menu_bounds.size.height
+        );
+
+        let wt0_before = vcx
+            .debug_bounds("new-elsewhere-wt-0")
+            .expect("first worktree row should render");
+        assert!(
+            wt0_before.size.height >= px(16.),
+            "worktree row height {:?} must not crush",
+            wt0_before.size.height
+        );
+
+        vcx.simulate_event(gpui::ScrollWheelEvent {
+            position: menu_bounds.center(),
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(-200.))),
+            ..Default::default()
+        });
+        draw(vcx);
+
+        let wt0_after = vcx
+            .debug_bounds("new-elsewhere-wt-0")
+            .expect("first worktree row should still have bounds after scroll");
+        assert!(
+            wt0_after.origin.y < wt0_before.origin.y - px(100.),
+            "scrolling menu down must move rows upward: before={:?}, after={:?}",
+            wt0_before.origin.y,
+            wt0_after.origin.y
+        );
+
+        vcx.update(|window, _| window.remove_window());
+        vcx.run_until_parked();
+    }
+
+    fn simulate_horizontal_swipe(
+        cx: &mut VisualTestContext,
+        pos: Point<Pixels>,
+        deltas: &[f32],
+        end_phase: gpui::TouchPhase,
+    ) {
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: pos,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(0.))),
+            touch_phase: gpui::TouchPhase::Started,
+            ..Default::default()
+        });
+        for &dx in deltas {
+            cx.background_executor
+                .advance_clock(Duration::from_millis(16));
+            cx.simulate_event(gpui::ScrollWheelEvent {
+                position: pos,
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(dx), px(0.))),
+                touch_phase: gpui::TouchPhase::Moved,
+                ..Default::default()
+            });
+            draw(cx);
+        }
+        cx.background_executor
+            .advance_clock(Duration::from_millis(16));
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: pos,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(0.))),
+            touch_phase: end_phase,
+            ..Default::default()
+        });
+        draw(cx);
+    }
+
+    #[gpui::test]
+    fn horizontal_swipe_switches_single_pane_tabs_once_and_bounces_at_wall(
+        cx: &mut TestAppContext,
+    ) {
+        real_shells(cx);
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            gitviber_ui::test_support::install_theme(cx);
+            crate::init(cx);
+        });
+        let core = Arc::new(Core::new(Arc::new(|_| {})));
+        let dir = std::env::temp_dir();
+        let (panel, cx) = cx.add_window_view(|window, cx| {
+            TerminalPanel::new(
+                core.clone(),
+                dir.clone(),
+                TerminalConfig::default(),
+                TerminalTheme::dark(),
+                window,
+                cx,
+            )
+        });
+        cx.simulate_resize(gpui::size(px(900.), px(500.)));
+        cx.update(|window, _| window.activate_window());
+        for _ in 0..3 {
+            panel.update_in(cx, |p, window, cx| {
+                p.open_terminal(dir.clone(), None, window, cx)
+            });
+        }
+        let gids: Vec<u64> =
+            panel.read_with(cx, |p, _| p.tabs.groups.iter().map(|g| g.id).collect());
+        assert_eq!(gids.len(), 3);
+        panel.update_in(cx, |p, window, cx| p.activate_group(gids[0], window, cx));
+        draw(cx);
+
+        let body_center = panel
+            .read_with(cx, |p, _| p.body_bounds.get())
+            .expect("terminal body bounds")
+            .center();
+
+        // Swipe left: Tab 1 -> Tab 2.
+        simulate_horizontal_swipe(cx, body_center, &[-30., -50.], gpui::TouchPhase::Ended);
+        assert_eq!(panel.read_with(cx, |p, _| p.tabs.active), Some(gids[1]));
+
+        // 20 trailing momentum Moved packets must not trigger a second step.
+        for _ in 0..20 {
+            cx.background_executor
+                .advance_clock(Duration::from_millis(16));
+            cx.simulate_event(gpui::ScrollWheelEvent {
+                position: body_center,
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(-40.), px(0.))),
+                touch_phase: gpui::TouchPhase::Moved,
+                ..Default::default()
+            });
+        }
+        draw(cx);
+        assert_eq!(panel.read_with(cx, |p, _| p.tabs.active), Some(gids[1]));
+
+        // Fresh gesture moves Tab 2 -> Tab 3.
+        simulate_horizontal_swipe(cx, body_center, &[-40., -40.], gpui::TouchPhase::Ended);
+        assert_eq!(panel.read_with(cx, |p, _| p.tabs.active), Some(gids[2]));
+
+        // Swiping past Tab 3 hits the hard rubber-band wall (no wrap) and springs back to 0.
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: body_center,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(0.))),
+            touch_phase: gpui::TouchPhase::Started,
+            ..Default::default()
+        });
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: body_center,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(-60.), px(0.))),
+            touch_phase: gpui::TouchPhase::Moved,
+            ..Default::default()
+        });
+        draw(cx);
+        let wall_offset = panel.read_with(cx, |p, cx| p.swipe.offset_x(cx.reduce_motion()));
+        assert!(
+            wall_offset < 0.0 && wall_offset.abs() <= 24.0,
+            "wall bounce offset {wall_offset} should stay within 24px"
+        );
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: body_center,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(0.))),
+            touch_phase: gpui::TouchPhase::Ended,
+            ..Default::default()
+        });
+        for _ in 0..25 {
+            cx.background_executor
+                .advance_clock(Duration::from_millis(20));
+            draw(cx);
+        }
+        assert_eq!(panel.read_with(cx, |p, _| p.tabs.active), Some(gids[2]));
+        assert_eq!(
+            panel.read_with(cx, |p, cx| p.swipe.offset_x(cx.reduce_motion())),
+            0.0
+        );
+
+        panel.update(cx, |p, cx| p.close_all(cx));
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn horizontal_swipe_steps_splits_first_then_crosses_tab_to_edge_pane(cx: &mut TestAppContext) {
+        real_shells(cx);
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            gitviber_ui::test_support::install_theme(cx);
+            crate::init(cx);
+        });
+        let core = Arc::new(Core::new(Arc::new(|_| {})));
+        let dir = std::env::temp_dir();
+        let (panel, cx) = cx.add_window_view(|window, cx| {
+            TerminalPanel::new(
+                core.clone(),
+                dir.clone(),
+                TerminalConfig::default(),
+                TerminalTheme::dark(),
+                window,
+                cx,
+            )
+        });
+        cx.simulate_resize(gpui::size(px(900.), px(500.)));
+        cx.update(|window, _| window.activate_window());
+
+        // Tab 1 with 2-pane Row split (p1 | p2).
+        panel.update_in(cx, |p, window, cx| {
+            p.open_terminal(dir.clone(), None, window, cx);
+            p.split(Dir::Row, None, window, cx);
+        });
+        // Tab 2 with 2-pane Row split (p3 | p4).
+        panel.update_in(cx, |p, window, cx| {
+            p.open_terminal(dir.clone(), None, window, cx);
+            p.split(Dir::Row, None, window, cx);
+        });
+        let (g0, g1, p1, p2, p3) = panel.read_with(cx, |p, _| {
+            let g0 = &p.tabs.groups[0];
+            let g1 = &p.tabs.groups[1];
+            let o0 = layout::pane_order(&g0.layout);
+            let o1 = layout::pane_order(&g1.layout);
+            (g0.id, g1.id, o0[0], o0[1], o1[0])
+        });
+        // Focus Tab 1's left pane (p1).
+        panel.update_in(cx, |p, window, cx| {
+            p.activate_group(g0, window, cx);
+            p.focus_pane(p1, cx);
+            p.focus_active(window, cx);
+        });
+        draw(cx);
+
+        let body_center = panel
+            .read_with(cx, |p, _| p.body_bounds.get())
+            .expect("terminal body bounds")
+            .center();
+
+        // 1) Swipe Next (>= 48px): Pane 1 -> Pane 2 within Tab 1 (no viewport slide).
+        simulate_horizontal_swipe(cx, body_center, &[-25., -30.], gpui::TouchPhase::Ended);
+        assert_eq!(panel.read_with(cx, |p, _| p.tabs.active), Some(g0));
+        assert_eq!(
+            panel.read_with(cx, |p, _| p.active_group().map(|g| g.focused)),
+            Some(p2)
+        );
+
+        // 2) Swipe Next (>= 72px) from right split edge: crosses into Tab 2 leftmost pane (p3).
+        simulate_horizontal_swipe(cx, body_center, &[-40., -40.], gpui::TouchPhase::Ended);
+        assert_eq!(panel.read_with(cx, |p, _| p.tabs.active), Some(g1));
+        assert_eq!(
+            panel.read_with(cx, |p, _| p.active_group().map(|g| g.focused)),
+            Some(p3)
+        );
+
+        // 3) Swipe Prev (>= 72px) from Tab 2's left split edge: crosses back to Tab 1 rightmost pane (p2).
+        simulate_horizontal_swipe(cx, body_center, &[40., 40.], gpui::TouchPhase::Ended);
+        assert_eq!(panel.read_with(cx, |p, _| p.tabs.active), Some(g0));
+        assert_eq!(
+            panel.read_with(cx, |p, _| p.active_group().map(|g| g.focused)),
+            Some(p2)
+        );
+
+        panel.update(cx, |p, cx| p.close_all(cx));
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn horizontal_swipe_preview_keeps_pane_grid_size_unchanged(cx: &mut TestAppContext) {
+        real_shells(cx);
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            gitviber_ui::test_support::install_theme(cx);
+            crate::init(cx);
+        });
+        let core = Arc::new(Core::new(Arc::new(|_| {})));
+        let dir = std::env::temp_dir();
+        let (panel, cx) = cx.add_window_view(|window, cx| {
+            TerminalPanel::new(
+                core.clone(),
+                dir.clone(),
+                TerminalConfig::default(),
+                TerminalTheme::dark(),
+                window,
+                cx,
+            )
+        });
+        cx.simulate_resize(gpui::size(px(900.), px(500.)));
+        cx.update(|window, _| window.activate_window());
+        for _ in 0..2 {
+            panel.update_in(cx, |p, window, cx| {
+                p.open_terminal(dir.clone(), None, window, cx)
+            });
+        }
+        let g0 = panel.read_with(cx, |p, _| p.tabs.groups[0].id);
+        panel.update_in(cx, |p, window, cx| p.activate_group(g0, window, cx));
+        draw(cx);
+
+        let before = panel.read_with(cx, |p, cx| {
+            let m = p
+                .active_pane()
+                .expect("active pane")
+                .read(cx)
+                .metrics
+                .expect("pane metrics");
+            (m.cols, m.rows, m.bounds.size)
+        });
+        let body_center = panel
+            .read_with(cx, |p, _| p.body_bounds.get())
+            .expect("terminal body bounds")
+            .center();
+
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: body_center,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(0.))),
+            touch_phase: gpui::TouchPhase::Started,
+            ..Default::default()
+        });
+        for dx in [-35.0_f32, -45.0] {
+            cx.simulate_event(gpui::ScrollWheelEvent {
+                position: body_center,
+                delta: gpui::ScrollDelta::Pixels(gpui::point(px(dx), px(0.))),
+                touch_phase: gpui::TouchPhase::Moved,
+                ..Default::default()
+            });
+            draw(cx);
+            let during = panel.read_with(cx, |p, cx| {
+                let m = p
+                    .active_pane()
+                    .expect("active pane")
+                    .read(cx)
+                    .metrics
+                    .expect("pane metrics");
+                (
+                    p.swipe.offset_x(cx.reduce_motion()),
+                    m.cols,
+                    m.rows,
+                    m.bounds.size,
+                )
+            });
+            assert!(during.0 < 0.0, "preview offset should slide horizontally");
+            assert_eq!(
+                (during.1, during.2, during.3),
+                before,
+                "pane cols/rows/size must stay identical during swipe preview (0 SIGWINCH)"
+            );
+        }
+        cx.simulate_event(gpui::ScrollWheelEvent {
+            position: body_center,
+            delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.), px(0.))),
+            touch_phase: gpui::TouchPhase::Cancelled,
+            ..Default::default()
+        });
+        draw(cx);
+
+        panel.update(cx, |p, cx| p.close_all(cx));
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn horizontal_swipe_over_tab_strip_does_not_switch_tabs(cx: &mut TestAppContext) {
+        real_shells(cx);
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            gitviber_ui::test_support::install_theme(cx);
+            crate::init(cx);
+        });
+        let core = Arc::new(Core::new(Arc::new(|_| {})));
+        let dir = std::env::temp_dir();
+        let (panel, cx) = cx.add_window_view(|window, cx| {
+            TerminalPanel::new(
+                core.clone(),
+                dir.clone(),
+                TerminalConfig::default(),
+                TerminalTheme::dark(),
+                window,
+                cx,
+            )
+        });
+        cx.simulate_resize(gpui::size(px(900.), px(500.)));
+        cx.update(|window, _| window.activate_window());
+        for _ in 0..2 {
+            panel.update_in(cx, |p, window, cx| {
+                p.open_terminal(dir.clone(), None, window, cx)
+            });
+        }
+        let g0 = panel.read_with(cx, |p, _| p.tabs.groups[0].id);
+        panel.update_in(cx, |p, window, cx| p.activate_group(g0, window, cx));
+        draw(cx);
+
+        let strip_center = panel.read_with(cx, |p, _| p.strip_scroll.bounds()).center();
+        simulate_horizontal_swipe(cx, strip_center, &[-40., -40.], gpui::TouchPhase::Ended);
+        assert_eq!(
+            panel.read_with(cx, |p, _| p.tabs.active),
+            Some(g0),
+            "swiping over #terminal-tabs must not trigger terminal body tab swipe"
+        );
 
         panel.update(cx, |p, cx| p.close_all(cx));
         cx.update(|window, _| window.remove_window());

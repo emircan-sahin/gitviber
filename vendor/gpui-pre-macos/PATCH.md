@@ -113,3 +113,15 @@ The change (backport of Zed #65186): use `accesskit_macos::Adapter::new` directl
 behind `Rc<RefCell<AccessKitState>>` and register `accessibilityChildren`,
 `accessibilityFocusedUIElement`, and `accessibilityHitTest:` on `GPUIView` itself. Dropping the
 window clears `accesskit` without ever mutating any `NSView`'s `isa` class.
+
+## 8. Preserve `NSEventPhaseCancelled` as `TouchPhase::Cancelled` (`src/events.rs`)
+
+Why: both `NSScrollWheel` and `NSEventTypeMagnify` collapsed `NSEventPhaseCancelled` into `_ =>
+TouchPhase::Moved`, so interrupted trackpad swipes and pinches (window focus loss, palm rejection,
+system gestures) never notified views to cancel and could leave gesture overlays stuck.
+
+The change: map `NSEventPhase::NSEventPhaseCancelled => TouchPhase::Cancelled` in a shared
+`touch_phase` helper used by `NSScrollWheel` and `NSEventTypeMagnify`, while keeping
+`NSEventPhaseNone` (momentum packets) mapped to `TouchPhase::Moved` so vertical smooth scrolling
+and scroll bounce continue uninterrupted. Test: `events::gitviber_tests`
+(`cargo nextest run -p gpui-pre-macos gitviber`).

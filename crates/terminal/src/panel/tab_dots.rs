@@ -104,6 +104,7 @@ pub(super) fn split_dots(
     tab_active: bool,
     panes: &[PaneDot],
     other_tabs: &[(u64, String)],
+    swipe_target: Option<(PaneId, f32)>,
     cx: &mut Context<TerminalPanel>,
 ) -> AnyElement {
     let t = cx.app_theme().clone();
@@ -118,6 +119,9 @@ pub(super) fn split_dots(
         for pane in panes {
             let id = pane.id;
             let active_focus = tab_active && pane.focused;
+            let swipe_p = swipe_target
+                .filter(|(target_id, _)| *target_id == id)
+                .map(|(_, p)| p);
             let tip = format!("{} · Drag to move · Middle-click to kill", pane.label);
             let dragged = reorder::DraggedPane::new(id, gid, pane.label.clone());
             let other_tabs = other_tabs.to_vec();
@@ -135,7 +139,14 @@ pub(super) fn split_dots(
                 .justify_center()
                 .rounded_full()
                 .when(active_focus, |d| d.bg(t.primary.opacity(0.18)))
-                .when(!active_focus, |d| d.hover(|s| s.bg(t.active)))
+                .when_some(swipe_p, |d, p| {
+                    d.bg(t.primary.opacity(0.12 + 0.24 * p))
+                        .border_1()
+                        .border_color(t.primary.opacity(0.35 + 0.65 * p))
+                })
+                .when(!active_focus && swipe_p.is_none(), |d| {
+                    d.hover(|s| s.bg(t.active))
+                })
                 .child(dot);
             row = row.child(
                 div()

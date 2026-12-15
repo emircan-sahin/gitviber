@@ -235,13 +235,7 @@ pub(crate) unsafe fn platform_input_from_native(
                 }
             }
             NSEventType::NSEventTypeMagnify => window_height.map(|window_height| {
-                let phase = match native_event.phase() {
-                    NSEventPhase::NSEventPhaseMayBegin | NSEventPhase::NSEventPhaseBegan => {
-                        TouchPhase::Started
-                    }
-                    NSEventPhase::NSEventPhaseEnded => TouchPhase::Ended,
-                    _ => TouchPhase::Moved,
-                };
+                let phase = touch_phase(native_event.phase());
 
                 let magnification = native_event.magnification() as f32;
 
@@ -256,13 +250,7 @@ pub(crate) unsafe fn platform_input_from_native(
                 })
             }),
             NSEventType::NSScrollWheel => window_height.map(|window_height| {
-                let phase = match native_event.phase() {
-                    NSEventPhase::NSEventPhaseMayBegin | NSEventPhase::NSEventPhaseBegan => {
-                        TouchPhase::Started
-                    }
-                    NSEventPhase::NSEventPhaseEnded => TouchPhase::Ended,
-                    _ => TouchPhase::Moved,
-                };
+                let phase = touch_phase(native_event.phase());
 
                 let raw_data = point(
                     native_event.scrollingDeltaX() as f32,
@@ -568,6 +556,51 @@ mod gitviber_tests {
         for code in [0x00, 0x06, 0x10, 0x12, 0x1D] {
             assert_eq!(us_name(code, false, false), None, "{code}");
         }
+    }
+
+    #[test]
+    fn touch_phase_preserves_cancelled_and_momentum() {
+        use cocoa::appkit::NSEventPhase;
+        use gpui::TouchPhase;
+
+        assert_eq!(
+            touch_phase(NSEventPhase::NSEventPhaseMayBegin),
+            TouchPhase::Started
+        );
+        assert_eq!(
+            touch_phase(NSEventPhase::NSEventPhaseBegan),
+            TouchPhase::Started
+        );
+        assert_eq!(
+            touch_phase(NSEventPhase::NSEventPhaseChanged),
+            TouchPhase::Moved
+        );
+        assert_eq!(
+            touch_phase(NSEventPhase::NSEventPhaseStationary),
+            TouchPhase::Moved
+        );
+        // Momentum packets arrive with NSEventPhaseNone and must keep flowing as Moved.
+        assert_eq!(
+            touch_phase(NSEventPhase::NSEventPhaseNone),
+            TouchPhase::Moved
+        );
+        assert_eq!(
+            touch_phase(NSEventPhase::NSEventPhaseEnded),
+            TouchPhase::Ended
+        );
+        assert_eq!(
+            touch_phase(NSEventPhase::NSEventPhaseCancelled),
+            TouchPhase::Cancelled
+        );
+    }
+}
+
+fn touch_phase(phase: NSEventPhase) -> TouchPhase {
+    match phase {
+        NSEventPhase::NSEventPhaseMayBegin | NSEventPhase::NSEventPhaseBegan => TouchPhase::Started,
+        NSEventPhase::NSEventPhaseEnded => TouchPhase::Ended,
+        NSEventPhase::NSEventPhaseCancelled => TouchPhase::Cancelled,
+        _ => TouchPhase::Moved,
     }
 }
 

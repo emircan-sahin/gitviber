@@ -11,6 +11,7 @@ pub mod colors;
 pub mod dev;
 pub mod fonts;
 pub mod fuzzy;
+pub mod gestures;
 pub mod keymap;
 pub mod legacy;
 pub mod memory;
