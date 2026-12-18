@@ -157,18 +157,22 @@ pub fn parse_suggestion(output: &str) -> Option<(String, String)> {
             summary = summary[2..summary.len() - 2].to_string();
         }
     }
-    let lower = summary.to_lowercase();
     for label in ["summary:", "subject:", "title:", "commit message:"] {
-        if lower.starts_with(label) {
+        if summary
+            .get(..label.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(label))
+        {
             summary = summary[label.len()..].to_string();
             break;
         }
     }
     let summary = summary.trim().to_string();
     let mut body = rest.trim().to_string();
-    let lower = body.to_lowercase();
     for label in ["body:", "description:"] {
-        if lower.starts_with(label) {
+        if body
+            .get(..label.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(label))
+        {
             body = body[label.len()..].trim_start().to_string();
             break;
         }
@@ -413,6 +417,11 @@ mod tests {
         assert_eq!(
             parse_suggestion("Use `x` over `y`"),
             s("Use `x` over `y`", "")
+        );
+        // Turkish dotted İ expands in Unicode `to_lowercase()`; label stripping stays char-safe.
+        assert_eq!(
+            parse_suggestion("TİTLE: giriş\n\nİçerik"),
+            s("TİTLE: giriş", "İçerik")
         );
         assert_eq!(parse_suggestion(""), None);
         assert_eq!(parse_suggestion("  \n\n "), None);

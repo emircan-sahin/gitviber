@@ -563,7 +563,7 @@ mod tests {
                 });
             });
             let weak = panel.downgrade();
-            cx.update(|_, cx| cx.default_global::<LivePanels>().0.push(weak));
+            cx.update(|window, cx| LivePanels::register(weak, window.window_handle(), false, cx));
         }
         let agents = cx.update(|_, cx| all_agents(cx));
         let list: Vec<AgentEntry> = agents.iter().map(|(_, e)| e.clone()).collect();

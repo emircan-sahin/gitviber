@@ -126,6 +126,9 @@ pub struct Near {
 
 /// Whether `a`'s own lines, as they were, start at line `s` of `lines` (what's around them aside).
 pub fn own_at(lines: &[String], a: &Anchor, s: usize) -> bool {
+    if a.end < a.start {
+        return false;
+    }
     let size = a.end - a.start + 1;
     let tail: &[String] = a.tail.as_deref().unwrap_or_default();
     let same = |at: usize, want: &[String]| {
@@ -152,7 +155,7 @@ pub fn own_at(lines: &[String], a: &Anchor, s: usize) -> bool {
 /// they were too. Without that, only where it's expected: in the stretch `near` says the edits
 /// left it in, else at its own line number. A same-looking line elsewhere never takes it.
 pub fn find_note(lines: &[String], a: &Anchor, near: Option<Near>) -> Option<usize> {
-    if a.code.is_empty() {
+    if a.code.is_empty() || a.end < a.start {
         return None;
     }
     let size = a.end - a.start + 1;

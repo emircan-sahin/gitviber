@@ -78,7 +78,10 @@ pub fn parse_suggestion(output: &str) -> Option<(String, String)> {
         }
     }
     for label in ["summary:", "subject:", "title:", "commit message:"] {
-        if summary.to_lowercase().starts_with(label) {
+        if summary
+            .get(..label.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(label))
+        {
             summary = summary[label.len()..].trim_start().to_string();
             break;
         }
@@ -86,7 +89,10 @@ pub fn parse_suggestion(output: &str) -> Option<(String, String)> {
     let summary = summary.trim().to_string();
     let mut body = rest.trim().to_string();
     for label in ["body:", "description:"] {
-        if body.to_lowercase().starts_with(label) {
+        if body
+            .get(..label.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(label))
+        {
             body = body[label.len()..].trim_start().to_string();
             break;
         }
@@ -159,6 +165,11 @@ mod tests {
         assert_eq!(
             parse_suggestion("## Fix login"),
             Some(("Fix login".into(), String::new()))
+        );
+        // Turkish dotted İ expands in Unicode `to_lowercase()`; label stripping stays char-safe.
+        assert_eq!(
+            parse_suggestion("TİTLE: giriş\n\nİçerik"),
+            Some(("TİTLE: giriş".into(), "İçerik".into()))
         );
     }
 

@@ -77,7 +77,7 @@ pub(crate) fn all_agents(cx: &App) -> Vec<(WeakEntity<TerminalPanel>, AgentEntry
     let mut out: Vec<_> = live
         .0
         .iter()
-        .filter_map(|p| Some((p.clone(), p.upgrade()?)))
+        .filter_map(|e| Some((e.panel.clone(), e.panel.upgrade()?)))
         .flat_map(|(weak, p)| {
             p.read(cx)
                 .agent_list(cx)
@@ -151,9 +151,9 @@ fn set_badge(_: usize) {}
 
 /// The worktrees every window's open repo has: a pane of one window may run in a worktree nested
 /// in another's.
-fn all_known_worktrees(live: &[WeakEntity<TerminalPanel>], cx: &App) -> Vec<PathBuf> {
+fn all_known_worktrees(live: &[super::LivePanelEntry], cx: &App) -> Vec<PathBuf> {
     live.iter()
-        .filter_map(|p| p.upgrade())
+        .filter_map(|e| e.panel.upgrade())
         .flat_map(|p| p.read(cx).known_worktrees(cx))
         .collect()
 }
@@ -162,14 +162,19 @@ fn all_known_worktrees(live: &[WeakEntity<TerminalPanel>], cx: &App) -> Vec<Path
 pub fn agents_in(dir: &Path, cx: &App) -> Option<gitviber_ui::widgets::Look> {
     let live = cx.try_global::<LivePanels>()?;
     let worktrees = all_known_worktrees(&live.0, cx);
-    let look = agent::most_urgent(live.0.iter().filter_map(|p| p.upgrade()).flat_map(|p| {
-        let p = p.read(cx);
-        p.panes
-            .values()
-            .filter(|s| agent::in_worktree(s.view.read(cx).cwd(), dir, &worktrees))
-            .map(|s| pane_look(s.agent.as_ref(), s.rang))
-            .collect::<Vec<_>>()
-    }));
+    let look = agent::most_urgent(
+        live.0
+            .iter()
+            .filter_map(|e| e.panel.upgrade())
+            .flat_map(|p| {
+                let p = p.read(cx);
+                p.panes
+                    .values()
+                    .filter(|s| agent::in_worktree(s.view.read(cx).cwd(), dir, &worktrees))
+                    .map(|s| pane_look(s.agent.as_ref(), s.rang))
+                    .collect::<Vec<_>>()
+            }),
+    );
     look.map(ui_look)
 }
 
@@ -177,7 +182,7 @@ pub fn agents_in(dir: &Path, cx: &App) -> Option<gitviber_ui::widgets::Look> {
 /// or news not looked at), whatever folder it runs in. None when no pane calls.
 pub fn calling(cx: &App) -> Option<gitviber_ui::widgets::Look> {
     let live = cx.try_global::<LivePanels>()?;
-    let look = agent::most_urgent(live.0.iter().filter_map(|p| p.upgrade()).map(|p| {
+    let look = agent::most_urgent(live.0.iter().filter_map(|e| e.panel.upgrade()).map(|p| {
         let p = p.read(cx);
         agent::most_urgent(
             p.panes
@@ -203,11 +208,14 @@ pub(crate) fn ui_look(l: Look) -> gitviber_ui::widgets::Look {
 pub fn worktree_agent(worktree: &Path, cx: &App) -> Option<PaneAgent> {
     let live = cx.try_global::<LivePanels>()?;
     let worktrees = all_known_worktrees(&live.0, cx);
-    live.0.iter().filter_map(|p| p.upgrade()).find_map(|p| {
-        let p = p.read(cx);
-        let id = p.agent_pane(worktree, &worktrees, cx)?;
-        p.panes.get(&id)?.agent.clone()
-    })
+    live.0
+        .iter()
+        .filter_map(|e| e.panel.upgrade())
+        .find_map(|p| {
+            let p = p.read(cx);
+            let id = p.agent_pane(worktree, &worktrees, cx)?;
+            p.panes.get(&id)?.agent.clone()
+        })
 }
 
 /// What quitting would stop in every window's terminals, as `agent::quit_stops` words it: an
@@ -219,7 +227,7 @@ pub fn stopped_by_quit(cx: &App) -> gpui::Task<Vec<String>> {
         .map(|live| {
             live.0
                 .iter()
-                .filter_map(|p| p.upgrade())
+                .filter_map(|e| e.panel.upgrade())
                 .flat_map(|p| {
                     p.read(cx)
                         .panes
@@ -249,10 +257,15 @@ pub fn paste_to_agent(worktree: &Path, text: &str, window: &mut Window, cx: &mut
         return false;
     };
     let worktrees = all_known_worktrees(&live.0, cx);
-    let Some((panel, id)) = live.0.iter().filter_map(|p| p.upgrade()).find_map(|p| {
-        let id = p.read(cx).agent_pane(worktree, &worktrees, cx)?;
-        Some((p, id))
-    }) else {
+    let Some((panel, id)) = live
+        .0
+        .iter()
+        .filter_map(|e| e.panel.upgrade())
+        .find_map(|p| {
+            let id = p.read(cx).agent_pane(worktree, &worktrees, cx)?;
+            Some((p, id))
+        })
+    else {
         return false;
     };
     let target_window = panel.read(cx).own_window;

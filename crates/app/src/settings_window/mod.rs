@@ -211,7 +211,14 @@ pub fn open(section: Option<Section>, cx: &mut App) {
         });
         match opened {
             Ok((handle, view)) => cx.global_mut::<Open>().0 = Some((handle, view.downgrade())),
-            Err(err) => eprintln!("gitviber: couldn't open the settings window: {err}"),
+            Err(err) => {
+                eprintln!("gitviber: couldn't open the settings window: {err}");
+                crate::help::toast(
+                    gitviber_ui::workspace::Toast::error(err.to_string())
+                        .title("Couldn't open Settings"),
+                    cx,
+                );
+            }
         }
     });
 }

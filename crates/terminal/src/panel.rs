@@ -292,11 +292,37 @@ impl gitviber_ui::workspace::Panel for TerminalPanel {
     }
 }
 
+#[derive(Clone)]
+pub(super) struct LivePanelEntry {
+    pub(super) panel: WeakEntity<TerminalPanel>,
+    pub(super) window: gpui::AnyWindowHandle,
+    pub(super) is_popout: bool,
+}
+
 /// The workspaces' panels, weakly: refs asks how many terminals run in a folder.
+/// Window handle and pop-out flag live here too so cross-window drag hit-testing and routing
+/// never have to `.read(cx)` a panel that is currently being updated.
 #[derive(Default)]
-struct LivePanels(Vec<WeakEntity<TerminalPanel>>);
+struct LivePanels(Vec<LivePanelEntry>);
 
 impl gpui::Global for LivePanels {}
+
+impl LivePanels {
+    fn register(
+        panel: WeakEntity<TerminalPanel>,
+        window: gpui::AnyWindowHandle,
+        is_popout: bool,
+        cx: &mut App,
+    ) {
+        let live = cx.default_global::<Self>();
+        live.0.retain(|e| e.panel.upgrade().is_some());
+        live.0.push(LivePanelEntry {
+            panel,
+            window,
+            is_popout,
+        });
+    }
+}
 
 /// Every window's terminals saved for the next run, their agents as last known: the app calls it
 /// as it quits, before ending the shells (which would leave no agent to save).
@@ -304,7 +330,7 @@ pub fn save_before_quit(cx: &mut App) {
     let Some(live) = cx.try_global::<LivePanels>() else {
         return;
     };
-    for panel in live.0.clone().iter().filter_map(|p| p.upgrade()) {
+    for panel in live.0.clone().iter().filter_map(|e| e.panel.upgrade()) {
         panel.update(cx, |p, cx| p.save_at_quit(cx));
     }
 }
@@ -410,7 +436,7 @@ pub fn all_ptys_in(root: &str, cx: &App) -> Vec<u32> {
         return Vec::new();
     };
     let mut out = Vec::new();
-    for panel in live.0.iter().filter_map(|p| p.upgrade()) {
+    for panel in live.0.iter().filter_map(|e| e.panel.upgrade()) {
         for pane in panel.read(cx).panes() {
             let p = pane.read(cx);
             if p.cwd().starts_with(root)
@@ -426,7 +452,7 @@ pub fn all_ptys_in(root: &str, cx: &App) -> Vec<u32> {
 /// The main workspace and its window for the terminal holding `pty` (docked or popped-out).
 pub fn workspace_of_pty(pty: u32, cx: &App) -> Option<(gpui::AnyWindowHandle, Entity<Workspace>)> {
     let live = cx.try_global::<LivePanels>()?;
-    for panel in live.0.iter().filter_map(|p| p.upgrade()) {
+    for panel in live.0.iter().filter_map(|e| e.panel.upgrade()) {
         let p = panel.read(cx);
         if p.panes().any(|pane| pane.read(cx).pty_id() == Some(pty))
             && let Some(ws) = p.workspace()
@@ -448,10 +474,9 @@ pub fn run_in_new_tab(cwd: PathBuf, line: &str, window: &mut Window, cx: &mut Ap
         return true;
     }
     let main_target = cx.try_global::<LivePanels>().and_then(|live| {
-        live.0.iter().filter_map(|p| p.upgrade()).find_map(|p| {
-            let r = p.read(cx);
-            r.source_window.is_none().then_some(r.own_window)
-        })
+        live.0
+            .iter()
+            .find_map(|e| (!e.is_popout && e.panel.upgrade().is_some()).then_some(e.window))
     });
     let Some(main_win) = main_target else {
         return false;
@@ -482,9 +507,10 @@ fn in_front(
     cx.defer(move |cx| {
         let _ = handle.update(cx, |_, window, cx| {
             let popout_panel = cx.try_global::<LivePanels>().and_then(|live| {
-                live.0.iter().filter_map(|p| p.upgrade()).find(|p| {
-                    let r = p.read(cx);
-                    r.source_window.is_some() && r.own_window == handle
+                live.0.iter().find_map(|e| {
+                    (e.is_popout && e.window == handle)
+                        .then(|| e.panel.upgrade())
+                        .flatten()
                 })
             });
             if let Some(p) = popout_panel {
@@ -517,7 +543,7 @@ pub(crate) fn register(cx: &mut App) {
             let dir = Path::new(dir);
             live.0
                 .iter()
-                .filter_map(|p| p.upgrade())
+                .filter_map(|e| e.panel.upgrade())
                 .map(|p| p.read(cx).running_in(dir, cx))
                 .sum()
         }),
@@ -771,9 +797,7 @@ impl TerminalPanel {
             panel._subscriptions.extend(subscriptions);
         }
         let weak = cx.weak_entity();
-        let live = cx.default_global::<LivePanels>();
-        live.0.retain(|p| p.upgrade().is_some());
-        live.0.push(weak);
+        LivePanels::register(weak, window.window_handle(), true, cx);
         for (id, slot) in detached.slots {
             panel.attach_slot(id, slot, window, cx);
         }
@@ -1039,7 +1063,11 @@ impl TerminalPanel {
     /// Finds another live `TerminalPanel` on the same display whose window contains `screen_pt`
     /// (for cross-window drag-to-dock-back). Matching `source_display` prevents false hits across
     /// monitors because GPUI's `window.bounds()` is display-relative on macOS.
+    ///
+    /// Skips `exclude_panel` and `exclude_window` using `LivePanels`'s cached metadata so it never
+    /// reads a `TerminalPanel` that is currently being updated.
     fn find_other_panel_at(
+        exclude_panel: gpui::EntityId,
         exclude_window: gpui::AnyWindowHandle,
         source_display: Option<gpui::DisplayId>,
         screen_pt: Point<Pixels>,
@@ -1050,11 +1078,8 @@ impl TerminalPanel {
             .0
             .iter()
             .rev()
-            .filter_map(|w| w.upgrade())
-            .filter_map(|panel| {
-                let win = panel.read(cx).own_window;
-                (win != exclude_window).then_some((panel, win))
-            })
+            .filter(|e| e.panel.entity_id() != exclude_panel && e.window != exclude_window)
+            .filter_map(|e| Some((e.panel.upgrade()?, e.window)))
             .collect();
         for (panel, win) in candidates {
             let hit = win
@@ -1090,7 +1115,14 @@ impl TerminalPanel {
         let screen_pt = window.bounds().origin + pos;
         let source_display = window.display(cx).map(|d| d.id());
         let mode = if left_window
-            && Self::find_other_panel_at(self.own_window, source_display, screen_pt, cx).is_some()
+            && Self::find_other_panel_at(
+                cx.entity_id(),
+                self.own_window,
+                source_display,
+                screen_pt,
+                cx,
+            )
+            .is_some()
         {
             reorder::DragOutsideMode::DockToWindow
         } else if tear_out && !self.is_sole_popout_pane() {
@@ -1128,8 +1160,13 @@ impl TerminalPanel {
         let screen_pt = window.bounds().origin + pos;
         let source_display = window.display(cx).map(|d| d.id());
         if left_window
-            && let Some((target_panel, target_win)) =
-                Self::find_other_panel_at(self.own_window, source_display, screen_pt, cx)
+            && let Some((target_panel, target_win)) = Self::find_other_panel_at(
+                cx.entity_id(),
+                self.own_window,
+                source_display,
+                screen_pt,
+                cx,
+            )
         {
             self.clear_drag_transient(None, cx);
             let detached = match drag {
@@ -1137,11 +1174,29 @@ impl TerminalPanel {
                 ActiveTermDrag::Pane(pane) => self.detach_pane_for_popout(pane, cx),
             };
             if let Some(detached) = detached {
+                let fallback_panel = self
+                    .source_panel
+                    .clone()
+                    .unwrap_or_else(|| cx.weak_entity());
+                let fallback_win = self.source_window.unwrap_or(self.own_window);
                 cx.defer(move |cx| {
-                    let _ = target_win.update(cx, |_, w, cx| {
-                        target_panel.update(cx, |p, cx| p.dock_back(detached, w, cx));
-                        w.activate_window();
-                    });
+                    let mut detached = Some(detached);
+                    let docked = target_win
+                        .update(cx, |_, w, cx| {
+                            if let Some(d) = detached.take() {
+                                target_panel.update(cx, |p, cx| p.dock_back(d, w, cx));
+                                w.activate_window();
+                            }
+                        })
+                        .is_ok();
+                    if !docked
+                        && let Some(d) = detached.take()
+                        && let Some(panel) = fallback_panel.upgrade()
+                    {
+                        let _ = fallback_win.update(cx, |_, w, cx| {
+                            panel.update(cx, |p, cx| p.dock_back(d, w, cx));
+                        });
+                    }
                 });
             }
             return;
@@ -1240,9 +1295,7 @@ impl TerminalPanel {
             }),
         );
         let me = cx.entity().downgrade();
-        let live = cx.default_global::<LivePanels>();
-        live.0.retain(|p| p.upgrade().is_some());
-        live.0.push(me);
+        LivePanels::register(me, window.window_handle(), false, cx);
         if gitviber_ui::has_core(cx) {
             let events = gitviber_ui::CoreEvents::global(cx);
             subscriptions.push(cx.subscribe_in(&events, window, |this, _, e, window, cx| {
@@ -4967,7 +5020,7 @@ mod tests {
         }
         // As a workspace's panel joins them.
         let weak = panel.downgrade();
-        cx.update(|_, cx| cx.default_global::<LivePanels>().0.push(weak));
+        cx.update(|window, cx| LivePanels::register(weak, window.window_handle(), false, cx));
         let calling = |cx: &mut VisualTestContext| cx.update(|_, cx| super::calling(cx));
         assert_eq!(calling(cx), None);
         panel.update(cx, |p, _| {
@@ -6589,6 +6642,43 @@ mod tests {
             assert_eq!(p.tabs.groups.len(), 3);
             assert!(p.panes.contains_key(&p1));
             assert!(p.panes.contains_key(&p2));
+        });
+
+        panel.update(cx, |p, cx| p.close_all(cx));
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn dragging_terminal_tab_outside_window_does_not_reenter_self_in_live_panels(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (panel, _focus, cx) = beside(cx);
+        cx.simulate_resize(gpui::size(px(1000.), px(500.)));
+        let dir = std::env::temp_dir();
+        panel.update_in(cx, |p, w, cx| {
+            p.open_terminal(dir.clone(), None, w, cx);
+            p.open_terminal(dir.clone(), None, w, cx);
+        });
+        let weak = panel.downgrade();
+        cx.update(|window, cx| LivePanels::register(weak, window.window_handle(), false, cx));
+        let tab1 = panel.read_with(cx, |p, _| p.tabs.groups[0].id);
+
+        // Moving the pointer outside the window while `panel` itself is mutably updated must
+        // not panic by reading `panel` through `LivePanels`.
+        panel.update_in(cx, |p, w, cx| {
+            p.active_drag = Some(ActiveTermDrag::Tab(tab1));
+            p.handle_drag_move(gpui::point(px(-60.), px(100.)), w, cx);
+            assert_eq!(
+                reorder::drag_outside_mode(cx),
+                reorder::DragOutsideMode::TearOut
+            );
+            p.handle_drag_move(gpui::point(px(100.), px(100.)), w, cx);
+            assert_eq!(
+                reorder::drag_outside_mode(cx),
+                reorder::DragOutsideMode::Inside
+            );
+            p.clear_drag_transient(None, cx);
         });
 
         panel.update(cx, |p, cx| p.close_all(cx));

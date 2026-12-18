@@ -294,6 +294,10 @@ impl TerminalPane {
             return self.clear_hover(cx);
         };
         let emu = self.session.emu.lock();
+        if row >= emu.term.screen_lines() || col >= emu.term.columns() {
+            drop(emu);
+            return self.clear_hover(cx);
+        }
         let line = row as i32 - emu.term.grid().display_offset() as i32;
         let mut rows = TermRows::new(&emu.term);
         let text = logical_line(&mut rows, line);
@@ -593,7 +597,10 @@ impl TerminalPane {
         cx.stop_propagation();
         match shown.hints.key(&e.keystroke.key, m.shift) {
             HintKey::Chosen { index, copy } => {
-                let link = shown.links[index].clone();
+                let Some(link) = shown.links.get(index).cloned() else {
+                    self.end_hints(cx);
+                    return true;
+                };
                 self.end_hints(cx);
                 if copy {
                     cx.write_to_clipboard(ClipboardItem::new_string(link.text.clone()));

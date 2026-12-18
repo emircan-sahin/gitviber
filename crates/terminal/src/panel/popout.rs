@@ -247,18 +247,44 @@ pub(super) fn open_at(
         let bounds =
             windows::popout_bounds_at(bounds_window, drop_screen, default_size, min_size, cx);
         let options = windows::options(Some(bounds), default_size, min_size, cx);
-        let _ = gpui_kit::open_window(options, cx, move |window, cx| {
+        let payload = std::rc::Rc::new(std::cell::RefCell::new(Some(detached)));
+        let for_window = payload.clone();
+        let source_for_window = source_panel.clone();
+        let ws_for_window = workspace.clone();
+        let opened = gpui_kit::open_window(options, cx, move |window, cx| {
+            let detached = for_window
+                .borrow_mut()
+                .take()
+                .expect("open_window runs its builder once");
             cx.new(|cx| {
                 PopoutTerminalWindow::new(
                     detached,
-                    source_panel,
+                    source_for_window,
                     source_window,
-                    workspace,
+                    ws_for_window,
                     window,
                     cx,
                 )
             })
         });
+        if let Err(err) = opened {
+            if let Some(detached) = payload.borrow_mut().take()
+                && let Some(source) = source_panel.upgrade()
+            {
+                let _ = source_window.update(cx, |_, window, cx| {
+                    source.update(cx, |p, cx| p.dock_back(detached, window, cx));
+                });
+            }
+            if let Some(ws) = workspace.and_then(|w| w.upgrade()) {
+                ws.update(cx, |ws, cx| {
+                    ws.toast(
+                        gitviber_ui::workspace::Toast::error(err.to_string())
+                            .title("Couldn't open terminal window"),
+                        cx,
+                    );
+                });
+            }
+        }
     });
 }
 

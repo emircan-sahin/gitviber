@@ -26,6 +26,23 @@ fn marker() -> PathBuf {
     store::config_dir().join("running")
 }
 
+fn last_crash_path() -> PathBuf {
+    store::config_dir().join("last-crash")
+}
+
+fn format_panic(info: &std::panic::PanicHookInfo<'_>) -> String {
+    let payload = info
+        .payload()
+        .downcast_ref::<&str>()
+        .map(|s| s.to_string())
+        .or_else(|| info.payload().downcast_ref::<String>().cloned())
+        .unwrap_or_default();
+    let at = info
+        .location()
+        .map(|l| format!("{}:{}", l.file(), l.line()));
+    summary(&payload, at)
+}
+
 /// What a panic says, on one line, for the toast.
 pub fn summary(payload: &str, location: Option<String>) -> String {
     let first = payload.lines().next().unwrap_or("").trim();
@@ -40,23 +57,24 @@ pub fn install(cx: &mut App) {
     let main = std::thread::current().id();
     let (tx, mut rx) = mpsc::unbounded::<String>();
     let tx = Mutex::new(tx);
+    let crash_file = last_crash_path();
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         previous(info);
+        let text = format_panic(info);
         if std::thread::current().id() == main {
+            // Best-effort record so the next launch can show the actual error instead of a generic
+            // unclean-quit notice. Keep the first panic of a double-panic unwind.
+            if !text.is_empty() && !crash_file.exists() {
+                if let Some(parent) = crash_file.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = std::fs::write(&crash_file, &text);
+            }
             return;
         }
-        let payload = info
-            .payload()
-            .downcast_ref::<&str>()
-            .map(|s| s.to_string())
-            .or_else(|| info.payload().downcast_ref::<String>().cloned())
-            .unwrap_or_default();
-        let at = info
-            .location()
-            .map(|l| format!("{}:{}", l.file(), l.line()));
         if let Ok(tx) = tx.lock() {
-            let _ = tx.unbounded_send(summary(&payload, at));
+            let _ = tx.unbounded_send(text);
         }
     }));
     let task = cx.spawn(async move |cx| {
@@ -77,15 +95,17 @@ pub fn install(cx: &mut App) {
     // The last launch's marker still there: it didn't get to quit.
     let path = marker();
     let unclean = path.exists();
+    let last_crash = take_last_crash();
     mark(&path, cx);
-    if unclean {
+    if unclean || last_crash.is_some() {
+        let message = last_crash
+            .unwrap_or_else(|| "If it was an error, the logs say what happened.".to_string());
         // Runs once `run` has opened the window and returned: with its first frames.
         cx.spawn(async move |cx| {
             cx.update(|cx| {
                 toast(
                     with_help(
-                        Toast::warning("If it was an error, the logs say what happened.")
-                            .title("GitViber didn't quit cleanly last time"),
+                        Toast::warning(message).title("GitViber didn't quit cleanly last time"),
                     ),
                     cx,
                 )
@@ -128,9 +148,18 @@ fn mark(path: &Path, cx: &App) {
     }
 }
 
+fn take_last_crash() -> Option<String> {
+    let path = last_crash_path();
+    let text = std::fs::read_to_string(&path).ok()?;
+    let _ = std::fs::remove_file(&path);
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
 /// A clean quit: the next launch has nothing to say.
 pub fn quitting() {
     let _ = std::fs::remove_file(marker());
+    let _ = std::fs::remove_file(last_crash_path());
 }
 
 #[cfg(test)]
@@ -229,5 +258,25 @@ mod tests {
             "index out of bounds (src/a.rs:3)"
         );
         assert_eq!(summary("", None), "");
+    }
+
+    #[gpui_kit::test]
+    fn recorded_last_crash_is_surfaced_on_next_launch_and_cleared(cx: &mut TestAppContext) {
+        let dir = gitviber_ui::test_support::temp_dir("crash-last-msg");
+        std::fs::write(dir.join("running"), "1").unwrap();
+        std::fs::write(dir.join("last-crash"), "boom (src/foo.rs:42)").unwrap();
+        // SAFETY: isolated temporary config dir for this test process.
+        unsafe { std::env::set_var("GITVIBER_CONFIG_DIR", &dir) };
+        cx.update(gitviber_ui::init);
+        let window = cx.update(|cx| {
+            install(cx);
+            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Host))
+                .unwrap()
+                .0
+        });
+        cx.run_until_parked();
+        assert_eq!(toasts(window, cx), 1);
+        assert!(!dir.join("last-crash").exists(), "cleared once surfaced");
+        quitting();
     }
 }

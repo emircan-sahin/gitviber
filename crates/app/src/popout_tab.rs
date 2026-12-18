@@ -333,6 +333,7 @@ impl PopoutTabWindow {
         let screen_pt = window.bounds().origin + pos;
         let source_display = window.display(cx).map(|d| d.id());
         let over_main = left_window
+            && self.main_window != window.window_handle()
             && self
                 .main_window
                 .update(cx, |_, w, cx| {
@@ -372,16 +373,19 @@ impl PopoutTabWindow {
         }
         let screen_pt = window.bounds().origin + pos;
         let source_display = window.display(cx).map(|d| d.id());
-        let main_bounds = self
-            .main_window
-            .update(cx, |_, w, cx| {
-                let same_display = match (source_display, w.display(cx).map(|d| d.id())) {
-                    (Some(a), Some(b)) => a == b,
-                    _ => true,
-                };
-                same_display.then(|| w.bounds())
+        let main_bounds = (self.main_window != window.window_handle())
+            .then(|| {
+                self.main_window
+                    .update(cx, |_, w, cx| {
+                        let same_display = match (source_display, w.display(cx).map(|d| d.id())) {
+                            (Some(a), Some(b)) => a == b,
+                            _ => true,
+                        };
+                        same_display.then(|| w.bounds())
+                    })
+                    .ok()
+                    .flatten()
             })
-            .ok()
             .flatten();
         if let Some(bounds) = main_bounds
             && bounds.contains(&screen_pt)
@@ -681,9 +685,30 @@ pub fn open_at(
         let bounds =
             windows::popout_bounds_at(main_window, drop_screen, default_size, min_size, cx);
         let options = windows::options(Some(bounds), default_size, min_size, cx);
-        let _ = gpui_kit::open_window(options, cx, move |window, cx| {
-            cx.new(|cx| PopoutTabWindow::new(key, tab, ws_weak, main_window, window, cx))
+        let payload = std::rc::Rc::new(std::cell::RefCell::new(Some((key, tab))));
+        let for_window = payload.clone();
+        let ws_for_window = ws_weak.clone();
+        let opened = gpui_kit::open_window(options, cx, move |window, cx| {
+            let (key, tab) = for_window
+                .borrow_mut()
+                .take()
+                .expect("open_window runs its builder once");
+            cx.new(|cx| PopoutTabWindow::new(key, tab, ws_for_window, main_window, window, cx))
         });
+        if let Err(err) = opened {
+            if let Some((key, tab)) = payload.borrow_mut().take()
+                && let Some(ws) = ws_weak.upgrade()
+            {
+                let _ = main_window.update(cx, |_, window, cx| {
+                    ws.update(cx, |ws, cx| ws.dock_tab(key, tab, None, window, cx));
+                });
+            }
+            crate::help::toast(
+                gitviber_ui::workspace::Toast::error(err.to_string())
+                    .title("Couldn't open tab window"),
+                cx,
+            );
+        }
     });
     true
 }
