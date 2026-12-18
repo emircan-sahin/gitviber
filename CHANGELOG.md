@@ -6,6 +6,15 @@ on GitHub are its section below.
 
 ## [Unreleased]
 
+## [0.1.39] - 2026-12-18
+
+### Fixed
+
+- **Crash when dragging terminal tabs or panes outside the window.** `LivePanels` now caches each panel's window handle and pop-out state so cross-window drag hit-testing (`find_other_panel_at`), `in_front`, and `run_in_new_tab` never re-entrantly read a `TerminalPanel` while it is already being updated.
+- **Pop-out and window open failure recovery.** If opening a pop-out tab window, pop-out terminal window, or Settings window fails (or a cross-window dock target closes mid-drop), the live tab or terminal PTY is docked back into its source window and an in-app error toast is shown instead of silently dropping state.
+- **Actionable crash reporting on next launch.** Main-thread panics now record their one-line summary to `last-crash` so the next launch's toast shows the actual error alongside **Show Logs** and **Report a Bug**.
+- **Terminal hover bounds, review anchor underflow, and UTF-8 label stripping.** Guarded terminal link hover against stale post-resize grid coordinates and hint index lookups, guarded review note anchors against inverted `end < start` ranges, and replaced `to_lowercase()` byte slicing with char-safe ASCII case-insensitive matching in commit and PR suggestion parsers (preventing panics on multi-byte characters like Turkish `İ`).
+
 ## [0.1.38] - 2026-12-16
 
 ### Added
@@ -1062,7 +1071,8 @@ with `.deb`, `.rpm` and AppImage builds for Linux.
   repository from the welcome screen.
 - Help → Show Logs and Copy Diagnostics for bug reports. No telemetry.
 
-[Unreleased]: https://github.com/emircan-sahin/gitviber/compare/v0.1.38...HEAD
+[Unreleased]: https://github.com/emircan-sahin/gitviber/compare/v0.1.39...HEAD
+[0.1.39]: https://github.com/emircan-sahin/gitviber/compare/v0.1.38...v0.1.39
 [0.1.38]: https://github.com/emircan-sahin/gitviber/compare/v0.1.37...v0.1.38
 [0.1.37]: https://github.com/emircan-sahin/gitviber/compare/v0.1.36...v0.1.37
 [0.1.36]: https://github.com/emircan-sahin/gitviber/compare/v0.1.35...v0.1.36
