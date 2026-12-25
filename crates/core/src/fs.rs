@@ -147,24 +147,53 @@ pub fn list_dir(root: &Path, rel: &str) -> Result<Vec<Entry>, String> {
     Ok(entries)
 }
 
-/// Every file quick open offers: tracked and untracked, not ignored. `is_file` drops tracked
-/// files deleted from the worktree and submodules, which `--cached` still lists.
+/// Every file quick open offers: tracked and untracked, not ignored. Uses git's index/ls-files
+/// (`--stage`, `--deleted`, `--others`) instead of `stat()`ing every path one by one, skipping
+/// deleted worktree files and `160000` submodule gitlinks in O(index) without per-file syscalls.
 pub fn list_files(root: &Path) -> Result<Vec<String>, String> {
-    let args = [
-        "ls-files",
-        "-z",
-        "--cached",
-        "--others",
-        "--exclude-standard",
-        "--deduplicate",
-    ];
-    let out = git::run_files(root, &args)?;
-    Ok(out
+    let (staged, (deleted, others)) = git::both(
+        || git::run_files(root, &["ls-files", "-z", "--stage"]),
+        || {
+            git::both(
+                || git::run_files(root, &["ls-files", "-z", "--deleted"]),
+                || git::run_files(root, &["ls-files", "-z", "--others", "--exclude-standard"]),
+            )
+        },
+    );
+    let staged = staged?;
+    let deleted = deleted?;
+    let others = others?;
+
+    let deleted_set: std::collections::HashSet<&[u8]> = deleted
         .split(|&b| b == 0)
         .filter(|p| !p.is_empty())
-        .map(|p| String::from_utf8_lossy(p).into_owned())
-        .filter(|p| root.join(p).is_file())
-        .collect())
+        .collect();
+    let mut seen = std::collections::HashSet::<&[u8]>::new();
+    let mut out = Vec::new();
+
+    // `--stage` emits `<mode> <oid> <stage>\t<path>\0`. Skip `160000` (submodules/gitlinks)
+    // and anything listed in `--deleted`.
+    for record in staged.split(|&b| b == 0).filter(|r| !r.is_empty()) {
+        let Some(tab) = record.iter().position(|&b| b == b'\t') else {
+            continue;
+        };
+        let header = &record[..tab];
+        if header.starts_with(b"160000 ") {
+            continue;
+        }
+        let path = &record[tab + 1..];
+        if path.is_empty() || deleted_set.contains(path) || !seen.insert(path) {
+            continue;
+        }
+        out.push(String::from_utf8_lossy(path).into_owned());
+    }
+    for path in others.split(|&b| b == 0).filter(|p| !p.is_empty()) {
+        if !seen.insert(path) {
+            continue;
+        }
+        out.push(String::from_utf8_lossy(path).into_owned());
+    }
+    Ok(out)
 }
 
 /// What the explorer's filter adds to `list_files`: ignored files one by one, and an ignored
