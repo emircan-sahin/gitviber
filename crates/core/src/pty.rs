@@ -316,17 +316,20 @@ impl Ptys {
         let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
 
         let flow = Arc::new(Flow::default());
-        self.sessions.lock().unwrap().insert(
-            id,
-            Session {
-                master: pair.master,
-                writer: Arc::new(Mutex::new(writer)),
-                killer: child.clone_killer(),
-                shell: child.process_id(),
-                flow: flow.clone(),
-                pane: pane.to_path_buf(),
-            },
-        );
+        self.sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                id,
+                Session {
+                    master: pair.master,
+                    writer: Arc::new(Mutex::new(writer)),
+                    killer: child.clone_killer(),
+                    shell: child.process_id(),
+                    flow: flow.clone(),
+                    pane: pane.to_path_buf(),
+                },
+            );
 
         let (sessions, killed) = (self.sessions.clone(), self.killed.clone());
         std::thread::spawn(move || {
@@ -347,7 +350,10 @@ impl Ptys {
                 signal: s.signal().map(str::to_string),
             });
             // Still listed: it ended by itself, not by `kill` or `kill_all`, which told or needn't.
-            let ended = sessions.lock().unwrap().remove(&id);
+            let ended = sessions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&id);
             if ended.is_some() {
                 tell(&killed, id);
             }
@@ -364,7 +370,12 @@ impl Ptys {
         id: u32,
         f: impl FnOnce(&mut Session) -> Result<T, String>,
     ) -> Result<T, String> {
-        match self.sessions.lock().unwrap().get_mut(&id) {
+        match self
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_mut(&id)
+        {
             Some(s) => f(s),
             None => Err("terminal session has ended".into()),
         }
@@ -400,7 +411,11 @@ impl Ptys {
 
     /// Hangs up the shell. Its reader thread then sees EOF and reports the exit.
     pub fn kill(&self, id: u32) {
-        let session = self.sessions.lock().unwrap().remove(&id);
+        let session = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&id);
         if let Some(s) = session {
             s.kill();
             self.tell_killed(id);
@@ -410,7 +425,7 @@ impl Ptys {
     /// Sessions (of `ids`, or all) whose foreground job isn't the shell itself: a command is running there.
     #[cfg(unix)]
     pub fn busy(&self, ids: Option<&[u32]>) -> usize {
-        let sessions = self.sessions.lock().unwrap();
+        let sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
         let running = |(id, s): &(&u32, &Session)| {
             ids.is_none_or(|ids| ids.contains(id)) && s.job_leader().is_some()
         };

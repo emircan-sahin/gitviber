@@ -294,36 +294,8 @@ impl TerminalPane {
             core,
             term_config(config.scrollback, config.cursor, config.cursor_blink),
         );
-        let outbox = session.outbox.clone();
         let looked = Arc::new(Signal::default());
-        let wake = cx.spawn_in(window, {
-            let looked = looked.clone();
-            async move |this, cx| {
-                while outbox.signal.wait().await {
-                    let Ok(behind) = this.update(cx, |pane, _| !pane.looked_at()) else {
-                        break;
-                    };
-                    // A pane the user isn't on draws on the shared background clock: several
-                    // agents streaming kept the window repainting at the display's rate. Output in
-                    // between waits in the session; being looked at ends the wait.
-                    if behind {
-                        let executor = cx.background_executor();
-                        let timer = executor.timer(until_background_frame(executor.now()));
-                        futures::future::select(pin!(timer), pin!(looked.wait())).await;
-                    }
-                    let Ok(()) = this.update_in(cx, |pane, window, cx| {
-                        pane.on_wake(cx);
-                        // The program may have moved the cursor under a word being composed: the
-                        // input method's candidate window follows it.
-                        if pane.ime.is_some() {
-                            window.invalidate_character_coordinates();
-                        }
-                    }) else {
-                        break;
-                    };
-                }
-            }
-        });
+        let wake = Self::spawn_wake(session.outbox.clone(), looked.clone(), window, cx);
         let focus = cx.focus_handle();
         let subscriptions = vec![cx.on_release(|this: &mut Self, cx| this.drop_graphics(cx))];
         let mut pane = TerminalPane {
@@ -395,16 +367,51 @@ impl TerminalPane {
         self.bound_window
     }
 
-    /// Re-binds window-scoped focus/blur/activation subscriptions when a live pane moves between
-    /// windows (Pop-Out / Dock-Back), so clicks, unread clears, and DECSET 1004 work in the new
-    /// window without restarting the PTY.
+    /// Re-binds window-scoped focus/blur/activation subscriptions and the PTY wake task when a
+    /// live pane moves between windows (Pop-Out / Dock-Back), so clicks, unread clears, DECSET
+    /// 1004, IME coordinates, and PTY output stay alive after the old window closes.
     pub(crate) fn rebind_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let id = window.window_handle().window_id();
         if self.bound_window == id {
             return;
         }
         self.bound_window = id;
+        self.window_active = window.is_window_active();
+        self._wake = Self::spawn_wake(self.session.outbox.clone(), self.looked.clone(), window, cx);
         self.install_window_subs(window, cx);
+    }
+
+    fn spawn_wake(
+        outbox: Arc<crate::session::Outbox>,
+        looked: Arc<Signal>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<()> {
+        cx.spawn_in(window, async move |this, cx| {
+            while outbox.signal.wait().await {
+                let Ok(behind) = this.update(cx, |pane, _| !pane.looked_at()) else {
+                    break;
+                };
+                // A pane the user isn't on draws on the shared background clock: several
+                // agents streaming kept the window repainting at the display's rate. Output in
+                // between waits in the session; being looked at ends the wait.
+                if behind {
+                    let executor = cx.background_executor();
+                    let timer = executor.timer(until_background_frame(executor.now()));
+                    futures::future::select(pin!(timer), pin!(looked.wait())).await;
+                }
+                let Ok(()) = this.update_in(cx, |pane, window, cx| {
+                    pane.on_wake(cx);
+                    // The program may have moved the cursor under a word being composed: the
+                    // input method's candidate window follows it.
+                    if pane.ime.is_some() {
+                        window.invalidate_character_coordinates();
+                    }
+                }) else {
+                    break;
+                };
+            }
+        })
     }
 
     fn install_window_subs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1607,7 +1614,11 @@ impl TerminalPane {
                 rows
             }
             // A mouse wheel's notch arrives as 50-100 px off macOS: a report a notch.
-            ScrollDelta::Pixels(p) => f32::from(p.y).signum() as i32,
+            // Guard `dy == 0.0` because `(0.0_f32).signum() == 1.0`.
+            ScrollDelta::Pixels(p) => {
+                let dy = f32::from(p.y);
+                if dy == 0.0 { 0 } else { dy.signum() as i32 }
+            }
             #[cfg(target_os = "macos")]
             ScrollDelta::Lines(l) => {
                 self.wheel_pending = 0.;
