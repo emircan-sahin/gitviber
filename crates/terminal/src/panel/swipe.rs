@@ -25,10 +25,10 @@ use gpui_kit::component::{Icon, h_flex, v_flex};
 use super::{Group, TerminalPanel, attention};
 use crate::layout::{self, Direction, PaneId, Rect};
 
-const THRESHOLD_PANE: f32 = 48.0;
-const THRESHOLD_ZOOMED_PANE: f32 = 56.0;
-const THRESHOLD_TAB: f32 = 64.0;
-const THRESHOLD_TAB_FROM_SPLIT: f32 = 72.0;
+const THRESHOLD_PANE: f32 = 64.0;
+const THRESHOLD_ZOOMED_PANE: f32 = 72.0;
+const THRESHOLD_TAB: f32 = 80.0;
+const THRESHOLD_TAB_FROM_SPLIT: f32 = 92.0;
 /// Sentinel threshold so `SwipeTarget::Wall` never commits on any platform.
 const THRESHOLD_WALL: f32 = 1e6;
 
@@ -371,12 +371,20 @@ fn edge_pane(group: &Group, dir: SwipeDir) -> PaneId {
 
 impl TerminalPanel {
     fn swipe_blocked(&self, window: &Window, cx: &App) -> bool {
+        let active_tui = self.active_pane().is_some_and(|pane| {
+            let mode = pane.read(cx).mode();
+            mode.intersects(
+                alacritty_terminal::term::TermMode::MOUSE_MODE
+                    | alacritty_terminal::term::TermMode::ALT_SCREEN,
+            )
+        });
         self.config.swipe == TerminalSwipe::Off
             || self.tabs.groups.is_empty()
             || self.rename.is_some()
             || self.divider.is_some()
             || self.active_drag.is_some()
             || !window.is_window_active()
+            || active_tui
             || self.panes.values().any(|s| s.view.read(cx).dragging())
     }
 

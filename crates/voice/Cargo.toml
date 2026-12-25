@@ -1,0 +1,28 @@
+[package]
+name = "gitviber-voice"
+description = "Cross-platform microphone capture, Gemini Live/Batch voice dictation, and in-app modifier-tap triggers."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lib]
+name = "gitviber_voice"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+# Already in the workspace dependency graph (pinned to exact locked versions).
+ring = "=0.17.14"
+base64 = "=0.23.1"
+ureq = { version = "=3.4.2", features = ["json"] }
+# Cross-platform audio capture (CoreAudio on macOS, ALSA/PipeWire on Linux).
+cpal = "=0.18.2"
+# Sync WebSocket client reusing the workspace's rustls + webpki-roots stack (no tokio / native-tls).
+tungstenite = { version = "=0.30.0", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# In-app NSEvent local monitor (Left/Right Command tap) and AVCaptureDevice mic status.
+objc2 = "=0.6.4"
+block2 = "=0.6.2"

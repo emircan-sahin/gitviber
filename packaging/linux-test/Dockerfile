@@ -10,7 +10,7 @@ ARG RUST_TOOLCHAIN=1.100
 RUN sed -i '/^\[options\]/a DisableSandbox' /etc/pacman.conf \
  && pacman -Syu --noconfirm --needed \
       base base-devel clang mold meson scdoc git rustup python-pip \
-      wpewebkit gtk3 fontconfig ttf-dejavu libxkbcommon-x11 \
+      wpewebkit gtk3 fontconfig ttf-dejavu libxkbcommon-x11 alsa-lib \
       mesa vulkan-icd-loader vulkan-swrast \
       xorg-server-xvfb xdotool xclip imagemagick tesseract tesseract-data-eng \
       sway wayvnc grim wtype \

@@ -64,15 +64,18 @@ fn dialogs_windows_and_the_overlay_give_their_entities_back(cx: &mut TestAppCont
         drop(view);
         let _ = any.update(cx, |_, window, _| window.remove_window());
         cx.run_until_parked();
-        // The overlay over a workspace, shown and hidden.
-        let _ = window.update(cx, |_, _, cx| {
+        // The overlays and Sessions sidebar, created and dropped cleanly.
+        let _ = window.update(cx, |_, window, cx| {
             let ws = cx.new(Workspace::new);
             let overlay = cx.new(|_| ShortcutOverlay::new(ws.clone()));
             overlay.update(cx, |o, cx| {
                 o.toggle(cx);
                 o.hide(cx);
             });
-            drop((overlay, ws));
+            let voice = cx.new(|cx| crate::voice_overlay::VoiceOverlay::new(window, cx));
+            voice.update(cx, |v, cx| v.cancel(cx));
+            let sessions = cx.new(|cx| gitviber_terminal::SessionsSidebar::new(window, cx));
+            drop((sessions, voice, overlay, ws));
         });
         cx.run_until_parked();
     }

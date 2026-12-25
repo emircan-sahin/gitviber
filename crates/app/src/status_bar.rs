@@ -16,6 +16,7 @@ use gpui_kit::{
 };
 
 use crate::open_in_button::OpenInButton;
+use crate::voice_overlay::VoiceOverlay;
 
 pub const STATUS_BAR_HEIGHT: f32 = 24.;
 
@@ -112,6 +113,7 @@ pub fn read_system_name(cx: &mut App) {
 pub fn status_bar(
     ctx: &PanelContext,
     open_in: &Entity<OpenInButton>,
+    voice: &Entity<VoiceOverlay>,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
@@ -237,6 +239,7 @@ pub fn status_bar(
                 })
                 // Features' own (the open file's language) after the view's settings.
                 .children(right)
+                .children(crate::voice_overlay::status_bar_button(voice, cx))
                 .when(memory::readout_enabled(), |d| {
                     let footprint = memory::footprint()
                         .map(memory::format_bytes)

@@ -2,8 +2,8 @@
 
 Back to the [README](../README.md).
 
-No telemetry, no API keys, no account. Here is everything GitViber does with the network, your
-disk and your logins.
+No telemetry, no account, and no bundled API keys. Here is everything GitViber does with the
+network, your disk and your logins.
 
 ## The network
 
@@ -14,6 +14,12 @@ disk and your logins.
   Settings → Updates.
 - Commit messages, guided reviews and Ask Agent go wherever the agent CLI you picked (`claude`,
   `codex`, …) sends them.
+- **Voice dictation (opt-in, off by default).** When you enable Voice in `Settings → Voice` and
+  provide your own Gemini API key (or set `GEMINI_API_KEY`), audio is captured and streamed
+  directly to Google's Gemini API only while you are actively recording. Saved keys are encrypted
+  at rest with AES-256-GCM inside GitViber's app data directory (never in `settings.json`, git
+  repositories, or logs), always masked in the UI, and Gemini keys (`AIza…`, `?key=…`) are
+  redacted from `errors.log`.
 
 ## Your GitHub login
 

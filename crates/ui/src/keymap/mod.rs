@@ -332,7 +332,9 @@ impl Command {
 /// as it is.
 pub fn place_name(context: &'static str) -> &'static str {
     match context {
-        "Terminal" => "the terminal",
+        "Terminal" | "Terminal || TabStrip" | "Terminal || TabStrip || SessionsSidebar" => {
+            "the terminal"
+        }
         "Browser" => "the browser",
         "TabStrip" => "the tab strip",
         "CodeView || DiffView" => "a diff or the code view",
@@ -673,6 +675,9 @@ mod tests {
             "tab.moveToPrimary",
             "tab.swapSplits",
             "tab.popOut",
+            "view.sessions",
+            "voice.toggle",
+            "voice.cancel",
         ];
         // Keys a focus command took over from the toggle that had them.
         const TAKEN_BY_FOCUS: &[(&str, &str)] = &[("terminal.toggle", "ctrl+`")];
@@ -680,6 +685,7 @@ mod tests {
         const MOVED_OFF_SUPER: &[(&str, &str)] = &[
             ("terminal.prevPane", "alt+cmd+left"),
             ("terminal.nextPane", "alt+cmd+right"),
+            ("terminal.renamePane", "f2"),
         ];
         // The window's zoom keys added to the image view's (there they zoomed the window).
         const ADDED: &[(&str, &[&str])] = &[

@@ -11,16 +11,16 @@ use gpui_kit::{ScrollDelta, ScrollWheelEvent, TouchPhase};
 use crate::settings::TerminalSwipe;
 
 /// Cumulative movement on the dominant axis before locking vertical or horizontal.
-pub const DEADZONE: f32 = 10.0;
+pub const DEADZONE: f32 = 24.0;
 /// Minimum `|sum_x| / |sum_y|` ratio required to lock onto the horizontal axis.
-pub const AXIS_RATIO: f32 = 1.8;
+pub const AXIS_RATIO: f32 = 2.5;
 /// Silence window that ends `DrainingMomentum` or phaseless `VerticalLocked` when no `Started`
 /// phase is delivered.
 pub const MOMENTUM_DRAIN_MS: u64 = 250;
 /// Inactivity timeout for phaseless streams (Linux Wayland) to cancel an uncommitted drag.
 pub const PHASELESS_IDLE_MS: u64 = 120;
 /// Minimum fraction of threshold required for a quick flick to commit on `TouchPhase::Ended`.
-pub const FLICK_MIN_PROGRESS: f32 = 0.45;
+pub const FLICK_MIN_PROGRESS: f32 = 0.55;
 /// Minimum recent horizontal velocity (px/s over the last 50 ms) for a quick flick commit.
 pub const FLICK_MIN_VELOCITY: f32 = 480.0;
 /// Trailing window (ms) used to measure flick velocity and recency.
@@ -280,7 +280,10 @@ impl HorizontalSwipe {
             {
                 self.state = State::Idle;
             } else if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
-                self.state = State::Idle;
+                // macOS delivers post-lift momentum packets with `TouchPhase::Moved` (`NSEventPhaseNone`);
+                // draining momentum keeps vertical inertia flowing while blocking stray lateral tails
+                // from entering phaseless immediate-commit mode.
+                self.state = State::DrainingMomentum { last_at: now };
                 return SwipeOutcome::PassThrough;
             } else {
                 self.state = State::VerticalLocked {
@@ -568,7 +571,7 @@ mod tests {
         );
         // Crosses deadzone -> HorizontalActive.
         let out = swipe.feed(
-            &px_event(-10.0, -1.0, TouchPhase::Moved),
+            &px_event(-20.0, -1.0, TouchPhase::Moved),
             TerminalSwipe::Natural,
             t0 + Duration::from_millis(16),
             |_| 64.0,
@@ -808,7 +811,7 @@ mod tests {
         let t0 = Instant::now();
         // Phaseless stream sends Moved only.
         let out = swipe.feed(
-            &px_event(-20.0, 0.0, TouchPhase::Moved),
+            &px_event(-28.0, 0.0, TouchPhase::Moved),
             TerminalSwipe::Natural,
             t0,
             |_| 64.0,
@@ -1014,6 +1017,63 @@ mod tests {
             ),
             SwipeOutcome::Cancel
         );
+        assert!(!swipe.is_active());
+    }
+
+    #[test]
+    fn vertical_scroll_momentum_tail_never_triggers_tab_switch() {
+        let mut swipe = HorizontalSwipe::with_platform(SwipePlatform::Phased);
+        let t0 = Instant::now();
+        assert_eq!(
+            swipe.feed(
+                &px_event(0.0, 0.0, TouchPhase::Started),
+                TerminalSwipe::Natural,
+                t0,
+                |_| 80.0
+            ),
+            SwipeOutcome::PassThrough
+        );
+        // Lock vertical scroll.
+        for i in 1..=4 {
+            assert_eq!(
+                swipe.feed(
+                    &px_event(-2.0, -12.0, TouchPhase::Moved),
+                    TerminalSwipe::Natural,
+                    t0 + Duration::from_millis(i * 8),
+                    |_| 80.0
+                ),
+                SwipeOutcome::PassThrough
+            );
+        }
+        // Fingers lift.
+        assert_eq!(
+            swipe.feed(
+                &px_event(0.0, 0.0, TouchPhase::Ended),
+                TerminalSwipe::Natural,
+                t0 + Duration::from_millis(40),
+                |_| 80.0
+            ),
+            SwipeOutcome::PassThrough
+        );
+        // macOS momentum packets arrive as TouchPhase::Moved with vertical + stray lateral deltas.
+        assert_eq!(
+            swipe.feed(
+                &px_event(-4.0, -24.0, TouchPhase::Moved),
+                TerminalSwipe::Natural,
+                t0 + Duration::from_millis(56),
+                |_| 80.0
+            ),
+            SwipeOutcome::PassThrough
+        );
+        for i in 1..=8 {
+            let out = swipe.feed(
+                &px_event(-45.0, -4.0, TouchPhase::Moved),
+                TerminalSwipe::Natural,
+                t0 + Duration::from_millis(56 + i * 16),
+                |_| 80.0,
+            );
+            assert_eq!(out, SwipeOutcome::Swallow);
+        }
         assert!(!swipe.is_active());
     }
 }

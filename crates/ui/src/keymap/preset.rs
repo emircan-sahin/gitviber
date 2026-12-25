@@ -98,6 +98,7 @@ static VSCODE: &[Keys] = &[
     keys("view.history", &[]),
     keys("view.pulls", &[]),
     keys("view.issues", &[]),
+    keys("view.sessions", &[]),
     keys("view.focusGitPanel", &["cmd+0"]),
     keys("view.toggleExplorer", &["cmd+e", "alt+cmd+b"]),
     keys("view.focusCode", &["cmd+1"]),

@@ -51,14 +51,22 @@ pub fn write(source: &str, message: &str) {
     }
 }
 
-/// GitHub's token prefixes. A real token has 30+ characters after one; asking for 20 leaves a
-/// branch like `ghp_fix-login` alone.
-const TOKENS: [&str; 6] = ["github_pat_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_"];
+/// Token prefixes scrubbed from logs: GitHub tokens and Google Gemini API keys (`AIza…`).
+/// Asking for at least 20 body characters avoids redacting ordinary branch names like `ghp_fix`.
+const TOKENS: [&str; 7] = [
+    "github_pat_",
+    "ghp_",
+    "gho_",
+    "ghu_",
+    "ghs_",
+    "ghr_",
+    "AIza",
+];
 
 /// Credentials never reach the log: a URL's `user:token@` (git prints remote URLs as they are
-/// configured) and GitHub tokens, wherever a message quotes them.
+/// configured), `?key=…` / `&key=…` query parameters, and GitHub / Gemini API keys.
 fn redact(text: &str) -> String {
-    hide_tokens(&hide_logins(text))
+    hide_query_keys(&hide_tokens(&hide_logins(text)))
 }
 
 /// `https://user:token@host/…` → `https://***@host/…`.
@@ -82,21 +90,46 @@ fn hide_logins(text: &str) -> String {
     out + rest
 }
 
-/// `ghp_abc…` → `ghp_***`. One pass: every prefix starts with a `g`, and a token's body is
-/// skipped once read, so a 1 MB hook output doesn't stall the log.
+/// `ghp_abc…` → `ghp_***` and `AIza…` → `AIza***`. Scans only prefix lead bytes (`g`, `A`)
+/// so large hook outputs don't stall the log.
 fn hide_tokens(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let (mut copied, mut from) = (0, 0);
-    while let Some(g) = text[from..].find('g').map(|i| from + i) {
-        let Some(prefix) = TOKENS.iter().find(|p| text[g..].starts_with(*p)) else {
-            from = g + 1;
+    while let Some(pos) = text[from..].find(['g', 'A']).map(|i| from + i) {
+        let Some(prefix) = TOKENS.iter().find(|p| text[pos..].starts_with(*p)) else {
+            from = pos + 1;
             continue;
         };
-        let start = g + prefix.len();
+        let start = pos + prefix.len();
         let len = text[start..]
-            .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .find(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
             .unwrap_or(text.len() - start);
         if len >= 20 {
+            out.push_str(&text[copied..start]);
+            out.push_str("***");
+            copied = start + len;
+        }
+        from = start + len;
+    }
+    out + &text[copied..]
+}
+
+/// `?key=secret` / `&key=secret` → `?key=***` / `&key=***`.
+fn hide_query_keys(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let (mut copied, mut from) = (0, 0);
+    while let Some(rel) = text[from..].find("key=") {
+        let pos = from + rel;
+        let preceded = pos > 0 && matches!(text.as_bytes()[pos - 1], b'?' | b'&');
+        let start = pos + 4;
+        if !preceded {
+            from = start;
+            continue;
+        }
+        let len = text[start..]
+            .find(|c: char| c.is_whitespace() || "&'\"<>`)".contains(c))
+            .unwrap_or(text.len() - start);
+        if len >= 8 {
             out.push_str(&text[copied..start]);
             out.push_str("***");
             copied = start + len;
@@ -159,6 +192,13 @@ mod tests {
         assert_eq!(r("branch ghp_fix-login"), "branch ghp_fix-login");
         assert_eq!(r("naïve → ok"), "naïve → ok");
         assert_eq!(r("gghp_x ghp_ ghg"), "gghp_x ghp_ ghg");
+        let gemini = format!("AIzaSy{}", "Ab12_-".repeat(6));
+        assert_eq!(
+            r(&format!(
+                "failed with {gemini} on wss://host/ws?key=secret123456&alt=json"
+            )),
+            "failed with AIza*** on wss://host/ws?key=***&alt=json"
+        );
     }
 
     #[test]

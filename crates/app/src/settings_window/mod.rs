@@ -10,6 +10,7 @@ mod pages;
 mod shell;
 mod shortcuts;
 mod to_main;
+mod voice;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -58,6 +59,7 @@ pub enum Section {
     Notifications,
     Obsidian,
     Browser,
+    Voice,
     Updates,
 }
 
@@ -82,13 +84,14 @@ pub const GROUPS: [(&str, &[Section]); 3] = [
             Section::Notifications,
             Section::Obsidian,
             Section::Browser,
+            Section::Voice,
             Section::Updates,
         ],
     ),
 ];
 
 impl Section {
-    pub const ALL: [Section; 14] = [
+    pub const ALL: [Section; 15] = [
         Section::Appearance,
         Section::Editor,
         Section::Markdown,
@@ -102,6 +105,7 @@ impl Section {
         Section::Notifications,
         Section::Obsidian,
         Section::Browser,
+        Section::Voice,
         Section::Updates,
     ];
 
@@ -119,6 +123,7 @@ impl Section {
             Section::Terminal => "terminal",
             Section::Obsidian => "obsidian",
             Section::Browser => "browser",
+            Section::Voice => "voice",
             Section::Git => "git",
             Section::Commit => "commit",
             Section::Review => "review",
@@ -138,6 +143,7 @@ impl Section {
             Section::Terminal => "Terminal",
             Section::Obsidian => "Obsidian",
             Section::Browser => "Browser",
+            Section::Voice => "Voice",
             Section::Git => "Git",
             Section::Commit => "Commit Messages",
             Section::Review => "Guided Review",
@@ -157,6 +163,7 @@ impl Section {
             Section::Terminal => IconName::SquareTerminal,
             Section::Obsidian => IconName::Gem,
             Section::Browser => IconName::Globe,
+            Section::Voice => IconName::Mic,
             Section::Git => IconName::GitBranch,
             Section::Commit => IconName::Sparkles,
             Section::Review => IconName::ScanSearch,
@@ -360,6 +367,9 @@ pub struct Data {
     pub vaults: Option<Vec<gitviber_core::obsidian::Vault>>,
     pub git: GitData,
     pub skill: Option<SkillInfo>,
+    pub voice_devices: Vec<String>,
+    pub voice_testing: bool,
+    pub voice_status: Option<(bool, String)>,
 }
 
 pub struct SettingsWindow {
@@ -459,6 +469,7 @@ impl SettingsWindow {
                 this.load_permission(cx);
                 this.load_vaults(cx);
                 this.load_git(cx);
+                this.load_voice_devices(cx);
             } else {
                 this.stop_recording(cx);
             }
@@ -506,8 +517,50 @@ impl SettingsWindow {
         }
         this.show_skill(cx);
         this.load_sample(cx);
+        this.load_voice_devices(cx);
         this.check_updates(cx);
         this
+    }
+
+    fn load_voice_devices(&mut self, cx: &mut Context<Self>) {
+        let task = cx.spawn(async move |this, cx| {
+            let devices = cx
+                .background_executor()
+                .spawn(async move { gitviber_voice::list_input_devices() })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.data.voice_devices = devices;
+                cx.notify();
+            });
+        });
+        self.loads.insert("voice_devices", task);
+    }
+
+    pub(super) fn test_voice_key(&mut self, cx: &mut Context<Self>) {
+        let dir = gitviber_ui::store::config_dir();
+        let Some(key) = gitviber_voice::load_api_key(&dir) else {
+            self.data.voice_status = Some((false, "Enter and save a Gemini API key first.".into()));
+            cx.notify();
+            return;
+        };
+        self.data.voice_testing = true;
+        self.data.voice_status = None;
+        cx.notify();
+        let task = cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { gitviber_voice::test_api_key(&key) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.data.voice_testing = false;
+                this.data.voice_status = Some(match res {
+                    Ok(msg) => (true, msg),
+                    Err(err) => (false, err),
+                });
+                cx.notify();
+            });
+        });
+        self.loads.insert("voice_test", task);
     }
 
     /// Shows `section`, as a menu item or a button elsewhere asks.
@@ -1197,6 +1250,7 @@ impl SettingsWindow {
             Section::Notifications => pages::notifications(self, cx),
             Section::Obsidian => pages::obsidian(self, cx),
             Section::Browser => pages::browser(self, cx),
+            Section::Voice => voice::page(self, cx),
             Section::Updates => pages::updates(cx),
         }
     }

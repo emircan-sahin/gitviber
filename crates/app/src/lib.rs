@@ -25,6 +25,7 @@ mod status_bar;
 mod tab_strip;
 mod top_bar;
 pub mod updates;
+mod voice_overlay;
 mod wake;
 mod welcome;
 mod workspace_view;
