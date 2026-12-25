@@ -31,7 +31,7 @@ use gpui_kit::{
 
 use crate::settings_window::{self, Section};
 
-const BAR_COUNT: usize = 12;
+const BAR_COUNT: usize = 16;
 
 enum Phase {
     Idle,
@@ -136,6 +136,32 @@ impl VoiceOverlay {
     /// True while the bottom widget is visible on screen (including errors / copyable transcript).
     pub fn is_visible(&self) -> bool {
         !matches!(self.phase, Phase::Idle)
+    }
+
+    /// Elapsed seconds while an active recording/connecting/finalizing phase is running.
+    pub fn elapsed_secs(&self) -> Option<u64> {
+        match &self.phase {
+            Phase::Connecting { started }
+            | Phase::Listening { started, .. }
+            | Phase::Finalizing { started, .. } => Some(started.elapsed().as_secs()),
+            _ => None,
+        }
+    }
+
+    /// Snapshot-only helper so `GITVIBER_SNAPSHOT_OPEN=voice` can visually inspect the live
+    /// floating Dynamic-Island capsule and frosted interim transcript bubble.
+    #[cfg(feature = "snapshot")]
+    pub(crate) fn preview_for_snapshot(&mut self, cx: &mut Context<Self>) {
+        self.phase = Phase::Listening {
+            started: Instant::now() - Duration::from_secs(7),
+            levels: [
+                0.22, 0.35, 0.50, 0.72, 0.45, 0.88, 0.96, 0.65, 0.92, 0.80, 0.58, 0.74, 0.42, 0.30,
+                0.24, 0.18,
+            ],
+            interim: "refactor the sidebar layout and commit cleanly".into(),
+            segments: Vec::new(),
+        };
+        cx.notify();
     }
 
     /// Cancels recording or dismisses an error/result banner cleanly. Returns `true` if handled.
@@ -534,14 +560,17 @@ impl VoiceOverlay {
     }
 }
 
-/// Compact microphone button for the bottom status bar (always visible when Voice is enabled).
+/// Minimal microphone button for the bottom status bar (icon-only when idle; soft glowing dot +
+/// live timer while dictating).
 pub fn status_bar_button(voice: &Entity<VoiceOverlay>, cx: &App) -> Option<AnyElement> {
     let enabled = Settings::get(cx).voice_enabled;
-    let active = voice.read(cx).is_active();
+    let state = voice.read(cx);
+    let active = state.is_active();
+    let elapsed = state.elapsed_secs();
     if !enabled && !active {
         return None;
     }
-    let t = cx.app_theme();
+    let t = cx.app_theme().clone();
     let voice_click = voice.clone();
     Some(
         div()
@@ -550,21 +579,37 @@ pub fn status_bar_button(voice: &Entity<VoiceOverlay>, cx: &App) -> Option<AnyEl
             .pressable(cx)
             .flex()
             .items_center()
-            .gap(px(4.))
-            .h_full()
-            .px(px(6.))
-            .rounded(px(3.))
-            .text_color(if active {
-                t.destructive
-            } else {
-                t.muted_foreground
+            .gap(px(5.))
+            .h(if active { px(18.) } else { px(20.) })
+            .px(if active { px(7.) } else { px(6.) })
+            .rounded(if active { px(999.) } else { px(4.) })
+            .when(active, |d| {
+                d.bg(t.destructive.opacity(0.15))
+                    .text_color(t.destructive)
+                    .hover(|s| s.bg(t.destructive.opacity(0.24)))
             })
-            .hover(|s| s.bg(t.hover))
-            .child(Icon::new(IconName::Mic).xsmall())
-            .child(if active { "Listening…" } else { "Voice" })
-            .tooltip(|window, cx| {
-                gpui_kit::component::tooltip::Tooltip::new("Toggle Voice Dictation")
-                    .build(window, cx)
+            .when(!active, |d| {
+                d.text_color(t.muted_foreground)
+                    .hover(|s| s.bg(t.hover).text_color(t.foreground))
+            })
+            .when(active, |d| {
+                let secs = elapsed.unwrap_or(0);
+                d.child(div().w(px(6.)).h(px(6.)).rounded_full().bg(t.destructive))
+                    .child(
+                        div()
+                            .font_family(t.fonts.code.clone())
+                            .font_weight(t.medium())
+                            .child(format!("{}:{:02}", secs / 60, secs % 60)),
+                    )
+            })
+            .when(!active, |d| d.child(Icon::new(IconName::Mic).xsmall()))
+            .tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(if active {
+                    "Stop Voice Dictation"
+                } else {
+                    "Start Voice Dictation"
+                })
+                .build(window, cx)
             })
             .on_click(move |_, window, cx| {
                 voice_click.update(cx, |v, cx| v.toggle(window, cx));
@@ -588,16 +633,17 @@ impl Render for VoiceOverlay {
                 h_flex()
                     .items_center()
                     .gap_2p5()
-                    .child(div().w(px(8.)).h(px(8.)).rounded_full().bg(t.primary))
+                    .child(glow_dot(t.primary))
                     .child(
                         div()
-                            .text_size(t.ui_text())
+                            .text_size(rems(0.78))
                             .font_weight(t.medium())
-                            .text_color(t.foreground)
-                            .child("Connecting to Gemini…"),
+                            .text_color(t.foreground.opacity(0.92))
+                            .child("Connecting…"),
                     )
                     .child(timer_label(*started, cx))
-                    .child(cancel_button(cx))
+                    .child(capsule_divider(cx))
+                    .child(cancel_circle(cx))
                     .into_any_element(),
             ),
             Phase::Listening {
@@ -619,30 +665,42 @@ impl Render for VoiceOverlay {
                     preview,
                     h_flex()
                         .items_center()
-                        .gap_2p5()
-                        .child(div().w(px(9.)).h(px(9.)).rounded_full().bg(t.destructive))
-                        .child(
-                            div()
-                                .text_size(t.ui_text())
-                                .font_weight(t.medium())
-                                .text_color(t.foreground)
-                                .child("Listening"),
-                        )
-                        .child(timer_label(*started, cx))
+                        .gap_3()
+                        .child(glow_dot(t.destructive))
                         .child(bars)
+                        .child(timer_label(*started, cx))
+                        .child(capsule_divider(cx))
                         .child(
-                            Button::new("voice-stop-btn")
-                                .primary()
-                                .xsmall()
-                                .icon(IconName::Square)
-                                .label("Insert")
-                                .tooltip("Stop recording and insert text")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.stop_and_commit(cx);
-                                })),
+                            h_flex()
+                                .items_center()
+                                .gap_1p5()
+                                .child(
+                                    div()
+                                        .id("voice-stop-btn")
+                                        .pressable(cx)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .w(px(26.))
+                                        .h(px(26.))
+                                        .rounded_full()
+                                        .bg(t.primary)
+                                        .hover(|s| s.bg(t.primary.opacity(0.88)))
+                                        .text_color(t.primary_foreground)
+                                        .child(Icon::new(IconName::Check).size(px(14.)))
+                                        .tooltip(|window, cx| {
+                                            gpui_kit::component::tooltip::Tooltip::new(
+                                                "Stop & insert text",
+                                            )
+                                            .build(window, cx)
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.stop_and_commit(cx);
+                                        })),
+                                )
+                                .child(cancel_circle(cx)),
                         )
-                        .child(cancel_button(cx))
                         .into_any_element(),
                 )
             }
@@ -651,16 +709,17 @@ impl Render for VoiceOverlay {
                 h_flex()
                     .items_center()
                     .gap_2p5()
-                    .child(div().w(px(8.)).h(px(8.)).rounded_full().bg(t.primary))
+                    .child(glow_dot(t.primary))
                     .child(
                         div()
-                            .text_size(t.ui_text())
+                            .text_size(rems(0.78))
                             .font_weight(t.medium())
-                            .text_color(t.foreground)
-                            .child("Finalizing…"),
+                            .text_color(t.foreground.opacity(0.92))
+                            .child("Polishing…"),
                     )
                     .child(timer_label(*started, cx))
-                    .child(cancel_button(cx))
+                    .child(capsule_divider(cx))
+                    .child(cancel_circle(cx))
                     .into_any_element(),
             ),
             Phase::Inserted { preview, .. } => (
@@ -668,14 +727,25 @@ impl Render for VoiceOverlay {
                 h_flex()
                     .items_center()
                     .gap_2()
-                    .child(Icon::new(IconName::Check).size(px(14.)).text_color(t.added))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .w(px(20.))
+                            .h(px(20.))
+                            .rounded_full()
+                            .bg(t.added.opacity(0.18))
+                            .child(Icon::new(IconName::Check).size(px(12.)).text_color(t.added)),
+                    )
                     .child(
                         div()
                             .max_w(px(340.))
                             .truncate()
-                            .text_size(t.ui_text())
+                            .text_size(rems(0.78))
+                            .font_weight(t.medium())
                             .text_color(t.foreground)
-                            .child(format!("Inserted: {}", single_line(preview))),
+                            .child(single_line(preview)),
                     )
                     .into_any_element(),
             ),
@@ -685,12 +755,12 @@ impl Render for VoiceOverlay {
                     Some(text.clone()),
                     h_flex()
                         .items_center()
-                        .gap_2()
+                        .gap_2p5()
                         .child(
                             div()
-                                .text_size(t.ui_text())
+                                .text_size(rems(0.78))
                                 .text_color(t.muted_foreground)
-                                .child("No active terminal open"),
+                                .child("No active terminal"),
                         )
                         .child(
                             Button::new("voice-copy-btn")
@@ -707,7 +777,7 @@ impl Render for VoiceOverlay {
                                     cx.notify();
                                 })),
                         )
-                        .child(cancel_button(cx))
+                        .child(cancel_circle(cx))
                         .into_any_element(),
                 )
             }
@@ -720,18 +790,28 @@ impl Render for VoiceOverlay {
                     None,
                     h_flex()
                         .items_center()
-                        .gap_2()
+                        .gap_2p5()
                         .child(
-                            Icon::new(IconName::MicOff)
-                                .size(px(14.))
-                                .text_color(t.destructive),
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .w(px(22.))
+                                .h(px(22.))
+                                .rounded_full()
+                                .bg(t.destructive.opacity(0.16))
+                                .child(
+                                    Icon::new(IconName::MicOff)
+                                        .size(px(12.))
+                                        .text_color(t.destructive),
+                                ),
                         )
                         .child(
                             div()
-                                .max_w(px(380.))
+                                .max_w(px(360.))
                                 .truncate()
-                                .text_size(t.ui_text())
-                                .text_color(t.foreground)
+                                .text_size(rems(0.78))
+                                .text_color(t.foreground.opacity(0.92))
                                 .child(message.clone()),
                         )
                         .when(show_settings, |d| {
@@ -748,51 +828,64 @@ impl Render for VoiceOverlay {
                                     })),
                             )
                         })
-                        .child(cancel_button(cx))
+                        .child(cancel_circle(cx))
                         .into_any_element(),
                 )
             }
         };
 
-        // Non-focus-stealing, non-occluding bottom floating pill anchored above the status bar.
+        // Non-focus-stealing, non-occluding Dynamic-Island floating capsule above the status bar.
         deferred(
             div()
                 .id("voice-overlay-host")
                 .absolute()
-                .bottom(px(36.))
+                .bottom(px(38.))
                 .left_0()
                 .right_0()
                 .flex()
                 .flex_col()
                 .items_center()
-                .gap_1p5()
+                .gap_2()
                 .when_some(preview_text, |d, text| {
                     d.child(
-                        div()
+                        h_flex()
                             .debug_selector(|| "voice-live-preview".into())
-                            .max_w(px(540.))
-                            .px_3()
-                            .py_1p5()
-                            .rounded(px(10.))
+                            .items_center()
+                            .gap_2()
+                            .max_w(px(520.))
+                            .px_3p5()
+                            .py_2()
+                            .rounded(px(14.))
                             .border_1()
-                            .border_color(t.border_strong.opacity(0.85))
-                            .bg(t.elevated.opacity(0.96))
-                            .shadow_lg()
-                            .text_size(rems(0.8125))
-                            .text_color(t.foreground)
-                            .child(single_line(&text)),
+                            .border_color(t.foreground.opacity(0.11))
+                            .bg(t.elevated.opacity(0.95))
+                            .shadow_xl()
+                            .child(
+                                Icon::new(IconName::Sparkles)
+                                    .size(px(13.))
+                                    .text_color(t.primary),
+                            )
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(rems(0.8125))
+                                    .text_color(t.foreground.opacity(0.95))
+                                    .child(single_line(&text)),
+                            ),
                     )
                 })
                 .child(
                     v_flex()
                         .id("voice-pill")
                         .debug_selector(|| "voice-pill".into())
-                        .px_3()
-                        .py_1p5()
-                        .rounded(px(999.))
+                        .justify_center()
+                        .h(px(42.))
+                        .px(px(14.))
+                        .rounded_full()
                         .border_1()
-                        .border_color(t.border_strong)
-                        .bg(t.elevated)
+                        .border_color(t.foreground.opacity(0.13))
+                        .bg(t.elevated.opacity(0.98))
                         .shadow_xl()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(pill_body),
@@ -803,14 +896,40 @@ impl Render for VoiceOverlay {
     }
 }
 
+fn glow_dot(color: gpui_kit::Hsla) -> AnyElement {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .w(px(16.))
+        .h(px(16.))
+        .rounded_full()
+        .bg(color.opacity(0.20))
+        .child(div().w(px(8.)).h(px(8.)).rounded_full().bg(color))
+        .into_any_element()
+}
+
+fn capsule_divider(cx: &App) -> AnyElement {
+    let t = cx.app_theme();
+    div()
+        .flex_none()
+        .w(px(1.))
+        .h(px(18.))
+        .bg(t.foreground.opacity(0.10))
+        .into_any_element()
+}
+
 fn timer_label(started: Instant, cx: &App) -> AnyElement {
     let t = cx.app_theme();
     let secs = started.elapsed().as_secs();
     div()
+        .flex_none()
         .font_family(t.fonts.code.clone())
-        .text_size(rems(0.75))
-        .text_color(t.muted_foreground)
-        .child(format!("{:02}:{:02}", secs / 60, secs % 60))
+        .text_size(px(12.))
+        .font_weight(t.medium())
+        .text_color(t.foreground.opacity(0.82))
+        .child(format!("{}:{:02}", secs / 60, secs % 60))
         .into_any_element()
 }
 
@@ -819,35 +938,52 @@ fn waveform_bars(levels: &[f32; BAR_COUNT], reduce_motion: bool, cx: &App) -> An
     if reduce_motion {
         let cur = levels[BAR_COUNT - 1].clamp(0.1, 1.0);
         return div()
-            .w(px(48.))
-            .h(px(6.))
+            .w(px(64.))
+            .h(px(5.))
             .rounded_full()
-            .bg(t.border)
+            .bg(t.foreground.opacity(0.12))
             .overflow_hidden()
-            .child(div().h_full().w(px(48. * cur)).bg(t.primary))
+            .child(div().h_full().w(px(64. * cur)).bg(t.primary))
             .into_any_element();
     }
+    // Center-weighted envelope so bars swell organically in the middle and taper at the ends.
+    let mid = (BAR_COUNT as f32 - 1.0) / 2.0;
     h_flex()
         .items_center()
-        .gap(px(2.))
-        .h(px(18.))
-        .children(levels.iter().map(|&lvl| {
-            let h = (4.0 + lvl * 14.0).clamp(4.0, 18.0);
+        .gap(px(2.5))
+        .h(px(22.))
+        .children(levels.iter().enumerate().map(|(i, &lvl)| {
+            let dist = ((i as f32 - mid) / mid).abs();
+            let envelope = 1.0 - 0.58 * dist * dist;
+            let amp = (lvl * envelope).clamp(0.06, 1.0);
+            let h = (3.5 + amp * 18.5).clamp(3.5, 22.0);
             div()
                 .w(px(2.5))
                 .h(px(h))
                 .rounded_full()
-                .bg(t.primary.opacity(0.45 + 0.55 * lvl))
+                .bg(t.primary.opacity(0.40 + 0.60 * amp))
         }))
         .into_any_element()
 }
 
-fn cancel_button(cx: &mut Context<VoiceOverlay>) -> AnyElement {
-    Button::new("voice-cancel-btn")
-        .ghost()
-        .xsmall()
-        .icon(IconName::X)
-        .tooltip("Cancel (Esc)")
+fn cancel_circle(cx: &mut Context<VoiceOverlay>) -> AnyElement {
+    let t = cx.app_theme();
+    div()
+        .id("voice-cancel-btn")
+        .pressable(cx)
+        .flex()
+        .items_center()
+        .justify_center()
+        .w(px(26.))
+        .h(px(26.))
+        .rounded_full()
+        .bg(t.hover.opacity(0.75))
+        .hover(|s| s.bg(t.active).text_color(t.foreground))
+        .text_color(t.muted_foreground)
+        .child(Icon::new(IconName::X).size(px(13.)))
+        .tooltip(|window, cx| {
+            gpui_kit::component::tooltip::Tooltip::new("Cancel (Esc)").build(window, cx)
+        })
         .on_click(cx.listener(|this, _, _, cx| {
             cx.stop_propagation();
             this.cancel(cx);

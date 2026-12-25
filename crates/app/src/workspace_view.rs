@@ -501,12 +501,18 @@ impl WorkspaceView {
         UiState::get(cx).left_mode
     }
 
+    #[cfg(feature = "snapshot")]
+    pub(crate) fn preview_voice_for_snapshot(&self, cx: &mut App) {
+        self.voice.update(cx, |v, cx| v.preview_for_snapshot(cx));
+    }
+
     fn left_mode_switcher(&self, cx: &mut Context<Self>) -> AnyElement {
         use gitviber_ui::state::LeftSidebarMode;
         let mode = self.effective_left_mode(cx);
         let t = cx.app_theme().clone();
         let has_news = self.terminal_news.is_some();
         let ws = self.workspace.clone();
+        let sessions = self.sessions_sidebar.clone();
         let pill = |id: &'static str, label: &'static str, target: LeftSidebarMode, dot: bool| {
             let active = mode == target;
             div()
@@ -514,20 +520,23 @@ impl WorkspaceView {
                 .pressable(cx)
                 .flex()
                 .items_center()
+                .justify_center()
                 .gap(px(5.))
                 .h(t.scaled(22.))
-                .px_2()
-                .rounded(px(5.))
-                .text_size(t.ui_text())
-                .font_weight(t.medium())
-                .text_color(if active { t.foreground } else { t.subtle })
-                .when(active, |d| d.bg(t.active))
-                .when(!active, |d| {
-                    d.hover(|s| s.bg(t.hover).text_color(t.foreground))
+                .px_2p5()
+                .rounded(px(6.))
+                .text_size(gpui_kit::rems(0.75))
+                .font_weight(if active { t.semibold() } else { t.medium() })
+                .text_color(if active {
+                    t.foreground
+                } else {
+                    t.muted_foreground
                 })
+                .when(active, |d| d.bg(t.elevated).shadow_xs())
+                .when(!active, |d| d.hover(|s| s.text_color(t.foreground)))
                 .child(label)
                 .when(dot && !active, |d| {
-                    d.child(div().w(px(6.)).h(px(6.)).rounded_full().bg(t.primary))
+                    d.child(div().w(px(5.5)).h(px(5.5)).rounded_full().bg(t.primary))
                 })
                 .on_click(cx.listener(move |this, _, window, cx| {
                     UiState::update_later(cx, |s| s.left_mode = target);
@@ -543,20 +552,16 @@ impl WorkspaceView {
             .flex_none()
             .items_center()
             .justify_between()
-            .h(t.scaled(36.))
-            .px_2()
-            .border_b_1()
-            .border_color(t.border)
+            .h(t.scaled(40.))
+            .px_2p5()
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap(px(2.))
                     .p(px(2.))
-                    .rounded(px(6.))
-                    .bg(t.background)
-                    .border_1()
-                    .border_color(t.border.opacity(0.6))
+                    .rounded(px(8.))
+                    .bg(t.hover.opacity(0.65))
                     .child(pill("left-mode-git", "Git", LeftSidebarMode::Git, false))
                     .child(pill(
                         "left-mode-sessions",
@@ -566,14 +571,35 @@ impl WorkspaceView {
                     )),
             )
             .child(
-                gpui_kit::component::button::Button::new(("hide-slot", Slot::Left as usize))
-                    .ghost()
-                    .xsmall()
-                    .icon(gpui_kit::assets::IconName::PanelLeftClose)
-                    .tooltip("Hide Sidebar")
-                    .on_click(move |_, window, cx| {
-                        ws.update(cx, |ws, cx| ws.hide(Slot::Left, window, cx))
-                    }),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .when(mode == LeftSidebarMode::Sessions, |d| {
+                        d.child(
+                            gpui_kit::component::button::Button::new("sessions-new-btn")
+                                .ghost()
+                                .xsmall()
+                                .icon(gpui_kit::assets::IconName::Plus)
+                                .tooltip("New session")
+                                .on_click(move |_, window, cx| {
+                                    sessions.update(cx, |s, cx| s.spawn_new_session(window, cx));
+                                }),
+                        )
+                    })
+                    .child(
+                        gpui_kit::component::button::Button::new((
+                            "hide-slot",
+                            Slot::Left as usize,
+                        ))
+                        .ghost()
+                        .xsmall()
+                        .icon(gpui_kit::assets::IconName::PanelLeftClose)
+                        .tooltip("Hide Sidebar")
+                        .on_click(move |_, window, cx| {
+                            ws.update(cx, |ws, cx| ws.hide(Slot::Left, window, cx))
+                        }),
+                    ),
             )
             .into_any_element()
     }
@@ -598,6 +624,7 @@ impl WorkspaceView {
             self.header_drawn[at] = active;
         }
         let t = cx.app_theme().clone();
+        let is_left = slot == Slot::Left;
         let tabs = specs.into_iter().map(|spec| {
             let is_active = active == Some(spec.id);
             let badge = self
@@ -607,34 +634,80 @@ impl WorkspaceView {
                 .and_then(|p| p.badge(cx));
             let ws = self.workspace.clone();
             let id = spec.id;
-            div()
-                .id(spec.id)
-                .pressable(cx)
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(px(6.))
-                .h(t.scaled(24.))
-                .px_2()
-                .rounded(px(4.))
-                .whitespace_nowrap()
-                .text_size(t.ui_text())
-                .font_weight(t.medium())
-                .text_color(if is_active { t.foreground } else { t.subtle })
-                .when(is_active, |d| d.bg(t.active))
-                .when(!is_active, |d| {
-                    d.hover(|s| s.bg(t.hover).text_color(t.foreground))
-                })
-                .child(spec.title.clone())
-                .when_some(badge, |d, badge| {
-                    d.child(CountBadge::new(badge).active(is_active))
-                })
-                .on_click(move |_, window, cx| {
-                    ws.update(cx, |ws, cx| {
-                        ws.show_panel(id, cx);
-                        ws.focus_slot(slot, window, cx);
+            if is_left {
+                div()
+                    .id(spec.id)
+                    .pressable(cx)
+                    .relative()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(5.))
+                    .h_full()
+                    .px_2()
+                    .whitespace_nowrap()
+                    .text_size(gpui_kit::rems(0.75))
+                    .font_weight(if is_active { t.semibold() } else { t.medium() })
+                    .text_color(if is_active {
+                        t.foreground
+                    } else {
+                        t.muted_foreground
                     })
-                })
+                    .when(!is_active, |d| d.hover(|s| s.text_color(t.foreground)))
+                    .child(spec.title.clone())
+                    .when_some(badge, |d, badge| {
+                        d.child(CountBadge::new(badge).active(is_active))
+                    })
+                    .when(is_active, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .bottom_0()
+                                .left_1p5()
+                                .right_1p5()
+                                .h(px(2.))
+                                .rounded_full()
+                                .bg(t.primary),
+                        )
+                    })
+                    .on_click(move |_, window, cx| {
+                        ws.update(cx, |ws, cx| {
+                            ws.show_panel(id, cx);
+                            ws.focus_slot(slot, window, cx);
+                        })
+                    })
+                    .into_any_element()
+            } else {
+                div()
+                    .id(spec.id)
+                    .pressable(cx)
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(6.))
+                    .h(t.scaled(24.))
+                    .px_2()
+                    .rounded(px(4.))
+                    .whitespace_nowrap()
+                    .text_size(t.ui_text())
+                    .font_weight(t.medium())
+                    .text_color(if is_active { t.foreground } else { t.subtle })
+                    .when(is_active, |d| d.bg(t.active))
+                    .when(!is_active, |d| {
+                        d.hover(|s| s.bg(t.hover).text_color(t.foreground))
+                    })
+                    .child(spec.title.clone())
+                    .when_some(badge, |d, badge| {
+                        d.child(CountBadge::new(badge).active(is_active))
+                    })
+                    .on_click(move |_, window, cx| {
+                        ws.update(cx, |ws, cx| {
+                            ws.show_panel(id, cx);
+                            ws.focus_slot(slot, window, cx);
+                        })
+                    })
+                    .into_any_element()
+            }
         });
         let (close_icon, close_title, close) = match slot {
             Slot::Left => (
@@ -655,7 +728,7 @@ impl WorkspaceView {
             .flex_none()
             .items_center()
             .justify_between()
-            .h(t.scaled(40.))
+            .h(t.scaled(if is_left { 30. } else { 40. }))
             .overflow_hidden()
             .px_2()
             .border_b_1()
@@ -666,13 +739,14 @@ impl WorkspaceView {
                     .flex()
                     .flex_1()
                     .items_center()
-                    .gap_1()
+                    .h_full()
+                    .gap(if is_left { px(2.) } else { px(4.) })
                     .min_w_0()
                     .overflow_x_scroll()
                     .track_scroll(&self.header_tabs[at])
                     .children(tabs),
             )
-            .when(slot != Slot::Left, |d| {
+            .when(!is_left, |d| {
                 d.child(
                     gpui_kit::component::button::Button::new(("hide-slot", slot as usize))
                         .ghost()

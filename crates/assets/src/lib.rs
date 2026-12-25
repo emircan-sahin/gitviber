@@ -4,5 +4,6 @@
 extern crate gpui_kit as gpui;
 
 pub mod assets;
+pub mod avatars;
 pub mod file_icon;
 pub mod fonts;

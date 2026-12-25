@@ -1,18 +1,21 @@
 //! Grokbot-inspired left sidebar listing every live terminal session (both detected AI agents
-//! and plain shell tabs) across windows, with live status dots, search, timestamps, and
-//! bidirectional inline rename synced with `TerminalPanel`.
+//! and plain shell tabs) across windows, with Nano Banana companion avatars, live status dots,
+//! search, timestamps, and bidirectional inline rename synced with `TerminalPanel`.
 
+use std::collections::HashMap;
 use std::time::Duration;
 
 use gitviber_ui::actions::terminal;
+use gitviber_ui::avatars;
 use gitviber_ui::memory::Live;
 use gitviber_ui::widgets::{Ends, Pressable as _, single_line};
 use gitviber_ui::{ActiveAppTheme as _, AppTheme};
 use gpui::{
-    AnyElement, AnyWindowHandle, App, AppContext as _, Context, Entity, FocusHandle, Focusable,
-    Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _,
-    Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Task, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, AnyWindowHandle, App, AppContext as _, Context, Entity, EntityId, FocusHandle,
+    Focusable, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
+    ParentElement as _, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Task, WeakEntity, Window, div, img, prelude::FluentBuilder as _, px,
+    rems,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -59,6 +62,7 @@ pub(super) struct SessionEntry {
     pub look: Option<Look>,
     pub since: f64,
     pub is_active: bool,
+    #[allow(dead_code)]
     pub hue: Option<Hsla>,
 }
 
@@ -69,11 +73,13 @@ struct SidebarRename {
     _events: Subscription,
 }
 
-/// Calm, dark, Grokbot-inspired Sessions list mounted inside the left sidebar.
+/// Calm, airy, Grokbot-inspired Sessions list mounted inside the left sidebar.
 pub struct SessionsSidebar {
     search: Entity<InputState>,
     rename: Option<SidebarRename>,
-    selected: Option<(gpui::EntityId, u64)>,
+    selected: Option<(EntityId, u64)>,
+    /// Per-session avatar index overrides (clicking a session's avatar cycles buddies).
+    avatar_overrides: HashMap<(EntityId, u64), usize>,
     focus: FocusHandle,
     scroll: ScrollHandle,
     _tick: Task<()>,
@@ -85,7 +91,7 @@ impl SessionsSidebar {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.default_global::<SessionNews>();
         cx.default_global::<AgentNews>();
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search sessions..."));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
         let search_sub = cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -105,6 +111,7 @@ impl SessionsSidebar {
             search,
             rename: None,
             selected: None,
+            avatar_overrides: HashMap::new(),
             focus: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
             _tick: tick,
@@ -148,6 +155,23 @@ impl SessionsSidebar {
             }
         }
         out
+    }
+
+    fn avatar_index(&self, entry: &SessionEntry) -> usize {
+        let key = (entry.panel.entity_id(), entry.group_id);
+        self.avatar_overrides.get(&key).copied().unwrap_or_else(|| {
+            avatars::index_for_agent(entry.agent_name.as_deref(), entry.group_id)
+        })
+    }
+
+    fn cycle_avatar(&mut self, key: (EntityId, u64), current: usize, cx: &mut Context<Self>) {
+        // Bound map size in case many transient sessions come and go over a long run.
+        if self.avatar_overrides.len() > 256 {
+            self.avatar_overrides.clear();
+        }
+        self.avatar_overrides
+            .insert(key, (current + 1) % avatars::ALL.len());
+        cx.notify();
     }
 
     fn start_rename(
@@ -299,9 +323,8 @@ impl SessionsSidebar {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = cx.app_theme().clone();
-        let is_selected = self
-            .selected
-            .is_some_and(|(eid, gid)| eid == entry.panel.entity_id() && gid == entry.group_id);
+        let key = (entry.panel.entity_id(), entry.group_id);
+        let is_selected = self.selected == Some(key);
         let highlighted = entry.is_active || is_selected;
         let renaming_input = self
             .rename
@@ -311,20 +334,12 @@ impl SessionsSidebar {
             })
             .map(|r| r.input.clone());
 
-        let accent = entry.hue.unwrap_or(if entry.agent_name.is_some() {
-            t.primary
-        } else {
-            t.subtle
-        });
-        let avatar_bg = accent.opacity(if highlighted { 0.24 } else { 0.14 });
-        let icon_name = if entry.agent_name.is_some() {
-            IconName::Bot
-        } else {
-            IconName::SquareTerminal
-        };
+        let avatar_idx = self.avatar_index(&entry);
+        let avatar_path = avatars::path(avatar_idx);
         let time_label = format_age(now, entry.since);
         let group_id = entry.group_id;
         let row_group: SharedString = format!("session-row-{index}-{group_id}").into();
+        let unread_attention = entry.look.is_some() && !entry.is_active;
 
         let entry_click = entry.clone();
         let entry_rename = entry.clone();
@@ -332,28 +347,38 @@ impl SessionsSidebar {
         let title_for_rename = entry.title.clone();
         let panel_for_rename = entry.panel.clone();
 
+        let dot_halo = if highlighted {
+            t.active
+        } else {
+            t.chrome(t.panel)
+        };
+
         let avatar = div()
+            .id(("session-avatar", group_id))
+            .pressable(cx)
             .relative()
-            .flex()
             .flex_none()
-            .items_center()
-            .justify_center()
-            .w(px(30.))
-            .h(px(30.))
-            .rounded(px(9.))
-            .bg(avatar_bg)
-            .border_1()
-            .border_color(accent.opacity(if highlighted { 0.45 } else { 0.22 }))
-            .child(Icon::new(icon_name).size(px(15.)).text_color(accent))
+            .w(px(34.))
+            .h(px(34.))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.cycle_avatar(key, avatar_idx, cx);
+            }))
+            .tooltip(|window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new("Click to switch avatar")
+                    .build(window, cx)
+            })
+            .child(img(SharedString::new_static(avatar_path)).size_full())
             .when_some(entry.look, |d, look| {
                 d.child(
                     div()
                         .absolute()
-                        .bottom(px(-2.))
-                        .right(px(-2.))
-                        .p(px(1.5))
+                        .bottom(px(-1.))
+                        .right(px(-1.))
+                        .p(px(2.))
                         .rounded_full()
-                        .bg(t.chrome(t.panel))
+                        .bg(dot_halo)
                         .child(look_dot(look, cx)),
                 )
             });
@@ -361,7 +386,8 @@ impl SessionsSidebar {
         let title_el = match renaming_input {
             Some(input) => div()
                 .id(("session-rename", group_id))
-                .w_full()
+                .flex_1()
+                .min_w_0()
                 .cursor_text()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(|_, _, cx| cx.stop_propagation())
@@ -375,38 +401,47 @@ impl SessionsSidebar {
                 .child(Input::new(&input).xsmall())
                 .into_any_element(),
             None => div()
+                .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_size(t.ui_text())
-                .font_weight(if highlighted || entry.look.is_some() {
-                    t.medium()
+                .text_size(rems(0.8125))
+                .font_weight(if highlighted || unread_attention {
+                    t.semibold()
                 } else {
-                    t.fonts.ui_weight
+                    t.medium()
                 })
                 .text_color(if highlighted {
                     t.foreground
                 } else {
-                    t.foreground.opacity(0.88)
+                    t.foreground.opacity(0.92)
                 })
                 .child(single_line(&entry.title))
                 .into_any_element(),
         };
 
-        let right_meta = h_flex()
+        let right_slot = h_flex()
             .flex_none()
             .items_center()
-            .gap(px(2.))
+            .gap(px(4.))
             .child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(t.muted_foreground)
+                h_flex()
+                    .items_center()
+                    .gap(px(5.))
                     .group_hover(row_group.clone(), |s| s.invisible().w(px(0.)))
-                    .child(time_label),
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(t.muted_foreground.opacity(0.75))
+                            .child(time_label),
+                    )
+                    .when(unread_attention, |d| {
+                        d.child(div().w(px(7.)).h(px(7.)).rounded_full().bg(t.primary))
+                    }),
             )
             .child(
                 h_flex()
                     .items_center()
-                    .gap(px(2.))
+                    .gap(px(1.))
                     .invisible()
                     .group_hover(row_group.clone(), |s| s.visible())
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -447,19 +482,13 @@ impl SessionsSidebar {
             .pressable(cx)
             .flex()
             .items_center()
-            .gap_2p5()
+            .gap_3()
             .px_2p5()
             .py_2()
-            .mx_1p5()
-            .rounded(px(8.))
-            .border_1()
-            .border_color(if highlighted {
-                t.border_strong.opacity(0.6)
-            } else {
-                gpui::transparent_black()
-            })
-            .when(highlighted, |d| d.bg(t.active))
-            .when(!highlighted, |d| d.hover(|s| s.bg(t.hover)))
+            .mx_2()
+            .rounded(px(10.))
+            .when(highlighted, |d| d.bg(t.active.opacity(0.88)))
+            .when(!highlighted, |d| d.hover(|s| s.bg(t.hover.opacity(0.65))))
             .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
                 if e.click_count() >= 2 {
                     this.start_rename(
@@ -478,18 +507,24 @@ impl SessionsSidebar {
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .gap(px(1.))
-                    .child(title_el)
+                    .gap(px(2.))
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_1p5()
+                            .child(title_el)
+                            .child(right_slot),
+                    )
                     .child(
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(11.5))
-                            .text_color(t.muted_foreground)
+                            .text_size(px(12.))
+                            .text_color(t.muted_foreground.opacity(0.82))
                             .child(single_line(&entry.subtitle)),
                     ),
             )
-            .child(right_meta)
             .into_any_element()
     }
 }
@@ -512,32 +547,58 @@ impl Render for SessionsSidebar {
                 .flex_1()
                 .items_center()
                 .justify_center()
-                .gap_2()
-                .px_4()
+                .gap_3()
+                .px_5()
                 .text_center()
                 .child(
-                    Icon::new(IconName::SquareTerminal)
-                        .size(px(22.))
-                        .text_color(t.muted_foreground.opacity(0.6)),
+                    img(SharedString::new_static(avatars::COBALT))
+                        .w(px(58.))
+                        .h(px(58.)),
                 )
                 .child(
-                    div()
-                        .text_size(t.ui_text())
-                        .font_weight(t.medium())
-                        .text_color(t.muted_foreground)
-                        .child(if has_query {
-                            "No matching sessions"
-                        } else {
-                            "No active sessions"
-                        }),
+                    v_flex()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_size(rems(0.84))
+                                .font_weight(t.semibold())
+                                .text_color(t.foreground.opacity(0.9))
+                                .child(if has_query {
+                                    "No matching sessions"
+                                } else {
+                                    "No sessions yet"
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(t.muted_foreground.opacity(0.8))
+                                .child(if has_query {
+                                    "Try another name or clear your search."
+                                } else {
+                                    "Start a terminal or AI agent session."
+                                }),
+                        ),
                 )
                 .when(!has_query, |d| {
                     d.child(
-                        Button::new("sessions-empty-new")
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::Plus)
-                            .label("New Session")
+                        div()
+                            .id("sessions-empty-new")
+                            .pressable(cx)
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .h(px(30.))
+                            .px_3p5()
+                            .rounded_full()
+                            .bg(t.hover)
+                            .hover(|s| s.bg(t.active))
+                            .text_size(rems(0.78))
+                            .font_weight(t.medium())
+                            .text_color(t.foreground)
+                            .child(Icon::new(IconName::Plus).xsmall())
+                            .child("New Session")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.spawn_new_session(window, cx);
                             })),
@@ -556,7 +617,7 @@ impl Render for SessionsSidebar {
                 .min_h_0()
                 .overflow_y_scroll()
                 .track_scroll(&self.scroll)
-                .py_1()
+                .pb_2()
                 .flex()
                 .flex_col()
                 .gap(px(2.))
@@ -587,30 +648,30 @@ impl Render for SessionsSidebar {
                 }
             }))
             .child(
-                h_flex()
-                    .flex_none()
-                    .items_center()
-                    .gap_1p5()
-                    .px_2()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(t.border.opacity(0.6))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Input::new(&self.search).xsmall()),
-                    )
-                    .child(
-                        Button::new("sessions-new-btn")
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::Plus)
-                            .tooltip("New terminal session")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.spawn_new_session(window, cx);
-                            })),
-                    ),
+                div().flex_none().px_2p5().pt_0p5().pb_2().child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .h(px(30.))
+                        .px_2()
+                        .rounded(px(8.))
+                        .bg(t.hover.opacity(0.6))
+                        .border_1()
+                        .border_color(t.border.opacity(0.35))
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                Input::new(&self.search)
+                                    .xsmall()
+                                    .appearance(false)
+                                    .cleanable(true)
+                                    .prefix(
+                                        Icon::new(IconName::Search)
+                                            .size(px(13.))
+                                            .text_color(t.muted_foreground.opacity(0.8)),
+                                    ),
+                            ),
+                        ),
+                ),
             )
             .child(body)
     }

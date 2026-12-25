@@ -6,7 +6,7 @@ use std::borrow::Cow;
 
 use gpui_kit::{AssetSource, Result, SharedString};
 
-use crate::file_icon;
+use crate::{avatars, file_icon};
 
 pub struct Assets;
 
@@ -152,6 +152,9 @@ gpui_kit::assets::icon_assets!(
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
+        if let Some(bytes) = avatars::png(path) {
+            return Ok(Some(Cow::Borrowed(bytes)));
+        }
         if let Some(bytes) = file_icon::svg(path) {
             return Ok(Some(Cow::Borrowed(bytes)));
         }
@@ -165,7 +168,8 @@ impl AssetSource for Assets {
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
-        let mut out = file_icon::list(path);
+        let mut out = avatars::list(path);
+        out.extend(file_icon::list(path));
         out.extend(AppIcons.list(path)?);
         out.extend(gpui_kit::assets::Assets.list(path)?);
         Ok(out)
