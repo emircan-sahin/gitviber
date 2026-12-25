@@ -66,6 +66,7 @@ fn first_folder(candidates: Vec<PathBuf>) -> Option<PathBuf> {
 
 /// Everything before the first window: the UI layer, core, the app's commands and placeholders.
 pub fn init(cx: &mut App) {
+    gitviber_core::api::app::set_build_commit(env!("GITVIBER_COMMIT"));
     // On the first launch the old app's data goes into the files the stores load from here on.
     gitviber_ui::legacy::import_once();
     gitviber_ui::init(cx);

@@ -2377,6 +2377,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "gitviber-assets"
+version = "0.1.39"
+dependencies = [
+ "gpui-kit",
+]
+
+[[package]]
 name = "gitviber-browser"
 version = "0.1.39"
 dependencies = [
@@ -2615,6 +2622,7 @@ dependencies = [
  "block2 0.6.2",
  "chrono",
  "futures",
+ "gitviber-assets",
  "gitviber-core",
  "gpui-kit",
  "gpui-pre",

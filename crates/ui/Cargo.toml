@@ -11,6 +11,7 @@ repository.workspace = true
 name = "gitviber_ui"
 
 [dependencies]
+gitviber-assets = { path = "../assets" }
 gitviber-core = { path = "../core" }
 gpui-kit.workspace = true
 futures.workspace = true
