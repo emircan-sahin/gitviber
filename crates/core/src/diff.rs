@@ -34,8 +34,10 @@ fn row(tag: ChangeTag, old: Option<usize>, new: Option<usize>, e: Vec<[u32; 2]>)
     }
 }
 
-// Word refinement is quadratic-ish; past this a replaced block is shown without emphasis.
+// Word refinement is quadratic-ish; past either limit a replaced block is shown without emphasis
+// (the byte cap protects against single-line minified JS/CSS/JSON bundles).
 const MAX_INLINE_CELLS: usize = 20_000;
+const MAX_INLINE_BYTES: usize = 16 * 1024;
 
 /// Length in UTF-16 units, the offsets JS strings use.
 fn utf16(s: &str) -> u32 {
@@ -67,10 +69,23 @@ pub fn rows(old: &str, new: &str, ws: WhitespaceMode) -> (Vec<Row>, bool) {
     let mut out = Vec::new();
     for op in diff.ops() {
         if let DiffOp::Replace {
-            old_len, new_len, ..
+            old_index,
+            old_len,
+            new_index,
+            new_len,
         } = *op
         {
-            if old_len * new_len <= MAX_INLINE_CELLS {
+            let old_bytes: usize = (old_index..old_index + old_len)
+                .filter_map(|i| diff.old_slice(i))
+                .map(str::len)
+                .sum();
+            let new_bytes: usize = (new_index..new_index + new_len)
+                .filter_map(|i| diff.new_slice(i))
+                .map(str::len)
+                .sum();
+            if old_len * new_len <= MAX_INLINE_CELLS
+                && old_bytes.saturating_add(new_bytes) <= MAX_INLINE_BYTES
+            {
                 for change in diff.iter_inline_changes_with_options(op, opts) {
                     let mut ranges: Vec<[u32; 2]> = Vec::new();
                     let mut offset = 0u32;

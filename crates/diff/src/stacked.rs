@@ -1164,7 +1164,7 @@ impl StackedDiff {
                         m,
                     ))
                     .on_mouse_move(cx.listener(move |this, _: &MouseMoveEvent, _, cx| {
-                        if this.hover != Some((f, ix)) {
+                        if this.notes && this.hover != Some((f, ix)) {
                             this.hover = Some((f, ix));
                             cx.notify();
                         }

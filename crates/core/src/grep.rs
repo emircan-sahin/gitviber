@@ -125,10 +125,23 @@ fn split_outside_braces(s: &str) -> Vec<&str> {
     out
 }
 
+/// Hard cap on brace expansion results so nested patterns like `{a,b}`×20 cannot OOM.
+const MAX_BRACE_EXPANSIONS: usize = 256;
+
 /// `src/*.{ts,tsx}` → `src/*.ts`, `src/*.tsx`; nested and several groups too. An unclosed `{` stays as it is.
 fn expand_braces(g: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    expand_braces_bounded(g, &mut out);
+    out
+}
+
+fn expand_braces_bounded(g: &str, out: &mut Vec<String>) {
+    if out.len() >= MAX_BRACE_EXPANSIONS {
+        return;
+    }
     let Some(open) = g.find('{') else {
-        return vec![g.to_string()];
+        out.push(g.to_string());
+        return;
     };
     let mut depth = 0;
     let close = g[open..].char_indices().find_map(|(i, c)| {
@@ -140,13 +153,16 @@ fn expand_braces(g: &str) -> Vec<String> {
         (depth == 0).then_some(open + i)
     });
     let Some(close) = close else {
-        return vec![g.to_string()];
+        out.push(g.to_string());
+        return;
     };
     let (head, tail) = (&g[..open], &g[close + 1..]);
-    split_outside_braces(&g[open + 1..close])
-        .into_iter()
-        .flat_map(|alt| expand_braces(&format!("{head}{alt}{tail}")))
-        .collect()
+    for alt in split_outside_braces(&g[open + 1..close]) {
+        if out.len() >= MAX_BRACE_EXPANSIONS {
+            break;
+        }
+        expand_braces_bounded(&format!("{head}{alt}{tail}"), out);
+    }
 }
 
 const STOP_NONE: u8 = 0;
@@ -208,18 +224,23 @@ pub(crate) fn run(root: &Path, q: &Query, id: u64, pcre: bool) -> Result<Found, 
     // Stopped by a newer search, the clock, or enough hits: git is killed, its pipe ends.
     let child = Arc::new(Mutex::new(child));
     let stop = Arc::new(AtomicU8::new(STOP_NONE));
-    let done = Arc::new(AtomicU8::new(0));
+    let done = Arc::new((Mutex::new(false), std::sync::Condvar::new()));
     let watch = {
         let (child, stop, done) = (child.clone(), stop.clone(), done.clone());
         let start = Instant::now();
         std::thread::spawn(move || {
-            while done.load(Ordering::SeqCst) == 0 {
+            let (lock, cv) = &*done;
+            let mut finished = lock.lock().unwrap_or_else(|e| e.into_inner());
+            while !*finished {
                 let why = if LATEST.load(Ordering::SeqCst) != id {
                     STOP_CANCELLED
                 } else if start.elapsed() > TIMEOUT {
                     STOP_TIMEOUT
                 } else {
-                    std::thread::sleep(Duration::from_millis(20));
+                    let (g, _) = cv
+                        .wait_timeout(finished, Duration::from_millis(20))
+                        .unwrap_or_else(|e| e.into_inner());
+                    finished = g;
                     continue;
                 };
                 stop.store(why, Ordering::SeqCst);
@@ -250,7 +271,11 @@ pub(crate) fn run(root: &Path, q: &Query, id: u64, pcre: bool) -> Result<Found, 
             break;
         }
     }
-    done.store(1, Ordering::SeqCst);
+    {
+        let (lock, cv) = &*done;
+        *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        cv.notify_one();
+    }
     let _ = watch.join();
     let status = child.lock().unwrap().wait().map_err(|e| e.to_string())?;
     let stderr = err.join().unwrap_or_default();

@@ -120,13 +120,23 @@ fn covered(p: &Painted, window: &Window) -> bool {
     if cfg!(target_os = "linux") {
         return false;
     }
-    const STEP: f32 = 24.;
+    // Any menu, popover, dialog, or tooltip covering the page is at least ~64 px wide; checking
+    // the center and four corners first short-circuits dialogs/dropdowns in 1-5 probes.
+    const STEP: f32 = 64.;
     let b = p.bounds;
     let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
-    // Fast-path: check center first so centered modals/dialogs short-circuit in 1 probe.
-    let center = point(b.origin.x + px(w * 0.5), b.origin.y + px(h * 0.5));
-    if !p.hitbox.is_hovered_at(center, window) {
-        return true;
+    let fast_pts = [
+        (w * 0.5, h * 0.5),
+        (1., 1.),
+        ((w - 1.).max(1.), 1.),
+        (1., (h - 1.).max(1.)),
+        ((w - 1.).max(1.), (h - 1.).max(1.)),
+    ];
+    for (fx, fy) in fast_pts {
+        let at = point(b.origin.x + px(fx), b.origin.y + px(fy));
+        if !p.hitbox.is_hovered_at(at, window) {
+            return true;
+        }
     }
     let cols = ((w / STEP).ceil() as usize).max(1);
     let rows = ((h / STEP).ceil() as usize).max(1);

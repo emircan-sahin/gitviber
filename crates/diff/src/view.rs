@@ -1256,7 +1256,8 @@ impl DiffView {
 
     fn moved(&mut self, ix: usize, column: Column, e: &MouseMoveEvent, cx: &mut Context<Self>) {
         let hover = self.change_of_item(ix);
-        let mut changed = hover != self.hover || Some(ix) != self.hover_item;
+        // `hover_item` only drives the inline note `+` button, so ignore row crossings when notes are off.
+        let mut changed = hover != self.hover || (self.notes && Some(ix) != self.hover_item);
         self.hover = hover;
         self.hover_item = Some(ix);
         if self.dragging

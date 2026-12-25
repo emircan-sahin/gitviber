@@ -129,7 +129,42 @@ fn in_nested_repo(root: &Path, path: &Path) -> bool {
 /// A nested repo has a `.git` dir, a linked worktree a `.git` file pointing at
 /// `<repo>/.git/worktrees/<name>`. A submodule's points into `.git/modules/`: it is part of
 /// this repo, and edits in it are ours to show.
+/// Memoized briefly per directory (2 s TTL, bounded at 4,096 entries) so build/target bursts do
+/// not hammer `metadata(dir/.git)` inside FSEvents' callback.
 fn is_untracked_repo_root(dir: &Path) -> bool {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+
+    const TTL: Duration = Duration::from_secs(2);
+    const MAX_ENTRIES: usize = 4_096;
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, (Instant, bool)>>> = OnceLock::new();
+
+    let now = Instant::now();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let cached = cache
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(dir)
+        .copied();
+    if let Some((at, is_repo)) = cached {
+        if now.saturating_duration_since(at) < TTL {
+            return is_repo;
+        }
+    }
+
+    let is_repo = probe_untracked_repo_root(dir);
+    let mut map = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if map.len() >= MAX_ENTRIES {
+        map.retain(|_, (at, _)| now.saturating_duration_since(*at) < TTL);
+        if map.len() >= MAX_ENTRIES {
+            map.clear();
+        }
+    }
+    map.insert(dir.to_path_buf(), (now, is_repo));
+    is_repo
+}
+
+fn probe_untracked_repo_root(dir: &Path) -> bool {
     let git = dir.join(".git");
     let Ok(meta) = std::fs::metadata(&git) else {
         return false;

@@ -1789,25 +1789,11 @@ fn next_drop(
 
 /// The colored lines of one row: lanes passing by, ending at the dot, and leaving it for its
 /// parents. `lit`: the hovered row's branches, which stay bright while the others dim.
+/// Uses the 6-entry theme palette directly in O(1) instead of allocating `0..=max_branch_id`.
 fn graph_lines(row: GraphRow, lit: Option<Vec<usize>>, t: &AppTheme) -> impl IntoElement {
-    let colors: Vec<Hsla> = (0..=row
-        .through
-        .iter()
-        .chain(&row.into)
-        .chain(&row.out)
-        .map(|l| l.id)
-        .max()
-        .unwrap_or(0)
-        .max(row.id))
-        .map(|id| {
-            let c = lane_color(id, t);
-            if lit.as_ref().is_some_and(|l| !l.contains(&id)) {
-                c.opacity(0.25)
-            } else {
-                c
-            }
-        })
-        .collect();
+    let palette = [
+        t.subtle, t.renamed, t.modified, t.primary, t.conflict, t.added,
+    ];
     let width = LANE_X + (lanes_of(&row) as f32 - 1.) * LANE + LANE / 2.;
     let dot_offset = dot_y(t);
     let bend_offset = dot_offset + 10.;
@@ -1820,7 +1806,18 @@ fn graph_lines(row: GraphRow, lit: Option<Vec<usize>>, t: &AppTheme) -> impl Int
             let lx = |col: usize| x0 + px(LANE_X + lane_of(col) as f32 * LANE);
             let x = lx(row.col);
             let shown = |l: &Lane| l.col < MAX_LANES || l.col == row.col;
-            let color = |l: &Lane| colors.get(l.id).copied().unwrap_or(colors[0]);
+            let color = |l: &Lane| {
+                let c = if l.id == 0 {
+                    palette[0]
+                } else {
+                    palette[1 + (l.id - 1) % 5]
+                };
+                if lit.as_ref().is_some_and(|ids| !ids.contains(&l.id)) {
+                    c.opacity(0.25)
+                } else {
+                    c
+                }
+            };
             let vline = |window: &mut Window, at: Pixels, from: Pixels, to: Pixels, c: Hsla| {
                 window.paint_quad(fill(
                     Bounds::new(point(at - px(0.5), from), size(px(1.), to - from)),
