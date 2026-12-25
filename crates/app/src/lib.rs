@@ -138,13 +138,21 @@ fn snapshot_root(window: &mut gpui_kit::Window, cx: &mut App) -> gpui_kit::AnyVi
     }
     let view = workspace_view::main_view(project_to_open(cx), window, cx);
     if !open.is_empty() {
-        window.defer(cx, move |window, cx| snapshot_open(&open, window, cx));
+        let view_for_open = view.clone();
+        window.defer(cx, move |window, cx| {
+            snapshot_open(&open, &view_for_open, window, cx)
+        });
     }
     view.into()
 }
 
 #[cfg(feature = "snapshot")]
-fn snapshot_open(what: &str, window: &mut gpui_kit::Window, cx: &mut App) {
+fn snapshot_open(
+    what: &str,
+    view: &gpui_kit::Entity<workspace_view::WorkspaceView>,
+    window: &mut gpui_kit::Window,
+    cx: &mut App,
+) {
     let Some(ws) = gitviber_ui::Workspace::for_window(window, cx) else {
         return;
     };
@@ -155,6 +163,13 @@ fn snapshot_open(what: &str, window: &mut gpui_kit::Window, cx: &mut App) {
             Box::new(gitviber_ui::actions::workbench::ShortcutOverlay),
             cx,
         ),
+        "sessions" => {
+            window.dispatch_action(Box::new(gitviber_ui::actions::view::Sessions), cx);
+        }
+        "voice" => {
+            window.dispatch_action(Box::new(gitviber_ui::actions::view::Sessions), cx);
+            view.update(cx, |v, cx| v.preview_voice_for_snapshot(cx));
+        }
         "about" | "licenses" | "clone" => open_dialog(what, window, cx),
         other => eprintln!("gitviber: nothing to open for GITVIBER_SNAPSHOT_OPEN={other}"),
     }
