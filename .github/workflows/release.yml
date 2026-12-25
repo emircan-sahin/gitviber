@@ -118,7 +118,7 @@ jobs:
           wait
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends libgtk-3-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev \
-            libxcb1-dev libwayland-dev libfontconfig-dev libfreetype-dev dpkg-dev rpm squashfs-tools
+            libxcb1-dev libwayland-dev libfontconfig-dev libfreetype-dev libasound2-dev dpkg-dev rpm squashfs-tools
 
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable, 2026-09-03
         with:

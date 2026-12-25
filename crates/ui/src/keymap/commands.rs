@@ -28,7 +28,7 @@ workbench: [ShowCommands, QuickOpen, OpenChange, OpenSettings, ShortcutOverlay],
     window: [Minimize, Zoom, ToggleFullScreen, BringAllToFront],
     repo: [Refresh],
     tab: [Close, Goto1, Goto2, Goto3, Goto4, Goto5, Goto6, CloseOthers, CloseLeft, CloseRight, CloseAll, ReopenClosed, Goto7, Goto8, Last, Next, Prev, MoveLeft, MoveRight, SplitRight, SplitDown, MoveToPrimary, SwapSplits, PopOut],
-    view: [Changes, History, Pulls, Issues, ToggleGitPanel, ToggleExplorer, FocusGitPanel, FocusCode, ShowExplorer, FocusNextPanel, FocusPrevPanel, ZoomIn, ZoomOut, ZoomReset],
+    view: [Changes, History, Pulls, Issues, Sessions, ToggleGitPanel, ToggleExplorer, FocusGitPanel, FocusCode, ShowExplorer, FocusNextPanel, FocusPrevPanel, ZoomIn, ZoomOut, ZoomReset],
     history: [Search, Find],
     changes: [FocusMessage],
     review: [NextFile, PrevFile, ToggleViewed, Branch, GuideUncommitted, OpenAll, OpenAllStaged, OpenAllBranch, OpenAllCommit, OpenAllComparison, AddNote, CopyNotes, SendNotes],
@@ -38,6 +38,7 @@ workbench: [ShowCommands, QuickOpen, OpenChange, OpenSettings, ShortcutOverlay],
     media: [ZoomIn, ZoomOut, Fit],
     markdown: [ZoomIn, ZoomOut, ZoomReset],
     terminal: [Toggle, Focus, NewInProject, ShowAgents, ResumeConversation, New, Split, SplitDown, Clear, Close, PrevPane, NextPane, FocusLeft, FocusRight, FocusUp, FocusDown, ToggleMaximize, ZoomPane, EqualizePanes, RenamePane, FontZoomIn, FontZoomOut, FontZoomReset, PrevCommand, NextCommand, Hints, FocusTabs, DockBottom, DockRight, DockLeft, PopOut, PopOutPane, MovePaneToNewTab],
+    voice: [Toggle, Cancel],
     browser: [Open, FocusAddress, Reload, Back, Forward, Inspect, Pick, ToggleDevice, ClearData, Find, FindNext, FindPrev, ZoomIn, ZoomOut, ZoomReset, ToggleReader],
     explorer: [Rename, Delete],
     git: [SwitchBranch, NewBranch, CompareBranches, SwitchWorktree, NewWorktree, Fetch, Pull, Push, Sync, ApplyPatch, Undo, Redo, ToggleStage, Discard, Commit, RenameBranch, SelectAllChanges, CreateTag, SuggestMessage, Continue, Abort, Skip, Stash, PopStash, CommitAndPush, ToggleAmend],
@@ -122,6 +123,7 @@ pub static COMMANDS: &[Command] = &[
     cmd::<view::History>("view.history", "Focus History", View, &["ctrl+2"]).other(&["alt+2"]),
     cmd::<view::Pulls>("view.pulls", "Focus Pull Requests", View, &["ctrl+3"]).other(&["alt+3"]),
     cmd::<view::Issues>("view.issues", "Focus Issues", View, &["ctrl+4"]).other(&["alt+4"]),
+    cmd::<view::Sessions>("view.sessions", "Focus Sessions", View, &["ctrl+5"]).other(&["alt+5"]),
     // ⌘F is Find, which searches the history list too while focus is there.
     cmd::<history::Search>("history.search", "Search History", View, &["alt+cmd+f"]),
     cmd::<view::ToggleGitPanel>("view.toggleGitPanel", "Toggle Git Panel", View, &["cmd+b"]),
@@ -565,12 +567,12 @@ pub static COMMANDS: &[Command] = &[
     ),
     cmd::<terminal::RenamePane>(
         "terminal.renamePane",
-        "Rename Terminal Pane",
+        "Rename Terminal",
         Terminal,
         &["cmd+r"],
     )
-    .other(&[])
-    .local("Terminal"),
+    .other(&["f2"])
+    .local("Terminal || TabStrip || SessionsSidebar"),
     // The window's zoom keys size the terminal's font while it has focus, as in terminal apps.
     cmd::<terminal::FontZoomIn>(
         "terminal.fontZoomIn",
@@ -628,6 +630,16 @@ pub static COMMANDS: &[Command] = &[
     )
     .other(&[])
     .local("Terminal"),
+    // Voice dictation: in-app shortcut (⌥⌘V on macOS, Ctrl+Alt+V elsewhere; macOS also supports
+    // single Left ⌘ tap in Settings → Voice).
+    cmd::<voice::Toggle>(
+        "voice.toggle",
+        "Toggle Voice Dictation",
+        General,
+        &["alt+cmd+v"],
+    )
+    .no_repeat(),
+    cmd::<voice::Cancel>("voice.cancel", "Cancel Voice Dictation", General, &[]).no_repeat(),
     // A browser tab (features/browser), new each time; in it ⌘L, ⌘R, ⌘[ and ⌘] are a browser's, as typed in its page too.
     cmd::<browser::Open>("browser.open", "Open Browser", Browser, &["shift+cmd+b"]),
     cmd::<browser::FocusAddress>(

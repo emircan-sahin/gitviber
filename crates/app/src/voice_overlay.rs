@@ -1,0 +1,873 @@
+//! Floating bottom Voice Dictation HUD (`deferred`, non-focus-stealing, non-occluding),
+//! cross-platform hotkey coordination (macOS local `NSEvent` Left/Right Command monitor + Linux
+//! `ModifiersChanged`/chord), and direct safe terminal injection.
+
+#[cfg(target_os = "macos")]
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use gitviber_ui::memory::Live;
+use gitviber_ui::settings::{
+    VoiceModelSetting, VoiceModifierSetting, VoiceStyleSetting, VoiceTriggerSetting,
+};
+use gitviber_ui::widgets::{Pressable as _, single_line};
+use gitviber_ui::{ActiveAppTheme as _, Settings, store};
+#[cfg(target_os = "macos")]
+use gitviber_voice::LocalKeyEvent;
+use gitviber_voice::{
+    DEFAULT_MAX_DURATION, HotkeyAction, MicPermission, ModifierKey, ModifierTapMachine,
+    TranscribeOptions, TranscriptionStyle, TriggerMode, VoiceEvent, VoiceModel, VoiceSession,
+    load_api_key, mic_permission, sanitize_for_terminal,
+};
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
+use gpui_kit::{
+    AnyElement, App, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement,
+    ModifiersChangedEvent, MouseButton, ParentElement as _, Render,
+    StatefulInteractiveElement as _, Styled as _, Task, Window, deferred, div,
+    prelude::FluentBuilder as _, px, rems,
+};
+
+use crate::settings_window::{self, Section};
+
+const BAR_COUNT: usize = 12;
+
+enum Phase {
+    Idle,
+    Connecting {
+        started: Instant,
+    },
+    Listening {
+        started: Instant,
+        levels: [f32; BAR_COUNT],
+        interim: String,
+        segments: Vec<String>,
+    },
+    Finalizing {
+        started: Instant,
+        preview: String,
+    },
+    Inserted {
+        preview: String,
+        until: Instant,
+    },
+    TranscriptReady {
+        text: String,
+    },
+    Error {
+        message: String,
+        open_settings: bool,
+    },
+}
+
+/// Manages active voice dictation, in-app modifier-tap recognition, and the floating bottom pill.
+pub struct VoiceOverlay {
+    phase: Phase,
+    session: Option<VoiceSession>,
+    tap: ModifierTapMachine,
+    /// Polls active recording events at ~30 Hz (None while idle).
+    poll_task: Option<Task<()>>,
+    /// Polls macOS local modifier monitor events lightly while voice is enabled.
+    #[cfg(target_os = "macos")]
+    _monitor: Option<gitviber_voice::hotkey::macos::LocalMonitor>,
+    #[cfg(target_os = "macos")]
+    monitor_rx: Option<mpsc::Receiver<LocalKeyEvent>>,
+    #[cfg(target_os = "macos")]
+    _monitor_task: Option<Task<()>>,
+    /// Hold-to-talk check task on non-macOS when a modifier is held.
+    #[cfg(not(target_os = "macos"))]
+    hold_task: Option<Task<()>>,
+    _live: Live,
+}
+
+impl VoiceOverlay {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        #[cfg(target_os = "macos")]
+        let (monitor, monitor_rx, monitor_task) = {
+            let (tx, rx) = mpsc::sync_channel::<LocalKeyEvent>(64);
+            let mon = gitviber_voice::hotkey::macos::LocalMonitor::install(tx);
+            let task = mon.as_ref().map(|_| {
+                cx.spawn_in(window, async move |this, cx| {
+                    loop {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(25))
+                            .await;
+                        let ok = this.update_in(cx, |this, window, cx| {
+                            this.drain_macos_monitor(window, cx);
+                        });
+                        if ok.is_err() {
+                            break;
+                        }
+                    }
+                })
+            });
+            (mon, Some(rx), task)
+        };
+        #[cfg(not(target_os = "macos"))]
+        let _ = (window, cx);
+
+        Self {
+            phase: Phase::Idle,
+            session: None,
+            tap: ModifierTapMachine::new(),
+            poll_task: None,
+            #[cfg(target_os = "macos")]
+            _monitor: monitor,
+            #[cfg(target_os = "macos")]
+            monitor_rx,
+            #[cfg(target_os = "macos")]
+            _monitor_task: monitor_task,
+            #[cfg(not(target_os = "macos"))]
+            hold_task: None,
+            _live: Live::new("VoiceOverlay"),
+        }
+    }
+
+    /// True while connecting, listening, or finalizing — used by `ShortcutOverlay` to avoid
+    /// flashing the hold-⌘ cheat sheet while stopping dictation with ⌘.
+    pub fn is_active(&self) -> bool {
+        matches!(
+            self.phase,
+            Phase::Connecting { .. } | Phase::Listening { .. } | Phase::Finalizing { .. }
+        )
+    }
+
+    /// True while the bottom widget is visible on screen (including errors / copyable transcript).
+    pub fn is_visible(&self) -> bool {
+        !matches!(self.phase, Phase::Idle)
+    }
+
+    /// Cancels recording or dismisses an error/result banner cleanly. Returns `true` if handled.
+    pub fn handle_escape(&mut self, cx: &mut Context<Self>) -> bool {
+        if matches!(self.phase, Phase::Idle) {
+            return false;
+        }
+        self.cancel(cx);
+        true
+    }
+
+    /// Any non-modifier key press or pointer click disarms an in-progress modifier tap.
+    pub fn note_other_input(&mut self) {
+        self.tap.cancel_chord();
+    }
+
+    pub fn window_blurred(&mut self) {
+        self.tap.reset();
+    }
+
+    /// Non-macOS GPUI `ModifiersChangedEvent` handler (Linux X11/Wayland).
+    pub fn modifiers_changed(
+        &mut self,
+        e: &ModifiersChangedEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        #[cfg(target_os = "macos")]
+        {
+            let _ = (e, window, cx);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let s = Settings::get(cx);
+            if !s.voice_enabled || !window.is_window_active() {
+                self.tap.reset();
+                return;
+            }
+            let Some(target) = modifier_from_setting(s.voice_modifier) else {
+                return;
+            };
+            let m = &e.modifiers;
+            let (target_down, only_target) = match target {
+                ModifierKey::LeftOption | ModifierKey::RightOption | ModifierKey::AnyAlt => {
+                    (m.alt, m.alt && !m.control && !m.shift && !m.platform)
+                }
+                ModifierKey::LeftCommand | ModifierKey::RightCommand | ModifierKey::AnySuper => {
+                    (m.platform, m.platform && !m.control && !m.alt && !m.shift)
+                }
+            };
+            let mode = trigger_from_setting(s.voice_trigger);
+            let now = Instant::now();
+            let action = self.tap.on_modifier(target_down, only_target, mode, now);
+            self.apply_hotkey_action(action, window, cx);
+            if mode == TriggerMode::HoldToTalk && target_down && only_target {
+                self.hold_task = Some(cx.spawn_in(window, async move |this, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(gitviber_voice::hotkey::HOLD_MIN_MS))
+                        .await;
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        let s = Settings::get(cx);
+                        if s.voice_enabled && window.is_window_active() {
+                            let a = this
+                                .tap
+                                .tick_hold(trigger_from_setting(s.voice_trigger), Instant::now());
+                            this.apply_hotkey_action(a, window, cx);
+                        }
+                    });
+                }));
+            } else if !target_down {
+                self.hold_task = None;
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn drain_macos_monitor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(rx) = &self.monitor_rx else {
+            return;
+        };
+        let events: Vec<LocalKeyEvent> = rx.try_iter().collect();
+        let s = Settings::get(cx);
+        if !s.voice_enabled || !window.is_window_active() {
+            if !events.is_empty() {
+                self.tap.reset();
+            }
+            return;
+        }
+        let Some(target) = modifier_from_setting(s.voice_modifier) else {
+            return;
+        };
+        let mode = trigger_from_setting(s.voice_trigger);
+        let now = Instant::now();
+        for ev in events {
+            match ev {
+                LocalKeyEvent::OtherKeyOrClick => self.tap.cancel_chord(),
+                LocalKeyEvent::Flags {
+                    key_code,
+                    device_flags,
+                } => {
+                    if let Some((down, only)) =
+                        gitviber_voice::hotkey::macos::decode_flags(target, key_code, device_flags)
+                    {
+                        let action = self.tap.on_modifier(down, only, mode, now);
+                        self.apply_hotkey_action(action, window, cx);
+                    }
+                }
+            }
+        }
+        if mode == TriggerMode::HoldToTalk {
+            let action = self.tap.tick_hold(mode, now);
+            self.apply_hotkey_action(action, window, cx);
+        }
+    }
+
+    fn apply_hotkey_action(
+        &mut self,
+        action: HotkeyAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            HotkeyAction::None => {}
+            HotkeyAction::Toggle => self.toggle(window, cx),
+            HotkeyAction::StartHold => {
+                if !self.is_active() {
+                    self.start(window, cx);
+                }
+            }
+            HotkeyAction::StopHold => {
+                if matches!(
+                    self.phase,
+                    Phase::Connecting { .. } | Phase::Listening { .. }
+                ) {
+                    self.stop_and_commit(cx);
+                }
+            }
+        }
+    }
+
+    /// Toggles voice dictation: starts recording when idle, stops & inserts when listening.
+    pub fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.phase {
+            Phase::Connecting { .. } | Phase::Listening { .. } => self.stop_and_commit(cx),
+            Phase::Finalizing { .. } => {}
+            _ => self.start(window, cx),
+        }
+    }
+
+    /// Starts a new dictation session after checking API key and microphone permission.
+    pub fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let s = Settings::get(cx).clone();
+        if !s.voice_enabled {
+            self.phase = Phase::Error {
+                message: "Voice dictation is turned off. Enable it in Settings → Voice.".into(),
+                open_settings: true,
+            };
+            cx.notify();
+            return;
+        }
+        if mic_permission() == MicPermission::Denied {
+            self.phase = Phase::Error {
+                message: "Microphone access is denied. Allow GitViber in System Settings → Privacy → Microphone.".into(),
+                open_settings: true,
+            };
+            cx.notify();
+            return;
+        }
+        let dir = store::config_dir();
+        let Some(api_key) = load_api_key(&dir) else {
+            self.phase = Phase::Error {
+                message: "Add your Gemini API key in Settings → Voice to start dictating.".into(),
+                open_settings: true,
+            };
+            cx.notify();
+            return;
+        };
+
+        let vocab: Vec<String> = s
+            .voice_vocabulary
+            .split([',', '\n'])
+            .map(str::trim)
+            .filter(|w| !w.is_empty())
+            .map(String::from)
+            .collect();
+        let opts = TranscribeOptions {
+            api_key,
+            model: match s.voice_model {
+                VoiceModelSetting::GeminiLive => VoiceModel::GeminiLiveTranscribe,
+                VoiceModelSetting::Gemini25Flash => VoiceModel::Gemini25Flash,
+                VoiceModelSetting::Gemini25Pro => VoiceModel::Gemini25Pro,
+            },
+            style: match s.voice_style {
+                VoiceStyleSetting::Smart => TranscriptionStyle::Smart,
+                VoiceStyleSetting::Verbatim => TranscriptionStyle::Verbatim,
+            },
+            language: (!s.voice_language.trim().is_empty()).then(|| s.voice_language.clone()),
+            custom_vocabulary: vocab,
+        };
+        let preferred_device = (!s.voice_device.trim().is_empty()).then(|| s.voice_device.clone());
+
+        self.session = Some(VoiceSession::start(
+            opts,
+            preferred_device,
+            DEFAULT_MAX_DURATION,
+        ));
+        self.phase = Phase::Connecting {
+            started: Instant::now(),
+        };
+        self.start_polling(window, cx);
+        cx.notify();
+    }
+
+    pub fn stop_and_commit(&mut self, cx: &mut Context<Self>) {
+        if let Some(session) = &self.session {
+            session.stop_and_commit();
+        }
+        let (started, preview) = match &self.phase {
+            Phase::Connecting { started } => (*started, String::new()),
+            Phase::Listening {
+                started,
+                interim,
+                segments,
+                ..
+            } => {
+                let mut combined = segments.join(" ");
+                if !interim.is_empty() {
+                    if !combined.is_empty() {
+                        combined.push(' ');
+                    }
+                    combined.push_str(interim);
+                }
+                (*started, combined)
+            }
+            _ => return,
+        };
+        self.phase = Phase::Finalizing { started, preview };
+        cx.notify();
+    }
+
+    pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        if let Some(session) = self.session.take() {
+            session.cancel();
+        }
+        self.poll_task = None;
+        self.phase = Phase::Idle;
+        cx.notify();
+    }
+
+    fn start_polling(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.poll_task = Some(cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(33))
+                    .await;
+                let keep_going = this.update_in(cx, |this, window, cx| this.poll_once(window, cx));
+                match keep_going {
+                    Ok(true) => {}
+                    _ => break,
+                }
+            }
+        }));
+    }
+
+    fn poll_once(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let events = self
+            .session
+            .as_ref()
+            .map(VoiceSession::poll_events)
+            .unwrap_or_default();
+        let mut changed = false;
+
+        for ev in events {
+            changed = true;
+            match ev {
+                VoiceEvent::Connecting => {}
+                VoiceEvent::Listening => {
+                    let started = match &self.phase {
+                        Phase::Connecting { started } | Phase::Listening { started, .. } => {
+                            *started
+                        }
+                        _ => Instant::now(),
+                    };
+                    self.phase = Phase::Listening {
+                        started,
+                        levels: [0.08; BAR_COUNT],
+                        interim: String::new(),
+                        segments: Vec::new(),
+                    };
+                }
+                VoiceEvent::Level(rms) => {
+                    if let Phase::Listening { levels, .. } = &mut self.phase {
+                        levels.rotate_left(1);
+                        levels[BAR_COUNT - 1] = rms.clamp(0.08, 1.0);
+                    }
+                }
+                VoiceEvent::Interim(text) => {
+                    if let Phase::Listening { interim, .. } = &mut self.phase {
+                        *interim = text;
+                    }
+                }
+                VoiceEvent::Segment(text) => {
+                    if let Phase::Listening {
+                        interim, segments, ..
+                    } = &mut self.phase
+                    {
+                        segments.push(text);
+                        interim.clear();
+                    }
+                }
+                VoiceEvent::Finalizing => {
+                    if let Phase::Listening {
+                        started,
+                        interim,
+                        segments,
+                        ..
+                    } = &self.phase
+                    {
+                        let mut preview = segments.join(" ");
+                        if !interim.is_empty() {
+                            if !preview.is_empty() {
+                                preview.push(' ');
+                            }
+                            preview.push_str(interim);
+                        }
+                        self.phase = Phase::Finalizing {
+                            started: *started,
+                            preview,
+                        };
+                    }
+                }
+                VoiceEvent::Finished(raw_text) => {
+                    self.session = None;
+                    let clean = sanitize_for_terminal(&raw_text);
+                    if clean.is_empty() {
+                        self.phase = Phase::Idle;
+                        cx.notify();
+                        return false;
+                    }
+                    let auto_submit = Settings::get(cx).voice_auto_submit;
+                    if gitviber_terminal::inject_dictated_text(window, &clean, auto_submit, cx) {
+                        self.phase = Phase::Inserted {
+                            preview: clean,
+                            until: Instant::now() + Duration::from_millis(1200),
+                        };
+                    } else {
+                        self.phase = Phase::TranscriptReady { text: clean };
+                        cx.notify();
+                        return false;
+                    }
+                }
+                VoiceEvent::Cancelled => {
+                    self.session = None;
+                    self.phase = Phase::Idle;
+                    cx.notify();
+                    return false;
+                }
+                VoiceEvent::Error(message) => {
+                    self.session = None;
+                    let open_settings = message.contains("API key") || message.contains("401");
+                    self.phase = Phase::Error {
+                        message,
+                        open_settings,
+                    };
+                    cx.notify();
+                    return false;
+                }
+            }
+        }
+
+        // Update elapsed timer ticks while listening/connecting, or clear brief Inserted flash.
+        match &self.phase {
+            Phase::Connecting { .. } | Phase::Listening { .. } | Phase::Finalizing { .. } => {
+                cx.notify();
+                true
+            }
+            Phase::Inserted { until, .. } => {
+                if Instant::now() >= *until {
+                    self.phase = Phase::Idle;
+                    cx.notify();
+                    false
+                } else {
+                    if changed {
+                        cx.notify();
+                    }
+                    true
+                }
+            }
+            _ => {
+                if changed {
+                    cx.notify();
+                }
+                false
+            }
+        }
+    }
+}
+
+/// Compact microphone button for the bottom status bar (always visible when Voice is enabled).
+pub fn status_bar_button(voice: &Entity<VoiceOverlay>, cx: &App) -> Option<AnyElement> {
+    let enabled = Settings::get(cx).voice_enabled;
+    let active = voice.read(cx).is_active();
+    if !enabled && !active {
+        return None;
+    }
+    let t = cx.app_theme();
+    let voice_click = voice.clone();
+    Some(
+        div()
+            .id("status-voice")
+            .debug_selector(|| "status-voice".into())
+            .pressable(cx)
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .h_full()
+            .px(px(6.))
+            .rounded(px(3.))
+            .text_color(if active {
+                t.destructive
+            } else {
+                t.muted_foreground
+            })
+            .hover(|s| s.bg(t.hover))
+            .child(Icon::new(IconName::Mic).xsmall())
+            .child(if active { "Listening…" } else { "Voice" })
+            .tooltip(|window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new("Toggle Voice Dictation")
+                    .build(window, cx)
+            })
+            .on_click(move |_, window, cx| {
+                voice_click.update(cx, |v, cx| v.toggle(window, cx));
+            })
+            .into_any_element(),
+    )
+}
+
+impl Render for VoiceOverlay {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if matches!(self.phase, Phase::Idle) {
+            return div().into_any_element();
+        }
+        let t = cx.app_theme().clone();
+        let reduce_motion = cx.reduce_motion();
+
+        let (preview_text, pill_body): (Option<String>, AnyElement) = match &self.phase {
+            Phase::Idle => return div().into_any_element(),
+            Phase::Connecting { started } => (
+                None,
+                h_flex()
+                    .items_center()
+                    .gap_2p5()
+                    .child(div().w(px(8.)).h(px(8.)).rounded_full().bg(t.primary))
+                    .child(
+                        div()
+                            .text_size(t.ui_text())
+                            .font_weight(t.medium())
+                            .text_color(t.foreground)
+                            .child("Connecting to Gemini…"),
+                    )
+                    .child(timer_label(*started, cx))
+                    .child(cancel_button(cx))
+                    .into_any_element(),
+            ),
+            Phase::Listening {
+                started,
+                levels,
+                interim,
+                segments,
+            } => {
+                let mut live = segments.join(" ");
+                if !interim.is_empty() {
+                    if !live.is_empty() {
+                        live.push(' ');
+                    }
+                    live.push_str(interim);
+                }
+                let preview = (!live.is_empty()).then_some(live);
+                let bars = waveform_bars(levels, reduce_motion, cx);
+                (
+                    preview,
+                    h_flex()
+                        .items_center()
+                        .gap_2p5()
+                        .child(div().w(px(9.)).h(px(9.)).rounded_full().bg(t.destructive))
+                        .child(
+                            div()
+                                .text_size(t.ui_text())
+                                .font_weight(t.medium())
+                                .text_color(t.foreground)
+                                .child("Listening"),
+                        )
+                        .child(timer_label(*started, cx))
+                        .child(bars)
+                        .child(
+                            Button::new("voice-stop-btn")
+                                .primary()
+                                .xsmall()
+                                .icon(IconName::Square)
+                                .label("Insert")
+                                .tooltip("Stop recording and insert text")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.stop_and_commit(cx);
+                                })),
+                        )
+                        .child(cancel_button(cx))
+                        .into_any_element(),
+                )
+            }
+            Phase::Finalizing { started, preview } => (
+                (!preview.is_empty()).then(|| preview.clone()),
+                h_flex()
+                    .items_center()
+                    .gap_2p5()
+                    .child(div().w(px(8.)).h(px(8.)).rounded_full().bg(t.primary))
+                    .child(
+                        div()
+                            .text_size(t.ui_text())
+                            .font_weight(t.medium())
+                            .text_color(t.foreground)
+                            .child("Finalizing…"),
+                    )
+                    .child(timer_label(*started, cx))
+                    .child(cancel_button(cx))
+                    .into_any_element(),
+            ),
+            Phase::Inserted { preview, .. } => (
+                None,
+                h_flex()
+                    .items_center()
+                    .gap_2()
+                    .child(Icon::new(IconName::Check).size(px(14.)).text_color(t.added))
+                    .child(
+                        div()
+                            .max_w(px(340.))
+                            .truncate()
+                            .text_size(t.ui_text())
+                            .text_color(t.foreground)
+                            .child(format!("Inserted: {}", single_line(preview))),
+                    )
+                    .into_any_element(),
+            ),
+            Phase::TranscriptReady { text } => {
+                let copy_text = text.clone();
+                (
+                    Some(text.clone()),
+                    h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_size(t.ui_text())
+                                .text_color(t.muted_foreground)
+                                .child("No active terminal open"),
+                        )
+                        .child(
+                            Button::new("voice-copy-btn")
+                                .primary()
+                                .xsmall()
+                                .icon(IconName::ClipboardCopy)
+                                .label("Copy")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        copy_text.clone(),
+                                    ));
+                                    this.phase = Phase::Idle;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(cancel_button(cx))
+                        .into_any_element(),
+                )
+            }
+            Phase::Error {
+                message,
+                open_settings,
+            } => {
+                let show_settings = *open_settings;
+                (
+                    None,
+                    h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            Icon::new(IconName::MicOff)
+                                .size(px(14.))
+                                .text_color(t.destructive),
+                        )
+                        .child(
+                            div()
+                                .max_w(px(380.))
+                                .truncate()
+                                .text_size(t.ui_text())
+                                .text_color(t.foreground)
+                                .child(message.clone()),
+                        )
+                        .when(show_settings, |d| {
+                            d.child(
+                                Button::new("voice-open-settings")
+                                    .ghost()
+                                    .xsmall()
+                                    .label("Settings")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.phase = Phase::Idle;
+                                        settings_window::open(Some(Section::Voice), cx);
+                                        cx.notify();
+                                    })),
+                            )
+                        })
+                        .child(cancel_button(cx))
+                        .into_any_element(),
+                )
+            }
+        };
+
+        // Non-focus-stealing, non-occluding bottom floating pill anchored above the status bar.
+        deferred(
+            div()
+                .id("voice-overlay-host")
+                .absolute()
+                .bottom(px(36.))
+                .left_0()
+                .right_0()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_1p5()
+                .when_some(preview_text, |d, text| {
+                    d.child(
+                        div()
+                            .debug_selector(|| "voice-live-preview".into())
+                            .max_w(px(540.))
+                            .px_3()
+                            .py_1p5()
+                            .rounded(px(10.))
+                            .border_1()
+                            .border_color(t.border_strong.opacity(0.85))
+                            .bg(t.elevated.opacity(0.96))
+                            .shadow_lg()
+                            .text_size(rems(0.8125))
+                            .text_color(t.foreground)
+                            .child(single_line(&text)),
+                    )
+                })
+                .child(
+                    v_flex()
+                        .id("voice-pill")
+                        .debug_selector(|| "voice-pill".into())
+                        .px_3()
+                        .py_1p5()
+                        .rounded(px(999.))
+                        .border_1()
+                        .border_color(t.border_strong)
+                        .bg(t.elevated)
+                        .shadow_xl()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(pill_body),
+                ),
+        )
+        .with_priority(2)
+        .into_any_element()
+    }
+}
+
+fn timer_label(started: Instant, cx: &App) -> AnyElement {
+    let t = cx.app_theme();
+    let secs = started.elapsed().as_secs();
+    div()
+        .font_family(t.fonts.code.clone())
+        .text_size(rems(0.75))
+        .text_color(t.muted_foreground)
+        .child(format!("{:02}:{:02}", secs / 60, secs % 60))
+        .into_any_element()
+}
+
+fn waveform_bars(levels: &[f32; BAR_COUNT], reduce_motion: bool, cx: &App) -> AnyElement {
+    let t = cx.app_theme();
+    if reduce_motion {
+        let cur = levels[BAR_COUNT - 1].clamp(0.1, 1.0);
+        return div()
+            .w(px(48.))
+            .h(px(6.))
+            .rounded_full()
+            .bg(t.border)
+            .overflow_hidden()
+            .child(div().h_full().w(px(48. * cur)).bg(t.primary))
+            .into_any_element();
+    }
+    h_flex()
+        .items_center()
+        .gap(px(2.))
+        .h(px(18.))
+        .children(levels.iter().map(|&lvl| {
+            let h = (4.0 + lvl * 14.0).clamp(4.0, 18.0);
+            div()
+                .w(px(2.5))
+                .h(px(h))
+                .rounded_full()
+                .bg(t.primary.opacity(0.45 + 0.55 * lvl))
+        }))
+        .into_any_element()
+}
+
+fn cancel_button(cx: &mut Context<VoiceOverlay>) -> AnyElement {
+    Button::new("voice-cancel-btn")
+        .ghost()
+        .xsmall()
+        .icon(IconName::X)
+        .tooltip("Cancel (Esc)")
+        .on_click(cx.listener(|this, _, _, cx| {
+            cx.stop_propagation();
+            this.cancel(cx);
+        }))
+        .into_any_element()
+}
+
+fn modifier_from_setting(setting: VoiceModifierSetting) -> Option<ModifierKey> {
+    match setting {
+        VoiceModifierSetting::LeftCommand => Some(ModifierKey::LeftCommand),
+        VoiceModifierSetting::RightCommand => Some(ModifierKey::RightCommand),
+        VoiceModifierSetting::LeftOption => Some(ModifierKey::LeftOption),
+        VoiceModifierSetting::RightOption => Some(ModifierKey::RightOption),
+        VoiceModifierSetting::Off => None,
+    }
+}
+
+fn trigger_from_setting(setting: VoiceTriggerSetting) -> TriggerMode {
+    match setting {
+        VoiceTriggerSetting::TapToToggle => TriggerMode::TapToToggle,
+        VoiceTriggerSetting::HoldToTalk => TriggerMode::HoldToTalk,
+    }
+}

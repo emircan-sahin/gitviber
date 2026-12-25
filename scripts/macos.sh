@@ -104,8 +104,8 @@ sign() {
   local identity=${APPLE_SIGNING_IDENTITY:--} args=(--force --options runtime --identifier "$IDENTIFIER")
   # An ad hoc signature can't be timestamped.
   if [ "$identity" = - ]; then args+=(--timestamp=none); else args+=(--timestamp); fi
-  # The old app had no entitlements, and needs none: no JIT, no third-party libraries.
-  codesign "${args[@]}" --sign "$identity" "$APP"
+  # Audio input entitlement lets Hardened Runtime builds access the microphone for voice dictation.
+  codesign "${args[@]}" --entitlements packaging/macos/entitlements.plist --sign "$identity" "$APP"
   codesign --verify --strict --verbose=2 "$APP"
 }
 

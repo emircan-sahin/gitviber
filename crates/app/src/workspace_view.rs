@@ -20,6 +20,7 @@ use gitviber_ui::workspace::{
     WorkspaceEvent, clear_recent_projects,
 };
 use gitviber_ui::{ActiveAppTheme, Settings, UiState, theme, windows};
+use gpui_kit::Focusable as _;
 use gpui_kit::component::InteractiveElementExt as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::ButtonVariants as _;
@@ -43,6 +44,7 @@ use crate::palette::{Mode, Palette};
 use crate::status_bar::{STATUS_BAR_HEIGHT, status_bar};
 use crate::tab_strip::{self, DraggedTab, StripKeys, secondary_tab_strip, tab_strip};
 use crate::top_bar::top_bar;
+use crate::voice_overlay::VoiceOverlay;
 use crate::wake::Wake;
 use crate::welcome;
 
@@ -87,7 +89,9 @@ drag_preview!(
 
 pub struct WorkspaceView {
     workspace: Entity<Workspace>,
+    sessions_sidebar: Entity<gitviber_terminal::SessionsSidebar>,
     overlay: Entity<ShortcutOverlay>,
+    voice: Entity<VoiceOverlay>,
     open_in: Entity<OpenInButton>,
     focus: FocusHandle,
     strip: StripKeys,
@@ -207,6 +211,7 @@ impl WorkspaceView {
             } else {
                 this.wake.update(cx, |w, cx| w.left(cx));
                 this.overlay.update(cx, |o, cx| o.hide(cx));
+                this.voice.update(cx, |v, _| v.window_blurred());
             }
         }));
         // Set by the terminal whenever an agent's look changes; drawn again only when news did.
@@ -228,7 +233,9 @@ impl WorkspaceView {
                 }
             },
         ));
+        let sessions_sidebar = cx.new(|cx| gitviber_terminal::SessionsSidebar::new(window, cx));
         let overlay = cx.new(|_| ShortcutOverlay::new(workspace.clone()));
+        let voice = cx.new(|cx| VoiceOverlay::new(window, cx));
         // The workspace's own key listeners miss what goes to a dialog, which sits beside it.
         let here = window.window_handle();
         subs.push(cx.observe_keystrokes(move |this, e, window, cx| {
@@ -255,7 +262,9 @@ impl WorkspaceView {
         });
         let mut this = Self {
             workspace,
+            sessions_sidebar,
             overlay,
+            voice,
             open_in,
             focus,
             strip: StripKeys::new(cx),
@@ -463,9 +472,110 @@ impl WorkspaceView {
 
     /// ⌃1–⌃4 in the classic preset, ⌃⇧G Changes in the VS Code one.
     fn show_left(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if UiState::get(cx).left_mode != gitviber_ui::state::LeftSidebarMode::Git {
+            UiState::update_later(cx, |s| {
+                s.left_mode = gitviber_ui::state::LeftSidebarMode::Git;
+            });
+        }
         self.workspace.update(cx, |ws, cx| {
             ws.focus_panel(Slot::Left, Some(id), window, cx);
         });
+    }
+
+    /// ⌃5 / Alt+5: switches the left sidebar to Sessions mode and focuses it.
+    fn show_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if UiState::get(cx).left_mode != gitviber_ui::state::LeftSidebarMode::Sessions {
+            UiState::update_later(cx, |s| {
+                s.left_mode = gitviber_ui::state::LeftSidebarMode::Sessions;
+            });
+        }
+        self.workspace.update(cx, |ws, cx| {
+            ws.set_open(Slot::Left, true, cx);
+        });
+        let handle = self.sessions_sidebar.focus_handle(cx);
+        window.focus(&handle, cx);
+        cx.notify();
+    }
+
+    fn effective_left_mode(&self, cx: &App) -> gitviber_ui::state::LeftSidebarMode {
+        UiState::get(cx).left_mode
+    }
+
+    fn left_mode_switcher(&self, cx: &mut Context<Self>) -> AnyElement {
+        use gitviber_ui::state::LeftSidebarMode;
+        let mode = self.effective_left_mode(cx);
+        let t = cx.app_theme().clone();
+        let has_news = self.terminal_news.is_some();
+        let ws = self.workspace.clone();
+        let pill = |id: &'static str, label: &'static str, target: LeftSidebarMode, dot: bool| {
+            let active = mode == target;
+            div()
+                .id(id)
+                .pressable(cx)
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .h(t.scaled(22.))
+                .px_2()
+                .rounded(px(5.))
+                .text_size(t.ui_text())
+                .font_weight(t.medium())
+                .text_color(if active { t.foreground } else { t.subtle })
+                .when(active, |d| d.bg(t.active))
+                .when(!active, |d| {
+                    d.hover(|s| s.bg(t.hover).text_color(t.foreground))
+                })
+                .child(label)
+                .when(dot && !active, |d| {
+                    d.child(div().w(px(6.)).h(px(6.)).rounded_full().bg(t.primary))
+                })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    UiState::update_later(cx, |s| s.left_mode = target);
+                    if target == LeftSidebarMode::Sessions {
+                        let handle = this.sessions_sidebar.focus_handle(cx);
+                        window.focus(&handle, cx);
+                    }
+                    cx.notify();
+                }))
+        };
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .h(t.scaled(36.))
+            .px_2()
+            .border_b_1()
+            .border_color(t.border)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .p(px(2.))
+                    .rounded(px(6.))
+                    .bg(t.background)
+                    .border_1()
+                    .border_color(t.border.opacity(0.6))
+                    .child(pill("left-mode-git", "Git", LeftSidebarMode::Git, false))
+                    .child(pill(
+                        "left-mode-sessions",
+                        "Sessions",
+                        LeftSidebarMode::Sessions,
+                        has_news,
+                    )),
+            )
+            .child(
+                gpui_kit::component::button::Button::new(("hide-slot", Slot::Left as usize))
+                    .ghost()
+                    .xsmall()
+                    .icon(gpui_kit::assets::IconName::PanelLeftClose)
+                    .tooltip("Hide Sidebar")
+                    .on_click(move |_, window, cx| {
+                        ws.update(cx, |ws, cx| ws.hide(Slot::Left, window, cx))
+                    }),
+            )
+            .into_any_element()
     }
 
     fn toggle_setting(cx: &mut App, f: fn(&mut Settings)) {
@@ -562,16 +672,18 @@ impl WorkspaceView {
                     .track_scroll(&self.header_tabs[at])
                     .children(tabs),
             )
-            .child(
-                gpui_kit::component::button::Button::new(("hide-slot", slot as usize))
-                    .ghost()
-                    .xsmall()
-                    .icon(close_icon)
-                    .tooltip(close_title)
-                    .on_click(move |_, window, cx| {
-                        ws.update(cx, |ws, cx| ws.hide(close, window, cx))
-                    }),
-            )
+            .when(slot != Slot::Left, |d| {
+                d.child(
+                    gpui_kit::component::button::Button::new(("hide-slot", slot as usize))
+                        .ghost()
+                        .xsmall()
+                        .icon(close_icon)
+                        .tooltip(close_title)
+                        .on_click(move |_, window, cx| {
+                            ws.update(cx, |ws, cx| ws.hide(close, window, cx))
+                        }),
+                )
+            })
             .into_any_element()
     }
 
@@ -644,27 +756,36 @@ impl WorkspaceView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let header = self.side_header(slot, window, cx);
+        let sessions_mode = slot == Slot::Left
+            && self.effective_left_mode(cx) == gitviber_ui::state::LeftSidebarMode::Sessions;
+        let switcher = (slot == Slot::Left).then(|| self.left_mode_switcher(cx));
+        let header = (!sessions_mode).then(|| self.side_header(slot, window, cx));
         let active = self.workspace.read(cx).active_panel(slot, cx);
         let explorer = active == Some(gitviber_files::explorer::PANEL_ID);
         let project = self.workspace.read(cx).project().cloned();
-        // The left side is git's: a plain folder gets `git init` there, and no panel reading git.
+        // The left side is git's when in Git mode: a plain folder gets `git init` there.
         let folder = project
             .clone()
-            .filter(|p| slot == Slot::Left && p.read(cx).is_folder());
+            .filter(|p| slot == Slot::Left && !sessions_mode && p.read(cx).is_folder());
         // One git couldn't open has nothing for either side to read: what git said, once.
-        let failed = project.as_ref().and_then(|p| match p.read(cx).state() {
-            gitviber_ui::workspace::RepoState::Failed(e) => {
-                Some(failed_state(p.read(cx).name(), e, cx))
-            }
-            _ => None,
-        });
+        let failed = (!sessions_mode)
+            .then(|| {
+                project.as_ref().and_then(|p| match p.read(cx).state() {
+                    gitviber_ui::workspace::RepoState::Failed(e) => {
+                        Some(failed_state(p.read(cx).name(), e, cx))
+                    }
+                    _ => None,
+                })
+            })
+            .flatten();
         let panel = active
-            .filter(|_| folder.is_none() && failed.is_none())
+            .filter(|_| !sessions_mode && folder.is_none() && failed.is_none())
             .and_then(|id| Workspace::ensure_panel(&self.workspace, id, window, cx));
         // Its panel is built once the repo is open; till then it shows nothing of the last one.
-        let waiting =
-            panel.is_none() && active.is_some() && self.workspace.read(cx).project_loading(cx);
+        let waiting = !sessions_mode
+            && panel.is_none()
+            && active.is_some()
+            && self.workspace.read(cx).project_loading(cx);
         reachable(panel.as_ref().and_then(|p| p.focus_handle(cx)));
         let t = cx.app_theme().clone();
         let focus = self.workspace.read(cx).slot_focus(slot).clone();
@@ -754,17 +875,21 @@ impl WorkspaceView {
             .when(slot == Slot::Left, |d| d.border_r_1())
             .when(slot == Slot::Right, |d| d.border_l_1())
             .border_color(t.border)
-            .child(header)
+            .children(switcher)
+            .children(header)
             .child(
                 div()
                     .relative()
                     .flex_1()
                     .min_h_0()
-                    .children(panel.map(|p| cached(p.view())))
-                    .when(waiting, |d| d.child(PanelSkeleton::new()))
-                    .children(folder.map(|p| gitviber_refs::folder::empty_state(&p, cx)))
-                    .children(failed)
-                    .when(explorer, |d| d.child(self.explorer_buttons(cx))),
+                    .when(sessions_mode, |d| d.child(self.sessions_sidebar.clone()))
+                    .when(!sessions_mode, |d| {
+                        d.children(panel.map(|p| cached(p.view())))
+                            .when(waiting, |d| d.child(PanelSkeleton::new()))
+                            .children(folder.map(|p| gitviber_refs::folder::empty_state(&p, cx)))
+                            .children(failed)
+                            .when(explorer, |d| d.child(self.explorer_buttons(cx)))
+                    }),
             )
             .child(handle)
             .children(focus_line(&focus, window, cx))
@@ -1341,7 +1466,7 @@ impl Render for WorkspaceView {
             .filter(|_| !self.workspace.read(cx).is_open(Slot::Bottom));
         let top = top_bar(&ctx, self.drawn, news, window, cx);
         self.drawn = true;
-        let status = status_bar(&ctx, &self.open_in, window, cx);
+        let status = status_bar(&ctx, &self.open_in, &self.voice, window, cx);
         let viewport = window.viewport_size();
         let (
             ws_has_project,
@@ -1522,10 +1647,22 @@ impl Render for WorkspaceView {
             .font_weight(t.fonts.ui_weight)
             .text_size(t.ui_text())
             .on_modifiers_changed(cx.listener(|this, e: &ModifiersChangedEvent, window, cx| {
-                this.overlay
-                    .update(cx, |o, cx| o.modifiers_changed(e, window, cx))
+                this.voice
+                    .update(cx, |v, cx| v.modifiers_changed(e, window, cx));
+                if !this.voice.read(cx).is_active() {
+                    this.overlay
+                        .update(cx, |o, cx| o.modifiers_changed(e, window, cx));
+                }
             }))
             .capture_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                if e.keystroke.key == "escape"
+                    && this.voice.read(cx).is_visible()
+                    && this.voice.update(cx, |v, cx| v.handle_escape(cx))
+                {
+                    cx.stop_propagation();
+                    return;
+                }
+                this.voice.update(cx, |v, _| v.note_other_input());
                 if e.keystroke.key == "escape" && crate::tab_strip::is_dragging_tab(cx) {
                     cx.stop_active_drag(window);
                     crate::tab_strip::clear_tab_drag(cx);
@@ -1537,9 +1674,10 @@ impl Render for WorkspaceView {
                     cx.stop_propagation();
                 }
             }))
-            .capture_any_mouse_down(
-                cx.listener(|this, _, _, cx| this.overlay.update(cx, |o, _| o.pointer())),
-            )
+            .capture_any_mouse_down(cx.listener(|this, _, _, cx| {
+                this.voice.update(cx, |v, _| v.note_other_input());
+                this.overlay.update(cx, |o, _| o.pointer());
+            }))
             // Away from the terminal panes, which paste a drop's paths: a folder opens as a
             // project, a file in its repository, as `gitviber <path>` opens them.
             .on_drop(|paths: &ExternalPaths, _, cx| {
@@ -1555,6 +1693,17 @@ impl Render for WorkspaceView {
             .on_action(cx.listener(|this, _: &workbench::ShortcutOverlay, _, cx| {
                 this.overlay.update(cx, |o, cx| o.toggle(cx))
             }))
+            .on_action(cx.listener(
+                |this, _: &gitviber_ui::actions::voice::Toggle, window, cx| {
+                    this.overlay.update(cx, |o, cx| o.hide(cx));
+                    this.voice.update(cx, |v, cx| v.toggle(window, cx));
+                },
+            ))
+            .on_action(
+                cx.listener(|this, _: &gitviber_ui::actions::voice::Cancel, _, cx| {
+                    this.voice.update(cx, |v, cx| v.cancel(cx));
+                }),
+            )
             .on_action(
                 cx.listener(|this, _: &workbench::ShowCommands, window, cx| {
                     Palette::open(Mode::Commands, &this.workspace, window, cx)
@@ -1635,6 +1784,7 @@ impl Render for WorkspaceView {
             .child(top)
             .child(body)
             .child(status)
+            .child(self.voice.clone())
             .child(self.overlay.clone())
     }
 }
@@ -1743,6 +1893,7 @@ impl WorkspaceView {
             )
             .on_action(cx.listener(|this, _: &view::Pulls, w, cx| this.show_left("pulls", w, cx)))
             .on_action(cx.listener(|this, _: &view::Issues, w, cx| this.show_left("issues", w, cx)))
+            .on_action(cx.listener(|this, _: &view::Sessions, w, cx| this.show_sessions(w, cx)))
             .on_action(cx.listener(|this, _: &view::ToggleGitPanel, w, cx| {
                 this.workspace
                     .update(cx, |ws, cx| ws.toggle_shown(Slot::Left, w, cx))

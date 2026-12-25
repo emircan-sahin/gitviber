@@ -158,6 +158,39 @@ string_enum!(
     }
 );
 string_enum!(
+    /// Which Gemini model handles voice dictation.
+    VoiceModelSetting {
+        GeminiLive = "gemini-live",
+        Gemini25Flash = "gemini-2.5-flash",
+        Gemini25Pro = "gemini-2.5-pro",
+    }
+);
+string_enum!(
+    /// Whether voice dictation cleans filler words or transcribes verbatim.
+    VoiceStyleSetting {
+        Smart = "smart",
+        Verbatim = "verbatim",
+    }
+);
+string_enum!(
+    /// Tap once to toggle recording, or hold while speaking.
+    VoiceTriggerSetting {
+        TapToToggle = "tap",
+        HoldToTalk = "hold",
+    }
+);
+string_enum!(
+    /// Quick single-modifier key for in-app voice dictation (macOS Left/Right Command or Option,
+    /// Linux Alt/Super, or Off to use the chord shortcut only).
+    VoiceModifierSetting {
+        LeftCommand = "left-cmd",
+        RightCommand = "right-cmd",
+        LeftOption = "left-opt",
+        RightOption = "right-opt",
+        Off = "off",
+    }
+);
+string_enum!(
     /// Two-finger horizontal trackpad swipe direction for switching terminal panes and tabs.
     TerminalSwipe {
         Natural = "natural",
@@ -602,6 +635,10 @@ via_serde!(
     TerminalSwipe,
     ImageCompare,
     OpenLinksIn,
+    VoiceModelSetting,
+    VoiceStyleSetting,
+    VoiceTriggerSetting,
+    VoiceModifierSetting,
     NotifySound,
     ThemeId,
     Preset
@@ -860,6 +897,20 @@ settings! {
     open_in_hide_builtins: bool = false,
     /// The projects are listed at the top of the left panel as well as in the top bar's switcher.
     sidebar_projects: bool = false,
+    /// Opt-in voice dictation powered by the user's own Gemini API key (stored encrypted, never here).
+    voice_enabled: bool = false,
+    voice_model: VoiceModelSetting = VoiceModelSetting::GeminiLive,
+    voice_style: VoiceStyleSetting = VoiceStyleSetting::Smart,
+    /// BCP-47 language code (e.g. "tr-TR", "en-US") or "auto" for automatic 88-language detection.
+    voice_language: String = "auto".into(),
+    /// Preferred input microphone name; empty uses the OS default input device.
+    voice_device: String = String::new(),
+    voice_trigger: VoiceTriggerSetting = VoiceTriggerSetting::TapToToggle,
+    voice_modifier: VoiceModifierSetting = VoiceModifierSetting::LeftCommand,
+    /// Off by default: voice never presses Enter to execute a shell command unless opted in.
+    voice_auto_submit: bool = false,
+    /// Comma- or newline-separated technical terms to bias recognition accuracy.
+    voice_vocabulary: String = String::new(),
 }
 
 /// A typed font name without the characters that could break out of a quoted family name.
