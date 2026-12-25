@@ -44,6 +44,7 @@ Crates (each `lib.rs` opens with what it holds):
 | Crate | What it holds | Where to look |
 |---|---|---|
 | `app` | the `gitviber` binary: window and chrome | `top_bar.rs`, `projects.rs` (project picker), `menus.rs`, `palette.rs`, `status_bar.rs`, `settings_window/`, `dialogs/`, `welcome.rs`, `native_updater.rs` |
+| `assets` | static SVG icons, Material file icon tables (~18k LOC), and bundled fonts (leaf crate so `ui` edits skip SVG codegen) | `assets.rs`, `fonts.rs`, `file_icon/` |
 | `ui` | theme, settings, keymap, shared widgets, the workspace contract; `dev::run` opens one feature alone | `workspace/`, `widgets/`, `keymap/commands.rs` (every command), `settings/`, `theme/`, `memory.rs` (`Live`) |
 | `core` | backend with no UI: git, GitHub, terminals, agents | `api/` (what the app calls, one file per area), `git/` (one file per git operation), `github/`, `process.rs`, `fs.rs`, `pty.rs`, `agents.rs`, `events.rs`, `scenario_tests/` |
 | `diff` | the diff viewer for Changes, History, PRs, Compare and review | |

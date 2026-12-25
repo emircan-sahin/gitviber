@@ -2,7 +2,7 @@
 
 mod badges;
 mod drag;
-pub mod file_icon;
+pub use gitviber_assets::file_icon;
 mod keycaps;
 pub(crate) mod list_keys;
 mod pressable;

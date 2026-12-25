@@ -185,6 +185,21 @@ pub struct About {
     pub webview: Option<String>,
 }
 
+use std::sync::OnceLock;
+
+static BUILD_COMMIT: OnceLock<&'static str> = OnceLock::new();
+
+/// Sets the short git commit hash embedded by the top-level `gitviber` binary at build time.
+/// Kept out of `crates/core/build.rs` so git commits/branch switches never invalidate the core
+/// crate and all 15 downstream crates.
+pub fn set_build_commit(commit: &'static str) {
+    let _ = BUILD_COMMIT.set(commit);
+}
+
+fn build_commit() -> String {
+    BUILD_COMMIT.get().copied().unwrap_or_default().to_string()
+}
+
 pub fn about(core: &Core) -> Res<About> {
     let version = env!("CARGO_PKG_VERSION").to_string();
     let checked = core.git.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -218,7 +233,7 @@ pub fn about(core: &Core) -> Res<About> {
     };
     Ok(About {
         version,
-        commit: env!("GITVIBER_COMMIT").to_string(),
+        commit: build_commit(),
         os: os.trim().to_string(),
         arch: std::env::consts::ARCH.to_string(),
         // git_info checks it at launch; asked again only if that found none.

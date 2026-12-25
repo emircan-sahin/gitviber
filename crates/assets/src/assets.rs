@@ -6,7 +6,7 @@ use std::borrow::Cow;
 
 use gpui_kit::{AssetSource, Result, SharedString};
 
-use crate::widgets::file_icon;
+use crate::file_icon;
 
 pub struct Assets;
 
