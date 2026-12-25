@@ -168,8 +168,12 @@ fn snapshot_open(
             view.update(cx, |v, cx| {
                 v.spawn_session_for_snapshot(window, cx);
                 v.spawn_session_for_snapshot(window, cx);
-                v.spawn_session_for_snapshot(window, cx);
             });
+            if let Some(panel) = gitviber_terminal::window_panel(window, cx, false) {
+                panel.update(cx, |p, cx| {
+                    p.split(gitviber_terminal::layout::Dir::Row, None, window, cx)
+                });
+            }
         }
         "voice" => {
             window.dispatch_action(Box::new(gitviber_ui::actions::view::Sessions), cx);
