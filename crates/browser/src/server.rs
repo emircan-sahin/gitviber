@@ -16,18 +16,39 @@ pub fn token() -> &'static str {
 }
 
 /// Where the socket is: the same each launch, so a terminal from before a restart of the setting
-/// still reaches it. A debug build's apart, so it can run beside the installed app.
+/// still reaches it. Debug builds and isolated `GITVIBER_CONFIG_DIR` runs get a hashed suffix so
+/// concurrent worktrees never unlink each other's browser IPC socket.
 #[cfg(unix)]
 pub fn socket_path() -> PathBuf {
     let uid = unsafe { libc::getuid() };
-    let name = if cfg!(debug_assertions) {
-        "browser-dev.sock"
+    let name = if let Some(cfg) = std::env::var_os("GITVIBER_CONFIG_DIR").filter(|v| !v.is_empty())
+    {
+        format!("browser-{:016x}.sock", fnv1a_64(cfg.as_encoded_bytes()))
+    } else if cfg!(debug_assertions) {
+        let tag = std::env::current_exe()
+            .ok()
+            .and_then(|p| {
+                p.parent()
+                    .map(|d| fnv1a_64(d.as_os_str().as_encoded_bytes()))
+            })
+            .unwrap_or(0);
+        format!("browser-dev-{tag:016x}.sock")
     } else {
-        "browser.sock"
+        "browser.sock".to_string()
     };
     std::env::temp_dir()
         .join(format!("gitviber-{uid}"))
         .join(name)
+}
+
+#[cfg(unix)]
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h
 }
 
 /// What a terminal's shell gets, to run `gitviber browser` with and to say which pane it is.

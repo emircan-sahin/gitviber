@@ -92,14 +92,33 @@ incremental = false
 [profile.dev.package.gpui-pre-macos]
 incremental = false
 
-# The hot loops of the terminal and the diff, optimized even in a debug build, so a debug app
-# keeps up with Claude Code's output. Built once, like any dependency.
+# The hot loops of the terminal, diff, SVG/image decoding, and syntax parsers, optimized even in a
+# debug build so dev runs stay snappy and test suites don't crawl. Built once, like any dependency.
 [profile.dev.package.alacritty_terminal]
 opt-level = 3
 [profile.dev.package.vte]
 opt-level = 3
 [profile.dev.package.similar]
 opt-level = 3
+[profile.dev.package.tree-sitter]
+opt-level = 1
+[profile.dev.package.resvg]
+opt-level = 1
+[profile.dev.package.usvg]
+opt-level = 1
+[profile.dev.package.image]
+opt-level = 1
+[profile.dev.package.rustybuzz]
+opt-level = 1
+
+# Day-to-day local runs & manual checks: release-class runtime speed without LTO link time.
+# Pair with `cargo quicken build --profile fast -p gitviber` for 3-8 s incremental rebuilds.
+[profile.fast]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
+strip = false
 
 # Release speed with symbols and a far quicker build than release's fat LTO: for measuring
 # memory and frame times (Instruments, footprint).

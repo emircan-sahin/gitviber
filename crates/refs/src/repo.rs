@@ -858,7 +858,10 @@ mod tests {
     #[gpui_kit::test]
     fn a_failed_switch_reads_the_branch_again(cx: &mut TestAppContext) {
         let (ws, state, cx) = setup(cx);
-        let missing = std::env::temp_dir().join("gitviber-refs-no-such-worktree");
+        let missing = std::env::temp_dir().join(format!(
+            "gitviber-refs-no-such-worktree-{}",
+            std::process::id()
+        ));
         let branch =
             |cx: &mut VisualTestContext| state.read_with(cx, |s, _| s.branch().map(str::to_string));
         cx.update(|_, cx| ws.update(cx, |ws, cx| ws.switch_worktree(missing, cx)));

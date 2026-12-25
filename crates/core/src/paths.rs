@@ -27,8 +27,18 @@ fn local_app_data() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
 }
 
+fn isolated_root() -> Option<PathBuf> {
+    std::env::var_os("GITVIBER_CONFIG_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+}
+
 /// ~/Library/Caches/app.gitviber.desktop on macOS: the shell integration's scripts.
+/// When `GITVIBER_CONFIG_DIR` is set (tests / isolated worktrees), scopes cache underneath it.
 pub fn cache_dir() -> Option<PathBuf> {
+    if let Some(root) = isolated_root() {
+        return Some(root.join("cache"));
+    }
     #[cfg(target_os = "macos")]
     let base = home().map(|h| h.join("Library/Caches"));
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -39,7 +49,11 @@ pub fn cache_dir() -> Option<PathBuf> {
 }
 
 /// ~/Library/Logs/app.gitviber.desktop on macOS: the error log (errors.rs).
+/// When `GITVIBER_CONFIG_DIR` is set (tests / isolated worktrees), scopes logs underneath it.
 pub fn log_dir() -> Option<PathBuf> {
+    if let Some(root) = isolated_root() {
+        return Some(root.join("logs"));
+    }
     #[cfg(target_os = "macos")]
     return Some(home()?.join("Library/Logs").join(IDENTIFIER));
     #[cfg(all(unix, not(target_os = "macos")))]

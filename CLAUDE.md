@@ -7,13 +7,18 @@ Long form: `CONTRIBUTING.md` (setup, crate map, ground rules), `RELEASING.md`, `
 ## Commands
 
 ```sh
-cargo run -p gitviber -- /path/to/repo          # run on a repo
-cargo fmt --all                                  # CI's first step; it fails in 30 s without it
+prx wt pool <type>/<slug>                                      # reuse warm APFS CoW worktree slot (wt1..wt4)
+cargo quicken check -p <crate> --message-format=short          # fast edit loop (APFS artifact store)
+cargo quicken build --profile fast -p gitviber                 # 3-8 s near-release build for local runs
+cargo run --profile fast -p gitviber -- /path/to/repo          # run fast build on a repo
+cargo fmt --all                                                # CI's first step; it fails in 30 s without it
 cargo clippy -p <crate> --all-targets -- -D warnings
-cargo nextest run -p <crate>                     # always nextest: each test needs its own process
-scripts/version.sh check                         # CI also runs this
+cargo nextest run -p <crate>                                   # always nextest: each test needs its own process
+scripts/version.sh check                                       # CI also runs this
 ```
 
+- **Concurrent worktrees:** Always work in warm pooled worktrees (`prx wt pool <branch>`, `prx wt park` when done); never build in a raw cold worktree or share `CARGO_TARGET_DIR` across parallel agents. Debug builds and `GITVIBER_CONFIG_DIR` isolate `cache_dir`, `log_dir`, and `browser-*.sock` automatically so parallel worktrees never collide.
+- **Single-build rule:** Use `cargo quicken check -p <crate>` for edit loops and `cargo quicken build --profile fast -p gitviber` for local UI runs. Reserve `--exact --release` for shipped builds and perf measurements.
 - Toolchain is pinned to 1.100 (`rust-toolchain.toml`).
 - `.config/nextest.toml` sets `retries = 0`: a flaky test is a bug, not something to rerun.
 - Linux clippy runs only in CI. When you gate code with `cfg(target_os = "macos")`, gate the `use`
@@ -52,6 +57,7 @@ Crates (each `lib.rs` opens with what it holds):
 | `review` | guided review, Find Risks, Ask Agent | |
 | `terminal` | alacritty's emulation in GPUI, with tabs and splits | |
 | `browser` | WKWebView tabs (WPE on Linux) and `gitviber browser` for agents | `macos/` (native), `linux/` (WPE), `scripts/` (page JS), `skill.md` (agent docs). Linux plan: `docs/LINUX_BROWSER.md` |
+| `voice` | cross-platform mic capture (`cpal`), Gemini Live/Batch dictation, encrypted key store, macOS local modifier monitor | `audio.rs`, `gemini.rs`, `hotkey.rs`, `secret.rs`, `session.rs` |
 | `updater` | the app's own self-update | `examples/sign.rs` |
 
 Tests:
