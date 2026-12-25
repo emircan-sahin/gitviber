@@ -51,6 +51,15 @@ pub enum TerminalDock {
     Left,
 }
 
+/// Which top-level mode the left sidebar shows: Git views or live terminal Sessions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LeftSidebarMode {
+    #[default]
+    Git,
+    Sessions,
+}
+
 /// How the center area splits when a secondary tab group is open.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -129,6 +138,8 @@ pub struct UiState {
     pub panels: PanelSizes,
     #[serde(deserialize_with = "lenient")]
     pub terminal_dock: TerminalDock,
+    #[serde(deserialize_with = "lenient")]
+    pub left_mode: LeftSidebarMode,
     #[serde(deserialize_with = "lenient")]
     pub center_split_axis: SplitAxis,
     /// Share of the center area given to the primary pane when split (0.2..=0.8).

@@ -112,6 +112,7 @@ pub(super) fn agents_changed(cx: &mut App) {
         }
         // Its observers hear of every change, the count's or not; so do the worktree chip's.
         gpui::BorrowAppContext::update_global::<AgentNews, _>(cx, |_, _| {});
+        super::sessions_sidebar::sessions_changed(cx);
         gitviber_refs::hooks::agents_changed(cx);
     });
 }

@@ -47,6 +47,7 @@ mod popout;
 mod reorder;
 mod resume;
 mod saved;
+pub(crate) mod sessions_sidebar;
 mod swipe;
 mod tab_dots;
 
@@ -271,6 +272,7 @@ pub struct TerminalPanel {
     /// panel sizes) don't redraw the panel.
     recent: Vec<String>,
     _subscriptions: Vec<Subscription>,
+    _live: gitviber_ui::memory::Live,
 }
 
 fn recent_projects(cx: &App) -> &[String] {
@@ -410,6 +412,39 @@ fn find_option_key(key: &str, m: &gpui::Modifiers, mac: bool) -> Option<u8> {
         "r" => Some(2),
         _ => None,
     }
+}
+
+/// Inserts dictated text safely into the active terminal pane of `window` (or any live panel),
+/// honoring bracketed paste and never clobbering the OS clipboard. Only writes `\r` if
+/// `auto_submit` is explicitly enabled. Returns `true` if a live terminal pane accepted the text.
+pub fn inject_dictated_text(
+    window: &mut Window,
+    text: &str,
+    auto_submit: bool,
+    cx: &mut App,
+) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let panel = window_panel(window, cx, false).or_else(|| {
+        cx.try_global::<LivePanels>()
+            .and_then(|l| l.0.iter().find_map(|e| e.panel.upgrade()))
+    });
+    let Some(panel) = panel else {
+        return false;
+    };
+    let pane = panel.read(cx).active_pane();
+    let Some(pane) = pane else {
+        return false;
+    };
+    pane.update(cx, |pane, cx| {
+        pane.paste_text(trimmed.to_string(), window, cx);
+        if auto_submit {
+            pane.session.write("\r");
+        }
+    });
+    true
 }
 
 /// The window's terminal panel; `show`: shown, and built if it wasn't yet. None in a window
@@ -745,6 +780,7 @@ impl TerminalPanel {
             home: None,
             recent: Vec::new(),
             _subscriptions: subscriptions,
+            _live: gitviber_ui::memory::Live::new("TerminalPanel"),
         }
     }
 
@@ -842,6 +878,23 @@ impl TerminalPanel {
         let idx = self.tabs.groups.iter().position(|g| g.id == gid)?;
         self.swipe.reset();
         let group = self.tabs.groups.remove(idx);
+        if self.divider.as_ref().is_some_and(|d| d.group == gid) {
+            self.divider = None;
+        }
+        if self.rename.as_ref().is_some_and(|r| match r.target {
+            RenameTarget::Tab(t) => t == gid,
+            RenameTarget::Pane(p) => group.panes.contains(&p),
+        }) {
+            self.rename = None;
+        }
+        if self
+            .find
+            .as_ref()
+            .and_then(|f| f.pane)
+            .is_some_and(|p| group.panes.contains(&p))
+        {
+            self.close_find_bar(cx);
+        }
         self.outside.remove(&gid);
         self.outside_reads.remove(&gid);
         let mut slots = Vec::with_capacity(group.panes.len());
@@ -867,6 +920,7 @@ impl TerminalPanel {
             cx.emit(PanelEvent::Empty);
         }
         self.save_soon(cx);
+        sessions_sidebar::sessions_changed(cx);
         cx.notify();
         Some(DetachedTerminal {
             active: Some(group.id),
@@ -897,6 +951,19 @@ impl TerminalPanel {
             return self.detach_group_for_popout(gid, cx);
         }
         let from_gid = self.tabs.groups[idx].id;
+        if self.divider.as_ref().is_some_and(|d| d.group == from_gid) {
+            self.divider = None;
+        }
+        if self
+            .rename
+            .as_ref()
+            .is_some_and(|r| r.target == RenameTarget::Pane(pane))
+        {
+            self.rename = None;
+        }
+        if self.find.as_ref().is_some_and(|f| f.pane == Some(pane)) {
+            self.close_find_bar(cx);
+        }
         let next = layout::remove_pane(&self.tabs.groups[idx].layout, pane)?;
         {
             let src = &mut self.tabs.groups[idx];
@@ -912,6 +979,7 @@ impl TerminalPanel {
         let gid = fresh_id();
         self.refresh_outside_for(from_gid, cx);
         self.save_soon(cx);
+        sessions_sidebar::sessions_changed(cx);
         cx.notify();
         Some(DetachedTerminal {
             active: Some(gid),
@@ -1627,7 +1695,7 @@ impl TerminalPanel {
 
     /// A tab's color: its worktree's, as the picker shows it (picked, else its name's); a tab
     /// in another repo's `main` worktree or outside any only one picked for its folder.
-    fn tab_hue(&self, cwd: &Path, main: bool, cx: &mut Context<Self>) -> Option<gpui::Hsla> {
+    fn tab_hue(&self, cwd: &Path, main: bool, cx: &mut App) -> Option<gpui::Hsla> {
         use gitviber_refs::worktrees::{hue_color, worktree_hue, worktree_hues};
         let picked = gitviber_refs::store::colors(cx);
         let list: Vec<(String, bool)> = self
@@ -1820,6 +1888,7 @@ impl TerminalPanel {
         self.tabs.active = Some(gid);
         self.apply_dims(cx);
         self.focus_active(window, cx);
+        sessions_sidebar::sessions_changed(cx);
         cx.notify();
     }
 
@@ -1939,7 +2008,9 @@ impl TerminalPanel {
                     }
                 }
                 None => {
-                    self.tabs.groups.remove(gi);
+                    let removed = self.tabs.groups.remove(gi);
+                    self.outside.remove(&removed.id);
+                    self.outside_reads.remove(&removed.id);
                     if self
                         .tabs
                         .active
@@ -1963,6 +2034,7 @@ impl TerminalPanel {
         if renamed_gone && let Some(r) = self.rename.take() {
             going.push(r.input.focus_handle(cx));
         }
+        sessions_sidebar::sessions_changed(cx);
         self.apply_dims(cx);
         attention::agents_changed(cx);
         self.save_soon(cx);
@@ -2251,6 +2323,7 @@ impl TerminalPanel {
         self.tabs.active = Some(gid);
         self.apply_dims(cx);
         self.focus_active(window, cx);
+        sessions_sidebar::sessions_changed(cx);
         cx.notify();
     }
 
@@ -2304,7 +2377,8 @@ impl TerminalPanel {
                 self.apply_dims(cx);
                 cx.notify();
             }
-            "enter" | "space" | "escape" => self.focus_active(window, cx),
+            "enter" => self.start_rename(RenameTarget::Tab(ids[at]), window, cx),
+            "space" | "escape" => self.focus_active(window, cx),
             "backspace" | "delete" => self.close_group(ids[at], window, cx),
             _ => return,
         }
@@ -2525,9 +2599,121 @@ impl TerminalPanel {
                         }
                     }
                 }
+                self.save_soon(cx);
+                sessions_sidebar::sessions_changed(cx);
             }
         }
         cx.notify();
+    }
+
+    /// Snapshot of all tab groups in this panel for [`sessions_sidebar::SessionsSidebar`].
+    fn session_entries(
+        &self,
+        weak: &WeakEntity<Self>,
+        cx: &mut App,
+    ) -> Vec<sessions_sidebar::SessionEntry> {
+        let mut out = Vec::with_capacity(self.tabs.groups.len());
+        for g in &self.tabs.groups {
+            let title = self.group_title(g.id, cx);
+            let cwd = self
+                .panes
+                .get(&g.focused)
+                .or_else(|| g.panes.first().and_then(|id| self.panes.get(id)))
+                .map(|s| s.view.read(cx).cwd().to_path_buf())
+                .unwrap_or_default();
+            let outside = self.outside.get(&g.id);
+            let hue = self.tab_hue(&cwd, !outside.is_some_and(|o| o.linked), cx);
+            let look = crate::agent::most_urgent(g.panes.iter().map(|id| self.look_of_pane(*id)));
+            let agent_slot = g
+                .panes
+                .iter()
+                .filter_map(|id| self.panes.get(id))
+                .find(|s| s.agent.is_some());
+            let agent_name = agent_slot
+                .and_then(|s| s.agent.as_ref())
+                .map(|a| a.name.clone());
+            let since = g
+                .panes
+                .iter()
+                .filter_map(|id| self.panes.get(id))
+                .map(|s| s.since)
+                .fold(0.0_f64, f64::max);
+            let subtitle = if let Some(look) = look {
+                self.look_label(&g.panes, look)
+            } else if let Some(agent) = &agent_name {
+                agent.clone()
+            } else if g.panes.len() > 1 {
+                format!("{} · {} panes", folder_name(&cwd), g.panes.len())
+            } else {
+                folder_name(&cwd)
+            };
+            out.push(sessions_sidebar::SessionEntry {
+                panel: weak.clone(),
+                window: self.own_window,
+                group_id: g.id,
+                focused_pane: g.focused,
+                title,
+                subtitle,
+                agent_name,
+                look,
+                since,
+                is_active: self.tabs.active == Some(g.id),
+                hue,
+            });
+        }
+        out
+    }
+
+    /// Renames a tab group directly from [`sessions_sidebar::SessionsSidebar`] and persists it.
+    pub(super) fn rename_group_from_sidebar(
+        &mut self,
+        gid: u64,
+        name: String,
+        cx: &mut Context<Self>,
+    ) {
+        let shown = self.group_title(gid, cx);
+        if name == shown {
+            return;
+        }
+        let custom = (!name.is_empty()).then_some(name);
+        if let Some(g) = self.tabs.groups.iter_mut().find(|g| g.id == gid) {
+            g.name = custom;
+            self.save_soon(cx);
+            sessions_sidebar::sessions_changed(cx);
+            cx.notify();
+        }
+    }
+
+    /// Reveals and focuses a session selected in [`sessions_sidebar::SessionsSidebar`].
+    pub(super) fn activate_from_sidebar(
+        &mut self,
+        gid: u64,
+        pane: PaneId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(ws) = self.workspace() {
+            ws.update(cx, |ws, cx| ws.set_open(Slot::Bottom, true, cx));
+        }
+        if self.panes.contains_key(&pane) {
+            self.reveal_pane(pane, window, cx);
+        } else if self.tabs.groups.iter().any(|g| g.id == gid) {
+            self.activate_group(gid, window, cx);
+        }
+        sessions_sidebar::sessions_changed(cx);
+    }
+
+    /// Opens a fresh terminal session from [`sessions_sidebar::SessionsSidebar`].
+    pub(super) fn open_session_from_sidebar(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(ws) = self.workspace() {
+            ws.update(cx, |ws, cx| ws.set_open(Slot::Bottom, true, cx));
+        }
+        let dir = self.root.clone();
+        self.open_terminal(dir, None, window, cx);
     }
 
     /// What a pane's header calls it: the user's name, else the program's title, else its folder.
@@ -2758,6 +2944,11 @@ impl TerminalPanel {
             .on_action(cx.listener(|this, _: &tab::Close, window, cx| {
                 if let Some(gid) = this.tabs.active {
                     this.close_group(gid, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &terminal::RenamePane, window, cx| {
+                if let Some(gid) = this.tabs.active {
+                    this.start_rename(RenameTarget::Tab(gid), window, cx);
                 }
             }))
             .on_drag_move(cx.listener(
@@ -3289,6 +3480,10 @@ impl TerminalPanel {
             .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
                 if e.click_count() >= 2 {
                     this.start_rename(RenameTarget::Tab(gid), window, cx);
+                } else if this.tabs.active == Some(gid) {
+                    // Clicking the already-active tab focuses the strip so pressing Enter starts rename.
+                    window.focus(&this.strip_focus, cx);
+                    cx.notify();
                 } else {
                     this.activate_group(gid, window, cx);
                 }
@@ -3484,7 +3679,7 @@ impl TerminalPanel {
                     .text_color(hue.unwrap_or(if here { t.primary } else { t.subtle })),
             )
             .child(match renaming {
-                Some(input) => Self::rename_field(&input, 140.),
+                Some(input) => self.rename_field(&input, 140., cx),
                 None => div()
                     .min_w_0()
                     .whitespace_nowrap()
@@ -3924,14 +4119,27 @@ impl TerminalPanel {
     }
 
     /// The name being typed, in a tab or a pane's header: clicks in it (a double-click selects a
-    /// word) aren't the tab's or the header's.
-    fn rename_field(input: &Entity<InputState>, width: f32) -> AnyElement {
+    /// word) aren't the tab's or the header's, and Escape cancels without saving.
+    fn rename_field(
+        &self,
+        input: &Entity<InputState>,
+        width: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         div()
             .id("rename")
             .debug_selector(|| "terminal-rename".into())
             .w(px(width))
             .cursor_text()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(|_, _, cx| cx.stop_propagation())
+            .on_key_down(cx.listener(|this, e: &gpui::KeyDownEvent, window, cx| {
+                if e.keystroke.key == "escape" && !e.keystroke.modifiers.modified() {
+                    this.finish_rename(None, cx);
+                    this.focus_active(window, cx);
+                    cx.stop_propagation();
+                }
+            }))
             .child(Input::new(input).xsmall())
             .into_any_element()
     }
@@ -4212,7 +4420,7 @@ impl TerminalPanel {
                 )
             })
             .child(match renaming {
-                Some(input) => Self::rename_field(&input, 180.),
+                Some(input) => self.rename_field(&input, 180., cx),
                 None => div()
                     .min_w_0()
                     .whitespace_nowrap()
@@ -4642,13 +4850,13 @@ impl Render for TerminalPanel {
                 }
             }))
             .on_action(cx.listener(|this, _: &terminal::RenamePane, w, cx| {
-                // Only a pane with a header on screen: a split, not zoomed.
-                if let Some(g) = this
-                    .active_group()
-                    .filter(|g| g.panes.len() > 1 && !g.zoomed)
-                {
-                    let id = g.focused;
-                    this.start_rename(RenameTarget::Pane(id), w, cx);
+                if let Some(g) = this.active_group() {
+                    let target = if g.panes.len() > 1 && !g.zoomed {
+                        RenameTarget::Pane(g.focused)
+                    } else {
+                        RenameTarget::Tab(g.id)
+                    };
+                    this.start_rename(target, w, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &terminal::EqualizePanes, _, cx| {
@@ -5092,6 +5300,9 @@ mod tests {
         panel.update(cx, |p, cx| p.move_group_to(ids[0], 1, cx));
         assert_eq!(groups(cx), (vec![ids[2], ids[0], ids[1]], Some(ids[2])));
         cx.simulate_keystrokes("enter");
+        assert!(panel.read_with(cx, |p, _| p.rename.is_some()));
+        cx.simulate_keystrokes("escape");
+        assert!(panel.read_with(cx, |p, _| p.rename.is_none()));
         let pane = panel.read_with(cx, |p, _| p.active_pane()).expect("a pane");
         assert!(cx.update(|window, cx| pane.read(cx).focus_handle(cx).is_focused(window)));
         let text = pane.update(cx, |p, _| {
@@ -5569,6 +5780,13 @@ mod tests {
         assert_eq!(groups(cx).0, vec![ids[0], ids[2]]);
         assert!(on_strip(cx));
         cx.simulate_keystrokes("enter");
+        assert!(panel.read_with(cx, |p, _| p.rename.is_some()));
+        cx.simulate_keystrokes("escape");
+        assert!(panel.read_with(cx, |p, _| p.rename.is_none()));
+        assert!(in_pane(cx));
+        focus_tabs(cx);
+        assert!(on_strip(cx));
+        cx.simulate_keystrokes("space");
         assert!(in_pane(cx));
         focus_tabs(cx);
         assert!(on_strip(cx));
