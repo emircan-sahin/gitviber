@@ -149,7 +149,8 @@ pub fn runs_in_editor(chord: &str, command: &Command) -> bool {
 /// app's, as in Linux terminals.
 pub fn taken_from_terminal(chord: &str, command: &Command, mac: bool) -> bool {
     let (mods, key) = split(chord);
-    let shell_key = is_letter(key) && !mods.contains(&"shift");
+    let voice_toggle = !mac && command.id == "voice.toggle" && mods.contains(&"alt");
+    let shell_key = is_letter(key) && !mods.contains(&"shift") && !voice_toggle;
     mods.contains(&if mac { "ctrl" } else { "cmd" })
         && !shell_key
         && runs_while_typing(chord, command, mac)

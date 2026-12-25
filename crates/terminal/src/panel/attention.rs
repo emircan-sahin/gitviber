@@ -112,7 +112,6 @@ pub(super) fn agents_changed(cx: &mut App) {
         }
         // Its observers hear of every change, the count's or not; so do the worktree chip's.
         gpui::BorrowAppContext::update_global::<AgentNews, _>(cx, |_, _| {});
-        super::sessions_sidebar::sessions_changed(cx);
         gitviber_refs::hooks::agents_changed(cx);
     });
 }
@@ -770,10 +769,21 @@ impl TerminalPanel {
         state: Option<&'static str>,
         cx: &mut Context<Self>,
     ) {
-        let Some(slot) = self.panes.get(&id) else {
+        let Some(slot) = self.panes.get_mut(&id) else {
             return;
         };
         let Some(agent) = slot.agent.clone() else {
+            // Watcher can deliver an agent state before the async process walk populates
+            // `slot.agent`: stash it and trigger a targeted refresh so it is never dropped.
+            if let Some(st) = state
+                && let Some(parsed) = agent::AgentState::parse(st)
+            {
+                slot.pending_state = Some(parsed);
+                if slot.asked.is_none_or(|t| t.elapsed() >= AGENT_ASK_GAP) {
+                    slot.asked = Some(std::time::Instant::now());
+                    self.refresh_agents(Some(vec![id]), cx);
+                }
+            }
             return;
         };
         // Read on another thread, a change from before an in-band report can come after it: it

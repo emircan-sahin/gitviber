@@ -236,6 +236,7 @@ impl WorkspaceView {
         let sessions_sidebar = cx.new(|cx| gitviber_terminal::SessionsSidebar::new(window, cx));
         let overlay = cx.new(|_| ShortcutOverlay::new(workspace.clone()));
         let voice = cx.new(|cx| VoiceOverlay::new(window, cx));
+        subs.push(cx.observe(&voice, |_, _, cx| cx.notify()));
         // The workspace's own key listeners miss what goes to a dialog, which sits beside it.
         let here = window.window_handle();
         subs.push(cx.observe_keystrokes(move |this, e, window, cx| {
@@ -1729,14 +1730,18 @@ impl Render for WorkspaceView {
             .on_modifiers_changed(cx.listener(|this, e: &ModifiersChangedEvent, window, cx| {
                 this.voice
                     .update(cx, |v, cx| v.modifiers_changed(e, window, cx));
-                if !this.voice.read(cx).is_active() {
+                let suppress_overlay = {
+                    let v = this.voice.read(cx);
+                    v.is_active() || v.claims_command_hold(cx)
+                };
+                if !suppress_overlay {
                     this.overlay
                         .update(cx, |o, cx| o.modifiers_changed(e, window, cx));
                 }
             }))
             .capture_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                 if e.keystroke.key == "escape"
-                    && this.voice.read(cx).is_visible()
+                    && this.voice.read(cx).is_cancellable()
                     && this.voice.update(cx, |v, cx| v.handle_escape(cx))
                 {
                     cx.stop_propagation();
@@ -2014,9 +2019,13 @@ impl WorkspaceView {
                 }
             }))
             .on_action(cx.listener(|this, _: &view::FocusGitPanel, w, cx| {
-                this.workspace.update(cx, |ws, cx| {
-                    ws.focus_panel(Slot::Left, None, w, cx);
-                })
+                if this.effective_left_mode(cx) == gitviber_ui::state::LeftSidebarMode::Sessions {
+                    this.show_sessions(w, cx);
+                } else {
+                    this.workspace.update(cx, |ws, cx| {
+                        ws.focus_panel(Slot::Left, None, w, cx);
+                    })
+                }
             }))
             .on_action(cx.listener(|this, _: &view::ShowExplorer, w, cx| {
                 this.workspace.update(cx, |ws, cx| {

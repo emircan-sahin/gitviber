@@ -132,8 +132,10 @@ struct PaneSlot {
     /// When an in-band report last asked which agent runs here: ssh or an agent not in the table
     /// reports on and on, and a lookup is a process walk.
     asked: Option<std::time::Instant>,
-    /// When its agent was first seen or last changed state (Unix seconds).
+    /// When its agent was first seen or last changed state (Unix seconds), or when the pane opened.
     since: f64,
+    /// Optional user-selected companion avatar index (persisted in `terminals.json`).
+    avatar: Option<u8>,
     /// Its history's file in the session save, and whether it's been written.
     history_file: Option<String>,
     history_saved: bool,
@@ -323,6 +325,24 @@ impl LivePanels {
             window,
             is_popout,
         });
+        Self::notify_deferred(cx);
+    }
+
+    fn prune_and_notify(cx: &mut App) {
+        if cx.has_global::<Self>() {
+            cx.global_mut::<Self>()
+                .0
+                .retain(|e| e.panel.upgrade().is_some());
+        }
+        Self::notify_deferred(cx);
+    }
+
+    fn notify_deferred(cx: &mut App) {
+        cx.defer(|cx| {
+            gpui::BorrowAppContext::update_global::<Self, _>(cx, |live, _| {
+                live.0.retain(|e| e.panel.upgrade().is_some());
+            });
+        });
     }
 }
 
@@ -414,9 +434,10 @@ fn find_option_key(key: &str, m: &gpui::Modifiers, mac: bool) -> Option<u8> {
     }
 }
 
-/// Inserts dictated text safely into the active terminal pane of `window` (or any live panel),
-/// honoring bracketed paste and never clobbering the OS clipboard. Only writes `\r` if
-/// `auto_submit` is explicitly enabled. Returns `true` if a live terminal pane accepted the text.
+/// Inserts dictated text safely into a visible, live (non-exited) terminal pane in `window` (or
+/// an active pop-out terminal window), honoring bracketed paste and never clobbering the OS
+/// clipboard. Never silently writes into a hidden bottom dock or exited shell. Returns `true` if a
+/// live terminal pane accepted the text.
 pub fn inject_dictated_text(
     window: &mut Window,
     text: &str,
@@ -427,24 +448,64 @@ pub fn inject_dictated_text(
     if trimmed.is_empty() {
         return false;
     }
-    let panel = window_panel(window, cx, false).or_else(|| {
-        cx.try_global::<LivePanels>()
-            .and_then(|l| l.0.iter().find_map(|e| e.panel.upgrade()))
+    let dock_open =
+        Workspace::for_window(window, cx).is_some_and(|ws| ws.read(cx).is_open(Slot::Bottom));
+
+    let docked_pane = dock_open
+        .then(|| window_panel(window, cx, false))
+        .flatten()
+        .and_then(|p| p.read(cx).active_pane())
+        .filter(|pane| !pane.read(cx).has_exited());
+
+    if let Some(pane) = docked_pane {
+        pane.update(cx, |pane, cx| {
+            pane.paste_text(trimmed.to_string(), window, cx);
+            if auto_submit {
+                pane.session.write("\r");
+            }
+        });
+        return true;
+    }
+
+    // Fall back to a live pop-out terminal window when the docked terminal is hidden or empty.
+    let popout_target = cx.try_global::<LivePanels>().and_then(|l| {
+        l.0.iter().find_map(|e| {
+            if !e.is_popout {
+                return None;
+            }
+            let panel = e.panel.upgrade()?;
+            let pane = panel.read(cx).active_pane()?;
+            (!pane.read(cx).has_exited()).then_some((e.window, pane))
+        })
     });
-    let Some(panel) = panel else {
-        return false;
+    if let Some((target_win, pane)) = popout_target {
+        let ok = target_win
+            .update(cx, |_, win, cx| {
+                pane.update(cx, |pane, cx| {
+                    pane.paste_text(trimmed.to_string(), win, cx);
+                    if auto_submit {
+                        pane.session.write("\r");
+                    }
+                });
+            })
+            .is_ok();
+        return ok;
+    }
+
+    false
+}
+
+/// Opens a fresh terminal session in `window`'s terminal panel without double-spawning when
+/// the bottom dock was closed and empty.
+pub(super) fn open_new_session(window: &mut Window, cx: &mut App) {
+    let existed = window_panel(window, cx, false);
+    let had_tabs = existed.as_ref().is_some_and(|p| p.read(cx).has_terminals());
+    let Some(panel) = window_panel(window, cx, true) else {
+        return;
     };
-    let pane = panel.read(cx).active_pane();
-    let Some(pane) = pane else {
-        return false;
-    };
-    pane.update(cx, |pane, cx| {
-        pane.paste_text(trimmed.to_string(), window, cx);
-        if auto_submit {
-            pane.session.write("\r");
-        }
-    });
-    true
+    if had_tabs || !panel.read(cx).has_terminals() {
+        panel.update(cx, |p, cx| p.open_session_from_sidebar(window, cx));
+    }
 }
 
 /// The window's terminal panel; `show`: shown, and built if it wasn't yet. None in a window
@@ -834,6 +895,8 @@ impl TerminalPanel {
         }
         let weak = cx.weak_entity();
         LivePanels::register(weak, window.window_handle(), true, cx);
+        cx.on_release(|_, cx| LivePanels::prune_and_notify(cx))
+            .detach();
         for (id, slot) in detached.slots {
             panel.attach_slot(id, slot, window, cx);
         }
@@ -920,7 +983,6 @@ impl TerminalPanel {
             cx.emit(PanelEvent::Empty);
         }
         self.save_soon(cx);
-        sessions_sidebar::sessions_changed(cx);
         cx.notify();
         Some(DetachedTerminal {
             active: Some(group.id),
@@ -979,7 +1041,6 @@ impl TerminalPanel {
         let gid = fresh_id();
         self.refresh_outside_for(from_gid, cx);
         self.save_soon(cx);
-        sessions_sidebar::sessions_changed(cx);
         cx.notify();
         Some(DetachedTerminal {
             active: Some(gid),
@@ -1364,6 +1425,8 @@ impl TerminalPanel {
         );
         let me = cx.entity().downgrade();
         LivePanels::register(me, window.window_handle(), false, cx);
+        cx.on_release(|_, cx| LivePanels::prune_and_notify(cx))
+            .detach();
         if gitviber_ui::has_core(cx) {
             let events = gitviber_ui::CoreEvents::global(cx);
             subscriptions.push(cx.subscribe_in(&events, window, |this, _, e, window, cx| {
@@ -1855,7 +1918,8 @@ impl TerminalPanel {
                 in_band: false,
                 pending_state: None,
                 asked: None,
-                since: 0.,
+                since: attention::now_secs(),
+                avatar: None,
                 history_file: None,
                 history_saved: false,
                 serialized_at: 0,
@@ -1888,7 +1952,6 @@ impl TerminalPanel {
         self.tabs.active = Some(gid);
         self.apply_dims(cx);
         self.focus_active(window, cx);
-        sessions_sidebar::sessions_changed(cx);
         cx.notify();
     }
 
@@ -2034,7 +2097,6 @@ impl TerminalPanel {
         if renamed_gone && let Some(r) = self.rename.take() {
             going.push(r.input.focus_handle(cx));
         }
-        sessions_sidebar::sessions_changed(cx);
         self.apply_dims(cx);
         attention::agents_changed(cx);
         self.save_soon(cx);
@@ -2201,6 +2263,7 @@ impl TerminalPanel {
         self.find = None;
         self.rename = None;
         self.forget_saved_window(cx);
+        attention::agents_changed(cx);
         cx.notify();
     }
 
@@ -2323,7 +2386,6 @@ impl TerminalPanel {
         self.tabs.active = Some(gid);
         self.apply_dims(cx);
         self.focus_active(window, cx);
-        sessions_sidebar::sessions_changed(cx);
         cx.notify();
     }
 
@@ -2600,107 +2662,136 @@ impl TerminalPanel {
                     }
                 }
                 self.save_soon(cx);
-                sessions_sidebar::sessions_changed(cx);
             }
         }
         cx.notify();
     }
 
-    /// Snapshot of all tab groups in this panel for [`sessions_sidebar::SessionsSidebar`].
+    /// Read-only snapshot of every live pane across all tab groups in this panel for
+    /// [`sessions_sidebar::SessionsSidebar`]. Each split pane is emitted as its own entry so
+    /// split AI agents are always visible, searchable, and individually focusable.
     fn session_entries(
         &self,
         weak: &WeakEntity<Self>,
-        cx: &mut App,
+        cx: &App,
     ) -> Vec<sessions_sidebar::SessionEntry> {
-        let mut out = Vec::with_capacity(self.tabs.groups.len());
+        let mut out = Vec::with_capacity(self.panes.len());
+        let is_popout = self.source_window.is_some();
         for g in &self.tabs.groups {
-            let title = self.group_title(g.id, cx);
-            let cwd = self
-                .panes
-                .get(&g.focused)
-                .or_else(|| g.panes.first().and_then(|id| self.panes.get(id)))
-                .map(|s| s.view.read(cx).cwd().to_path_buf())
-                .unwrap_or_default();
-            let outside = self.outside.get(&g.id);
-            let hue = self.tab_hue(&cwd, !outside.is_some_and(|o| o.linked), cx);
-            let look = crate::agent::most_urgent(g.panes.iter().map(|id| self.look_of_pane(*id)));
-            let agent_slot = g
-                .panes
-                .iter()
-                .filter_map(|id| self.panes.get(id))
-                .find(|s| s.agent.is_some());
-            let agent_name = agent_slot
-                .and_then(|s| s.agent.as_ref())
-                .map(|a| a.name.clone());
-            let since = g
-                .panes
-                .iter()
-                .filter_map(|id| self.panes.get(id))
-                .map(|s| s.since)
-                .fold(0.0_f64, f64::max);
-            let subtitle = if let Some(look) = look {
-                self.look_label(&g.panes, look)
-            } else if let Some(agent) = &agent_name {
-                agent.clone()
-            } else if g.panes.len() > 1 {
-                format!("{} · {} panes", folder_name(&cwd), g.panes.len())
-            } else {
-                folder_name(&cwd)
-            };
-            out.push(sessions_sidebar::SessionEntry {
-                panel: weak.clone(),
-                window: self.own_window,
-                group_id: g.id,
-                focused_pane: g.focused,
-                title,
-                subtitle,
-                agent_name,
-                look,
-                since,
-                is_active: self.tabs.active == Some(g.id),
-                hue,
-            });
+            let group_len = g.panes.len();
+            let active_group = self.tabs.active == Some(g.id);
+            for &pane_id in &g.panes {
+                let Some(slot) = self.panes.get(&pane_id) else {
+                    continue;
+                };
+                let pane_view = slot.view.read(cx);
+                let cwd = pane_view.cwd();
+                let folder = folder_name(cwd);
+                let agent_name = slot.agent.as_ref().map(|a| a.name.clone());
+                let look = self.look_of_pane(pane_id);
+                let title = if let Some(n) = &slot.name {
+                    n.clone()
+                } else if group_len == 1
+                    && let Some(n) = &g.name
+                {
+                    n.clone()
+                } else if let Some(agent) = &agent_name {
+                    agent.clone()
+                } else if let Some(t) = pane_view.title() {
+                    t.to_string()
+                } else {
+                    folder.clone()
+                };
+                let subtitle = if let Some(look) = look {
+                    let label = self.look_label(&[pane_id], look);
+                    if let Some(agent) = &agent_name
+                        && title != *agent
+                    {
+                        format!("{agent} · {label}")
+                    } else {
+                        label
+                    }
+                } else if let Some(agent) = &agent_name {
+                    if title != *agent {
+                        agent.clone()
+                    } else {
+                        folder
+                    }
+                } else if title != folder {
+                    folder
+                } else {
+                    String::new()
+                };
+                out.push(sessions_sidebar::SessionEntry {
+                    panel: weak.clone(),
+                    window: self.own_window,
+                    group_id: g.id,
+                    pane_id,
+                    group_len,
+                    is_popout,
+                    title,
+                    subtitle,
+                    agent_name,
+                    avatar: slot.avatar,
+                    look,
+                    since: slot.since,
+                    is_active: active_group && g.focused == pane_id,
+                });
+            }
         }
         out
     }
 
-    /// Renames a tab group directly from [`sessions_sidebar::SessionsSidebar`] and persists it.
-    pub(super) fn rename_group_from_sidebar(
+    /// Renames a pane directly from [`sessions_sidebar::SessionsSidebar`]. Mirrors `g.name` when
+    /// the pane is alone in its tab so the tab strip and sidebar stay in sync.
+    pub(super) fn rename_pane_from_sidebar(
         &mut self,
-        gid: u64,
+        pane_id: PaneId,
         name: String,
         cx: &mut Context<Self>,
     ) {
-        let shown = self.group_title(gid, cx);
-        if name == shown {
+        let custom = (!name.is_empty()).then_some(name);
+        if let Some(slot) = self.panes.get_mut(&pane_id) {
+            slot.name = custom.clone();
+        } else {
             return;
         }
-        let custom = (!name.is_empty()).then_some(name);
-        if let Some(g) = self.tabs.groups.iter_mut().find(|g| g.id == gid) {
+        if let Some(g) = self
+            .tabs
+            .groups
+            .iter_mut()
+            .find(|g| g.panes.len() == 1 && g.panes[0] == pane_id)
+        {
             g.name = custom;
+        }
+        self.save_soon(cx);
+        cx.notify();
+    }
+
+    /// Cycles and persists a pane's companion avatar choice.
+    pub(super) fn cycle_pane_avatar(
+        &mut self,
+        pane_id: PaneId,
+        current_index: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let next = ((current_index + 1) % gitviber_ui::avatars::ALL.len()) as u8;
+        if let Some(slot) = self.panes.get_mut(&pane_id) {
+            slot.avatar = Some(next);
             self.save_soon(cx);
-            sessions_sidebar::sessions_changed(cx);
             cx.notify();
         }
     }
 
-    /// Reveals and focuses a session selected in [`sessions_sidebar::SessionsSidebar`].
-    pub(super) fn activate_from_sidebar(
+    /// Reveals and focuses a specific pane selected in [`sessions_sidebar::SessionsSidebar`]
+    /// without opening the main window's bottom dock for popped-out sessions.
+    pub(super) fn activate_pane_from_sidebar(
         &mut self,
-        gid: u64,
-        pane: PaneId,
+        pane_id: PaneId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(ws) = self.workspace() {
-            ws.update(cx, |ws, cx| ws.set_open(Slot::Bottom, true, cx));
-        }
-        if self.panes.contains_key(&pane) {
-            self.reveal_pane(pane, window, cx);
-        } else if self.tabs.groups.iter().any(|g| g.id == gid) {
-            self.activate_group(gid, window, cx);
-        }
-        sessions_sidebar::sessions_changed(cx);
+        self.reveal_pane(pane_id, window, cx);
     }
 
     /// Opens a fresh terminal session from [`sessions_sidebar::SessionsSidebar`].
@@ -2709,7 +2800,9 @@ impl TerminalPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(ws) = self.workspace() {
+        if self.source_window.is_none()
+            && let Some(ws) = self.workspace()
+        {
             ws.update(cx, |ws, cx| ws.set_open(Slot::Bottom, true, cx));
         }
         let dir = self.root.clone();

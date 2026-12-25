@@ -25,7 +25,7 @@ use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, ClipboardItem, Context, Entity, InteractiveElement as _, IntoElement,
     ModifiersChangedEvent, MouseButton, ParentElement as _, Render,
-    StatefulInteractiveElement as _, Styled as _, Task, Window, deferred, div,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, deferred, div,
     prelude::FluentBuilder as _, px, rems,
 };
 
@@ -78,50 +78,70 @@ pub struct VoiceOverlay {
     /// Hold-to-talk check task on non-macOS when a modifier is held.
     #[cfg(not(target_os = "macos"))]
     hold_task: Option<Task<()>>,
+    _settings_sub: Subscription,
     _live: Live,
 }
 
 impl VoiceOverlay {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        #[cfg(target_os = "macos")]
-        let (monitor, monitor_rx, monitor_task) = {
-            let (tx, rx) = mpsc::sync_channel::<LocalKeyEvent>(64);
-            let mon = gitviber_voice::hotkey::macos::LocalMonitor::install(tx);
-            let task = mon.as_ref().map(|_| {
-                cx.spawn_in(window, async move |this, cx| {
-                    loop {
-                        cx.background_executor()
-                            .timer(Duration::from_millis(25))
-                            .await;
-                        let ok = this.update_in(cx, |this, window, cx| {
-                            this.drain_macos_monitor(window, cx);
-                        });
-                        if ok.is_err() {
-                            break;
-                        }
-                    }
-                })
-            });
-            (mon, Some(rx), task)
-        };
-        #[cfg(not(target_os = "macos"))]
-        let _ = (window, cx);
-
-        Self {
+        let settings_sub = cx.observe_global_in::<Settings>(window, |this, window, cx| {
+            this.sync_macos_monitor(window, cx);
+        });
+        let mut this = Self {
             phase: Phase::Idle,
             session: None,
             tap: ModifierTapMachine::new(),
             poll_task: None,
             #[cfg(target_os = "macos")]
-            _monitor: monitor,
+            _monitor: None,
             #[cfg(target_os = "macos")]
-            monitor_rx,
+            monitor_rx: None,
             #[cfg(target_os = "macos")]
-            _monitor_task: monitor_task,
+            _monitor_task: None,
             #[cfg(not(target_os = "macos"))]
             hold_task: None,
+            _settings_sub: settings_sub,
             _live: Live::new("VoiceOverlay"),
+        };
+        this.sync_macos_monitor(window, cx);
+        this
+    }
+
+    fn sync_macos_monitor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(target_os = "macos")]
+        {
+            let s = Settings::get(cx);
+            let want = s.voice_enabled && modifier_from_setting(s.voice_modifier).is_some();
+            if want && self._monitor.is_none() {
+                let (tx, rx) = mpsc::sync_channel::<LocalKeyEvent>(64);
+                let mon = gitviber_voice::hotkey::macos::LocalMonitor::install(tx);
+                let task = mon.as_ref().map(|_| {
+                    cx.spawn_in(window, async move |this, cx| {
+                        loop {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(25))
+                                .await;
+                            let ok = this.update_in(cx, |this, window, cx| {
+                                this.drain_macos_monitor(window, cx);
+                            });
+                            if ok.is_err() {
+                                break;
+                            }
+                        }
+                    })
+                });
+                self._monitor = mon;
+                self.monitor_rx = Some(rx);
+                self._monitor_task = task;
+            } else if !want && self._monitor.is_some() {
+                self._monitor = None;
+                self.monitor_rx = None;
+                self._monitor_task = None;
+                self.tap.reset();
+            }
         }
+        #[cfg(not(target_os = "macos"))]
+        let _ = (window, cx);
     }
 
     /// True while connecting, listening, or finalizing — used by `ShortcutOverlay` to avoid
@@ -133,9 +153,22 @@ impl VoiceOverlay {
         )
     }
 
-    /// True while the bottom widget is visible on screen (including errors / copyable transcript).
-    pub fn is_visible(&self) -> bool {
-        !matches!(self.phase, Phase::Idle)
+    /// True when Voice Hold-to-Talk is configured on Command, so holding ⌘ must not pop up the
+    /// full-screen `ShortcutOverlay` mid-speech.
+    pub fn claims_command_hold(&self, cx: &App) -> bool {
+        let s = Settings::get(cx);
+        s.voice_enabled
+            && s.voice_trigger == VoiceTriggerSetting::HoldToTalk
+            && matches!(
+                s.voice_modifier,
+                VoiceModifierSetting::LeftCommand | VoiceModifierSetting::RightCommand
+            )
+    }
+
+    /// True while Escape should cancel or dismiss the overlay. Intentionally `false` during the
+    /// brief `Inserted` flash so Vim/shell Escape keys are never swallowed right after dictation.
+    pub fn is_cancellable(&self) -> bool {
+        !matches!(self.phase, Phase::Idle | Phase::Inserted { .. })
     }
 
     /// Elapsed seconds while an active recording/connecting/finalizing phase is running.
@@ -166,7 +199,7 @@ impl VoiceOverlay {
 
     /// Cancels recording or dismisses an error/result banner cleanly. Returns `true` if handled.
     pub fn handle_escape(&mut self, cx: &mut Context<Self>) -> bool {
-        if matches!(self.phase, Phase::Idle) {
+        if !self.is_cancellable() {
             return false;
         }
         self.cancel(cx);

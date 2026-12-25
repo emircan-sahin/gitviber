@@ -62,6 +62,8 @@ pub(super) struct SavedPane {
     pub dir: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub avatar: Option<u8>,
     /// Its history's file in terminal-history/.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub history: Option<String>,
@@ -351,6 +353,7 @@ fn from_legacy(saved: &Value, write: &mut dyn FnMut(&str, &str)) -> SavedSet {
                     cwd,
                     dir: p.get("dir").and_then(Value::as_str).map(String::from),
                     name: p.get("name").and_then(Value::as_str).map(String::from),
+                    avatar: None,
                     history,
                     agent: p.get("agent").cloned(),
                 })
@@ -614,6 +617,7 @@ impl TerminalPanel {
                                 dir: (dir != cwd).then_some(dir),
                                 cwd,
                                 name: slot.name.clone(),
+                                avatar: slot.avatar,
                                 history: slot
                                     .history_saved
                                     .then(|| slot.history_file.clone())
@@ -788,6 +792,9 @@ impl TerminalPanel {
                 );
                 if let Some(slot) = self.panes.get_mut(&id) {
                     slot.name = p.name.clone();
+                    slot.avatar = p
+                        .avatar
+                        .map(|idx| (idx as usize % gitviber_ui::avatars::ALL.len()) as u8);
                     // Its file holds what the pane shows: saved again only once it changes.
                     slot.history_file = history.as_ref().and(p.history.clone());
                     slot.history_saved = slot.history_file.is_some();

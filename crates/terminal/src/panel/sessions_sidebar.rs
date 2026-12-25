@@ -1,8 +1,11 @@
-//! Grokbot-inspired left sidebar listing every live terminal session (both detected AI agents
-//! and plain shell tabs) across windows, with Nano Banana companion avatars, live status dots,
-//! search, timestamps, and bidirectional inline rename synced with `TerminalPanel`.
+//! Grokbot-inspired left sidebar listing every live terminal pane (including individual split
+//! panes and AI agents) across docked and popped-out windows.
+//!
+//! Synchronizes reactively via `LivePanels` + `cx.observe(&panel)` so splits, pop-outs, dock-backs,
+//! reorders, merges, renames, and agent state changes always reflect immediately without manual
+//! broadcast calls.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use gitviber_ui::actions::terminal;
@@ -12,10 +15,9 @@ use gitviber_ui::widgets::{Ends, Pressable as _, single_line};
 use gitviber_ui::{ActiveAppTheme as _, AppTheme};
 use gpui::{
     AnyElement, AnyWindowHandle, App, AppContext as _, Context, Entity, EntityId, FocusHandle,
-    Focusable, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement as _, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, WeakEntity, Window, div, img, prelude::FluentBuilder as _, px,
-    rems,
+    Focusable, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _,
+    Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    Task, WeakEntity, Window, div, img, prelude::FluentBuilder as _, px, rems,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -26,49 +28,27 @@ use super::attention::{AgentNews, look_dot, now_secs};
 use super::{LivePanels, PaneId, TerminalPanel};
 use crate::agent::Look;
 
-/// Global signal emitted whenever any terminal session opens, closes, activates, renames, or
-/// changes agent/title status. Observed by [`SessionsSidebar`].
-#[derive(Default)]
-pub(super) struct SessionNews {
-    pending: bool,
-}
-
-impl gpui::Global for SessionNews {}
-
-/// Debounced broadcast on session list changes (one notification per GPUI frame).
-pub(super) fn sessions_changed(cx: &mut App) {
-    let news = cx.default_global::<SessionNews>();
-    if news.pending {
-        return;
-    }
-    news.pending = true;
-    cx.defer(|cx| {
-        let news = cx.default_global::<SessionNews>();
-        news.pending = false;
-        gpui::BorrowAppContext::update_global::<SessionNews, _>(cx, |_, _| {});
-    });
-}
-
-/// Snapshot of one live terminal tab group rendered in [`SessionsSidebar`].
+/// Snapshot of one live terminal pane rendered in [`SessionsSidebar`].
 #[derive(Clone)]
 pub(super) struct SessionEntry {
     pub panel: WeakEntity<TerminalPanel>,
     pub window: AnyWindowHandle,
     pub group_id: u64,
-    pub focused_pane: PaneId,
+    pub pane_id: PaneId,
+    pub group_len: usize,
+    pub is_popout: bool,
     pub title: String,
     pub subtitle: String,
     pub agent_name: Option<String>,
+    pub avatar: Option<u8>,
     pub look: Option<Look>,
     pub since: f64,
     pub is_active: bool,
-    #[allow(dead_code)]
-    pub hue: Option<Hsla>,
 }
 
 struct SidebarRename {
     panel: WeakEntity<TerminalPanel>,
-    group_id: u64,
+    pane_id: PaneId,
     input: Entity<InputState>,
     _events: Subscription,
 }
@@ -77,9 +57,10 @@ struct SidebarRename {
 pub struct SessionsSidebar {
     search: Entity<InputState>,
     rename: Option<SidebarRename>,
-    selected: Option<(EntityId, u64)>,
-    /// Per-session avatar index overrides (clicking a session's avatar cycles buddies).
-    avatar_overrides: HashMap<(EntityId, u64), usize>,
+    /// Keyboard cursor inside the list (shown only while the sidebar itself has focus).
+    selected: Option<PaneId>,
+    /// Live `cx.observe` subscriptions keyed by `TerminalPanel` entity id.
+    panel_subs: HashMap<EntityId, Subscription>,
     focus: FocusHandle,
     scroll: ScrollHandle,
     _tick: Task<()>,
@@ -89,7 +70,7 @@ pub struct SessionsSidebar {
 
 impl SessionsSidebar {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        cx.default_global::<SessionNews>();
+        cx.default_global::<LivePanels>();
         cx.default_global::<AgentNews>();
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
         let search_sub = cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
@@ -107,25 +88,50 @@ impl SessionsSidebar {
                 }
             }
         });
-        Self {
+        let mut this = Self {
             search,
             rename: None,
             selected: None,
-            avatar_overrides: HashMap::new(),
+            panel_subs: HashMap::new(),
             focus: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
             _tick: tick,
             _subs: vec![
                 search_sub,
-                cx.observe_global::<SessionNews>(|_, cx| cx.notify()),
+                cx.observe_global::<LivePanels>(|this, cx| {
+                    this.reconcile_panel_subs(cx);
+                    cx.notify();
+                }),
                 cx.observe_global::<AgentNews>(|_, cx| cx.notify()),
                 cx.observe_global::<AppTheme>(|_, cx| cx.notify()),
             ],
             _live: Live::new("SessionsSidebar"),
+        };
+        this.reconcile_panel_subs(cx);
+        this
+    }
+
+    fn reconcile_panel_subs(&mut self, cx: &mut Context<Self>) {
+        let panels: Vec<Entity<TerminalPanel>> = cx
+            .try_global::<LivePanels>()
+            .map(|live| {
+                live.0
+                    .iter()
+                    .filter_map(|e| e.panel.upgrade())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let live_ids: HashSet<EntityId> = panels.iter().map(Entity::entity_id).collect();
+        self.panel_subs.retain(|id, _| live_ids.contains(id));
+        for panel in panels {
+            let id = panel.entity_id();
+            self.panel_subs
+                .entry(id)
+                .or_insert_with(|| cx.observe(&panel, |_, _, cx| cx.notify()));
         }
     }
 
-    fn all_sessions(&self, cx: &mut App) -> Vec<SessionEntry> {
+    fn all_sessions(&self, cx: &App) -> Vec<SessionEntry> {
         let panels: Vec<(WeakEntity<TerminalPanel>, Entity<TerminalPanel>)> = cx
             .try_global::<LivePanels>()
             .map(|live| {
@@ -138,7 +144,7 @@ impl SessionsSidebar {
         let query = self.search.read(cx).value().trim().to_lowercase();
         let mut out = Vec::new();
         for (weak, panel) in panels {
-            let rows = panel.update(cx, |p, cx| p.session_entries(&weak, cx));
+            let rows = panel.read(cx).session_entries(&weak, cx);
             for row in rows {
                 if !query.is_empty() {
                     let matches_title = row.title.to_lowercase().contains(&query);
@@ -157,27 +163,17 @@ impl SessionsSidebar {
         out
     }
 
-    fn avatar_index(&self, entry: &SessionEntry) -> usize {
-        let key = (entry.panel.entity_id(), entry.group_id);
-        self.avatar_overrides.get(&key).copied().unwrap_or_else(|| {
-            avatars::index_for_agent(entry.agent_name.as_deref(), entry.group_id)
-        })
-    }
-
-    fn cycle_avatar(&mut self, key: (EntityId, u64), current: usize, cx: &mut Context<Self>) {
-        // Bound map size in case many transient sessions come and go over a long run.
-        if self.avatar_overrides.len() > 256 {
-            self.avatar_overrides.clear();
-        }
-        self.avatar_overrides
-            .insert(key, (current + 1) % avatars::ALL.len());
-        cx.notify();
+    fn avatar_index(entry: &SessionEntry) -> usize {
+        entry
+            .avatar
+            .map(|i| i as usize % avatars::ALL.len())
+            .unwrap_or_else(|| avatars::index_for_agent(entry.agent_name.as_deref(), entry.pane_id))
     }
 
     fn start_rename(
         &mut self,
         panel: WeakEntity<TerminalPanel>,
-        group_id: u64,
+        pane_id: PaneId,
         current: String,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -205,7 +201,7 @@ impl SessionsSidebar {
         });
         self.rename = Some(SidebarRename {
             panel,
-            group_id,
+            pane_id,
             input,
             _events: events,
         });
@@ -220,7 +216,7 @@ impl SessionsSidebar {
             && let Some(panel) = rename.panel.upgrade()
         {
             panel.update(cx, |p, cx| {
-                p.rename_group_from_sidebar(rename.group_id, name, cx);
+                p.rename_pane_from_sidebar(rename.pane_id, name, cx);
             });
         }
         cx.notify();
@@ -232,21 +228,20 @@ impl SessionsSidebar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.selected = Some((entry.panel.entity_id(), entry.group_id));
+        self.selected = None;
         let Some(panel) = entry.panel.upgrade() else {
             return;
         };
         let target_window = entry.window;
-        let gid = entry.group_id;
-        let pane = entry.focused_pane;
+        let pane = entry.pane_id;
         if target_window == window.window_handle() {
             panel.update(cx, |p, cx| {
-                p.activate_from_sidebar(gid, pane, window, cx);
+                p.activate_pane_from_sidebar(pane, window, cx);
             });
         } else {
             let _ = target_window.update(cx, |_, target_win, cx| {
                 panel.update(cx, |p, cx| {
-                    p.activate_from_sidebar(gid, pane, target_win, cx);
+                    p.activate_pane_from_sidebar(pane, target_win, cx);
                 });
             });
         }
@@ -258,26 +253,20 @@ impl SessionsSidebar {
             return;
         };
         let target_window = entry.window;
-        let gid = entry.group_id;
+        let pane = entry.pane_id;
         if target_window == window.window_handle() {
-            panel.update(cx, |p, cx| p.close_group(gid, window, cx));
+            panel.update(cx, |p, cx| p.close_pane(pane, window, cx));
         } else {
             let _ = target_window.update(cx, |_, target_win, cx| {
-                panel.update(cx, |p, cx| p.close_group(gid, target_win, cx));
+                target_win.activate_window();
+                panel.update(cx, |p, cx| p.close_pane(pane, target_win, cx));
             });
         }
     }
 
-    /// Creates a new terminal session in the current window's terminal panel.
+    /// Creates a new terminal session in the current window's terminal panel without double-spawning.
     pub fn spawn_new_session(&self, window: &mut Window, cx: &mut App) {
-        if let Some(panel) = super::window_panel(window, cx, true) {
-            panel.update(cx, |p, cx| p.open_session_from_sidebar(window, cx));
-        } else if let Some(ws) = cx
-            .try_global::<LivePanels>()
-            .and_then(|l| l.0.iter().find_map(|e| e.panel.upgrade()))
-        {
-            ws.update(cx, |p, cx| p.open_session_from_sidebar(window, cx));
-        }
+        super::open_new_session(window, cx);
     }
 
     fn on_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -291,16 +280,14 @@ impl SessionsSidebar {
         if entries.is_empty() {
             return;
         }
-        let at = self.selected.and_then(|(eid, gid)| {
-            entries
-                .iter()
-                .position(|r| r.panel.entity_id() == eid && r.group_id == gid)
-        });
+        let at = self
+            .selected
+            .and_then(|pid| entries.iter().position(|r| r.pane_id == pid))
+            .or_else(|| entries.iter().position(|r| r.is_active));
         if let Some(to) =
             gitviber_ui::widgets::list_step(&e.keystroke, at, entries.len(), Ends::Stop, false)
         {
-            let row = &entries[to];
-            self.selected = Some((row.panel.entity_id(), row.group_id));
+            self.selected = Some(entries[to].pane_id);
             self.scroll.scroll_to_item(to);
             cx.notify();
             cx.stop_propagation();
@@ -319,26 +306,25 @@ impl SessionsSidebar {
         &self,
         index: usize,
         entry: SessionEntry,
+        in_split_rail: bool,
+        sidebar_focused: bool,
         now: f64,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = cx.app_theme().clone();
-        let key = (entry.panel.entity_id(), entry.group_id);
-        let is_selected = self.selected == Some(key);
-        let highlighted = entry.is_active || is_selected;
+        let pane_id = entry.pane_id;
+        let is_kb_selected = sidebar_focused && self.selected == Some(pane_id) && !entry.is_active;
+        let highlighted = entry.is_active;
         let renaming_input = self
             .rename
             .as_ref()
-            .filter(|r| {
-                r.panel.entity_id() == entry.panel.entity_id() && r.group_id == entry.group_id
-            })
+            .filter(|r| r.pane_id == pane_id)
             .map(|r| r.input.clone());
 
-        let avatar_idx = self.avatar_index(&entry);
+        let avatar_idx = Self::avatar_index(&entry);
         let avatar_path = avatars::path(avatar_idx);
         let time_label = format_age(now, entry.since);
-        let group_id = entry.group_id;
-        let row_group: SharedString = format!("session-row-{index}-{group_id}").into();
+        let row_group: SharedString = format!("session-row-{index}-{pane_id}").into();
         let unread_attention = entry.look.is_some() && !entry.is_active;
 
         let entry_click = entry.clone();
@@ -346,6 +332,7 @@ impl SessionsSidebar {
         let entry_close = entry.clone();
         let title_for_rename = entry.title.clone();
         let panel_for_rename = entry.panel.clone();
+        let panel_for_avatar = entry.panel.clone();
 
         let dot_halo = if highlighted {
             t.active
@@ -354,17 +341,19 @@ impl SessionsSidebar {
         };
 
         let avatar = div()
-            .id(("session-avatar", group_id))
+            .id(("session-avatar", pane_id))
             .pressable(cx)
             .relative()
             .flex_none()
             .w(px(28.))
             .h(px(28.))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(move |_, _, cx| {
                 cx.stop_propagation();
-                this.cycle_avatar(key, avatar_idx, cx);
-            }))
+                if let Some(panel) = panel_for_avatar.upgrade() {
+                    panel.update(cx, |p, cx| p.cycle_pane_avatar(pane_id, avatar_idx, cx));
+                }
+            })
             .tooltip(|window, cx| {
                 gpui_kit::component::tooltip::Tooltip::new("Click to switch avatar")
                     .build(window, cx)
@@ -390,7 +379,7 @@ impl SessionsSidebar {
 
         let title_el = match renaming_input {
             Some(input) => div()
-                .id(("session-rename", group_id))
+                .id(("session-rename", pane_id))
                 .w_full()
                 .cursor_text()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -404,21 +393,34 @@ impl SessionsSidebar {
                 }))
                 .child(Input::new(&input).xsmall())
                 .into_any_element(),
-            None => div()
+            None => h_flex()
                 .min_w_0()
-                .truncate()
-                .text_size(rems(0.8125))
-                .font_weight(if highlighted || unread_attention {
-                    t.semibold()
-                } else {
-                    t.medium()
+                .items_center()
+                .gap_1()
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(rems(0.8125))
+                        .font_weight(if highlighted || unread_attention {
+                            t.semibold()
+                        } else {
+                            t.medium()
+                        })
+                        .text_color(if highlighted {
+                            t.foreground
+                        } else {
+                            t.foreground.opacity(0.92)
+                        })
+                        .child(single_line(&entry.title)),
+                )
+                .when(entry.is_popout, |d| {
+                    d.child(
+                        Icon::new(IconName::SquareArrowOutUpRight)
+                            .size(px(11.))
+                            .text_color(t.muted_foreground.opacity(0.65)),
+                    )
                 })
-                .text_color(if highlighted {
-                    t.foreground
-                } else {
-                    t.foreground.opacity(0.92)
-                })
-                .child(single_line(&entry.title))
                 .into_any_element(),
         };
 
@@ -450,45 +452,54 @@ impl SessionsSidebar {
                 .bottom_0()
                 .items_center()
                 .gap(px(1.))
-                .pl_1()
-                .rounded(px(6.))
-                .bg(if highlighted { t.active } else { t.hover })
                 .invisible()
                 .group_hover(row_group.clone(), |s| s.visible())
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
-                    Button::new(("session-rename-btn", group_id))
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::Pencil)
-                        .tooltip("Rename session")
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.start_rename(
-                                entry_rename.panel.clone(),
-                                entry_rename.group_id,
-                                entry_rename.title.clone(),
-                                window,
-                                cx,
-                            );
-                        })),
+                    div()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(
+                            Button::new(("session-rename-btn", pane_id))
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::Pencil)
+                                .tooltip("Rename session")
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.start_rename(
+                                        entry_rename.panel.clone(),
+                                        entry_rename.pane_id,
+                                        entry_rename.title.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                })),
+                        ),
                 )
                 .child(
-                    Button::new(("session-close-btn", group_id))
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::Close)
-                        .tooltip("Close session")
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            cx.stop_propagation();
-                            this.close_entry(&entry_close, window, cx);
-                        })),
+                    div()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(
+                            Button::new(("session-close-btn", pane_id))
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::Close)
+                                .tooltip(if entry_close.group_len > 1 {
+                                    "Close split pane"
+                                } else {
+                                    "Close session"
+                                })
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.close_entry(&entry_close, window, cx);
+                                })),
+                        ),
                 )
         });
 
+        let is_popout = entry.is_popout;
         div()
-            .id(("session-row", group_id))
-            .debug_selector(move || format!("session-row-{group_id}"))
+            .id(("session-row", pane_id))
+            .debug_selector(move || format!("session-row-{pane_id}"))
             .group(row_group)
             .pressable(cx)
             .relative()
@@ -497,15 +508,18 @@ impl SessionsSidebar {
             .gap_2p5()
             .px_2()
             .py_1p5()
-            .mx_1p5()
+            .when(!in_split_rail, |d| d.mx_1p5())
             .rounded(px(8.))
             .when(highlighted, |d| d.bg(t.active.opacity(0.9)))
             .when(!highlighted, |d| d.hover(|s| s.bg(t.hover.opacity(0.7))))
+            .when(is_kb_selected, |d| {
+                d.border_1().border_color(t.primary.opacity(0.55))
+            })
             .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
-                if e.click_count() >= 2 {
+                if e.click_count() >= 2 && !is_popout {
                     this.start_rename(
                         panel_for_rename.clone(),
-                        group_id,
+                        pane_id,
                         title_for_rename.clone(),
                         window,
                         cx,
@@ -545,11 +559,12 @@ impl Focusable for SessionsSidebar {
 }
 
 impl Render for SessionsSidebar {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.app_theme().clone();
         let entries = self.all_sessions(cx);
         let now = now_secs();
         let has_query = !self.search.read(cx).value().trim().is_empty();
+        let sidebar_focused = self.focus.is_focused(window);
 
         let body: AnyElement = if entries.is_empty() {
             v_flex()
@@ -615,11 +630,67 @@ impl Render for SessionsSidebar {
                 })
                 .into_any_element()
         } else {
-            let rows: Vec<AnyElement> = entries
-                .into_iter()
-                .enumerate()
-                .map(|(i, entry)| self.render_row(i, entry, now, cx))
-                .collect();
+            // Zero-Header Grouped Rail: single-pane tabs render as standalone flat rows;
+            // consecutive split panes from the same tab group share a subtle left accent rail.
+            let mut items: Vec<AnyElement> = Vec::with_capacity(entries.len());
+            let mut i = 0;
+            while i < entries.len() {
+                let key = (entries[i].panel.entity_id(), entries[i].group_id);
+                let mut end = i + 1;
+                while end < entries.len()
+                    && (entries[end].panel.entity_id(), entries[end].group_id) == key
+                {
+                    end += 1;
+                }
+                if end - i >= 2 {
+                    let any_active = entries[i..end].iter().any(|e| e.is_active);
+                    let rail_rows: Vec<AnyElement> = entries[i..end]
+                        .iter()
+                        .enumerate()
+                        .map(|(offset, entry)| {
+                            self.render_row(
+                                i + offset,
+                                entry.clone(),
+                                true,
+                                sidebar_focused,
+                                now,
+                                cx,
+                            )
+                        })
+                        .collect();
+                    items.push(
+                        div()
+                            .mx_1p5()
+                            .my(px(2.))
+                            .pl_1()
+                            .pr(px(2.))
+                            .py(px(2.))
+                            .rounded(px(9.))
+                            .bg(t.hover.opacity(0.28))
+                            .border_l_2()
+                            .border_color(if any_active {
+                                t.primary.opacity(0.75)
+                            } else {
+                                t.border_strong.opacity(0.65)
+                            })
+                            .flex()
+                            .flex_col()
+                            .gap(px(1.))
+                            .children(rail_rows)
+                            .into_any_element(),
+                    );
+                } else {
+                    items.push(self.render_row(
+                        i,
+                        entries[i].clone(),
+                        false,
+                        sidebar_focused,
+                        now,
+                        cx,
+                    ));
+                }
+                i = end;
+            }
             div()
                 .id("sessions-list")
                 .flex_1()
@@ -630,7 +701,7 @@ impl Render for SessionsSidebar {
                 .flex()
                 .flex_col()
                 .gap(px(1.))
-                .children(rows)
+                .children(items)
                 .into_any_element()
         };
 
@@ -642,18 +713,18 @@ impl Render for SessionsSidebar {
             .size_full()
             .on_key_down(cx.listener(Self::on_key_down))
             .on_action(cx.listener(|this, _: &terminal::RenamePane, window, cx| {
+                if this.rename.is_some() || this.search.read(cx).focus_handle(cx).is_focused(window)
+                {
+                    return;
+                }
                 let entries = this.all_sessions(cx);
                 let target = this
                     .selected
-                    .and_then(|(eid, gid)| {
-                        entries
-                            .iter()
-                            .find(|r| r.panel.entity_id() == eid && r.group_id == gid)
-                    })
+                    .and_then(|pid| entries.iter().find(|r| r.pane_id == pid))
                     .or_else(|| entries.iter().find(|r| r.is_active))
                     .or_else(|| entries.first());
                 if let Some(row) = target.cloned() {
-                    this.start_rename(row.panel, row.group_id, row.title, window, cx);
+                    this.start_rename(row.panel, row.pane_id, row.title, window, cx);
                 }
             }))
             .child(
