@@ -5,7 +5,7 @@
 // The GPUI derive macros name `gpui::…`; the Kit answers to that name.
 extern crate gpui_kit as gpui;
 
-pub use gitviber_assets::{assets, fonts};
+pub use gitviber_assets::{assets, avatars, fonts};
 mod backend;
 pub mod colors;
 pub mod dev;
