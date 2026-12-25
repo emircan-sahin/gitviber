@@ -112,7 +112,9 @@ fn host(
 /// An example keeps its own settings and state (in the temp folder) rather than rewriting the
 /// app's, unless GITVIBER_CONFIG_DIR names a folder.
 fn use_own_config_dir() {
-    crate::store::use_config_dir(std::env::temp_dir().join("gitviber-dev"));
+    crate::store::use_config_dir(
+        std::env::temp_dir().join(format!("gitviber-dev-{}", std::process::id())),
+    );
 }
 
 /// Starts the app with one window showing what `build` makes.
