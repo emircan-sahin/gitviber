@@ -506,6 +506,12 @@ impl WorkspaceView {
         self.voice.update(cx, |v, cx| v.preview_for_snapshot(cx));
     }
 
+    #[cfg(feature = "snapshot")]
+    pub(crate) fn spawn_session_for_snapshot(&self, window: &mut Window, cx: &mut App) {
+        self.sessions_sidebar
+            .update(cx, |s, cx| s.spawn_new_session(window, cx));
+    }
+
     fn left_mode_switcher(&self, cx: &mut Context<Self>) -> AnyElement {
         use gitviber_ui::state::LeftSidebarMode;
         let mode = self.effective_left_mode(cx);
