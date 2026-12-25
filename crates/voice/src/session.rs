@@ -133,6 +133,10 @@ fn run_session_worker(
     let mut recorded_pcm = Vec::<u8>::with_capacity(32_000 * 10);
     let mut saw_speech = false;
 
+    // Enter Listening immediately once the microphone is live so the waveform, timer, and stop
+    // button are always responsive even if Gemini Live WebSocket is still connecting or falls back.
+    let _ = ui_tx.send(VoiceEvent::Listening);
+
     if opts.model.is_live() {
         // Spawn Live WebSocket streamer concurrently while we buffer PCM locally for fallback.
         let (ws_tx, ws_rx) = mpsc::sync_channel::<AudioChunk>(64);
@@ -147,9 +151,7 @@ fn run_session_worker(
                         return;
                     }
                     match update {
-                        LiveUpdate::Connected => {
-                            let _ = ui_ws.send(VoiceEvent::Listening);
-                        }
+                        LiveUpdate::Connected => {}
                         LiveUpdate::Interim(t) => {
                             let _ = ui_ws.send(VoiceEvent::Interim(t));
                         }
@@ -162,6 +164,7 @@ fn run_session_worker(
             .ok();
 
         let mut ws_alive = live_handle.is_some();
+        let mut ws_dropped = false;
         while !stop.load(Ordering::Relaxed) {
             if started.elapsed() >= max_duration {
                 break;
@@ -177,6 +180,7 @@ fn run_session_worker(
                     }
                     if ws_alive && ws_tx.try_send(chunk).is_err() {
                         ws_alive = false;
+                        ws_dropped = true;
                     }
                 }
                 Ok(CaptureEvent::Error(err)) => {
@@ -190,9 +194,21 @@ fn run_session_worker(
             }
         }
 
-        // Stop mic and close upstream WebSocket channel to flush final transcript.
+        // Stop mic and drain any already-queued trailing audio chunks before closing WS.
         capture.stop();
         drop(capture);
+        while let Ok(CaptureEvent::Chunk(chunk)) = cap_rx.try_recv() {
+            if chunk.rms >= SILENCE_RMS {
+                saw_speech = true;
+            }
+            if recorded_pcm.len() + chunk.pcm_le.len() <= MAX_BUFFERED_PCM_BYTES {
+                recorded_pcm.extend_from_slice(&chunk.pcm_le);
+            }
+            if ws_alive && ws_tx.try_send(chunk).is_err() {
+                ws_alive = false;
+                ws_dropped = true;
+            }
+        }
         drop(ws_tx);
 
         if cancel.load(Ordering::Relaxed) {
@@ -206,15 +222,15 @@ fn run_session_worker(
             .unwrap_or_else(|| Err("Gemini Live worker stopped unexpectedly.".into()));
 
         match live_res {
-            Ok(text) if !text.is_empty() => {
+            Ok(text) if !text.is_empty() && !ws_dropped => {
                 let _ = ui_tx.send(VoiceEvent::Finished(text));
             }
             Ok(_) if !saw_speech => {
                 let _ = ui_tx.send(VoiceEvent::Finished(String::new()));
             }
             Ok(_) | Err(_) => {
-                // Automatic graceful fallback to Gemini 2.5 Flash REST on buffered PCM so the
-                // user never loses their spoken prompt if Live WebSocket had a hiccup.
+                // Automatic graceful fallback to Gemini 2.5 Flash REST on full buffered PCM so the
+                // user never loses spoken words if Live WebSocket stalled or dropped chunks.
                 if !saw_speech || recorded_pcm.len() < 3_200 {
                     let _ = ui_tx.send(VoiceEvent::Finished(String::new()));
                     return;
@@ -231,7 +247,6 @@ fn run_session_worker(
         }
     } else {
         // Batch mode (Gemini 2.5 Flash or Gemini 2.5 Pro): record cleanly, then transcribe once.
-        let _ = ui_tx.send(VoiceEvent::Listening);
         while !stop.load(Ordering::Relaxed) {
             if started.elapsed() >= max_duration {
                 break;
@@ -257,6 +272,14 @@ fn run_session_worker(
         }
         capture.stop();
         drop(capture);
+        while let Ok(CaptureEvent::Chunk(chunk)) = cap_rx.try_recv() {
+            if chunk.rms >= SILENCE_RMS {
+                saw_speech = true;
+            }
+            if recorded_pcm.len() + chunk.pcm_le.len() <= MAX_BUFFERED_PCM_BYTES {
+                recorded_pcm.extend_from_slice(&chunk.pcm_le);
+            }
+        }
 
         if cancel.load(Ordering::Relaxed) {
             let _ = ui_tx.send(VoiceEvent::Cancelled);

@@ -19,8 +19,7 @@ use super::fields::{choice, segmented, switch, text};
 use super::shell::{Group, Page, Row};
 
 pub fn page(win: &SettingsWindow, cx: &gpui_kit::App) -> Page {
-    let dir = store::config_dir();
-    let has_saved = gitviber_voice::has_saved_key(&dir);
+    let has_saved = win.data.voice_has_saved_key;
     let has_env = gitviber_voice::has_env_key();
     let has_key = has_saved || has_env;
     let status_text = win.data.voice_status.clone();
@@ -172,18 +171,26 @@ pub fn page(win: &SettingsWindow, cx: &gpui_kit::App) -> Page {
             window.use_keyed_state("voice-api-key-input", cx, |w, cx| {
                 InputState::new(w, cx)
                     .masked(true)
-                    .placeholder(if has_saved {
-                        "••••••••••••  (saved — paste to replace)"
-                    } else {
-                        "Paste Gemini API key"
-                    })
+                    .placeholder(key_placeholder(has_saved))
             });
         let input_save = input.clone();
+        let input_clear = input.clone();
         let input_enter = input.clone();
         let weak_save = weak.clone();
         let weak_test = weak.clone();
         let weak_clear = weak.clone();
         let weak_enter = weak.clone();
+
+        // Sync masked placeholder only when `has_saved` changes (never trigger render loops).
+        let last_saved: Entity<bool> =
+            window.use_keyed_state("voice-api-key-saved-flag", cx, |_, _| has_saved);
+        if *last_saved.read(cx) != has_saved {
+            last_saved.update(cx, |flag, _| *flag = has_saved);
+            let want_placeholder = key_placeholder(has_saved);
+            input.update(cx, |i, cx| {
+                i.set_placeholder(want_placeholder, window, cx);
+            });
+        }
 
         // Keep input subscription alive via window keyed state so Enter saves directly.
         window.use_keyed_state("voice-api-key-sub", cx, move |w, cx| {
@@ -251,13 +258,29 @@ pub fn page(win: &SettingsWindow, cx: &gpui_kit::App) -> Page {
                                 .ghost()
                                 .small()
                                 .label("Clear")
-                                .on_click(move |_, _, cx| {
-                                    let _ = gitviber_voice::clear_api_key(&store::config_dir());
-                                    let _ = weak_clear.update(cx, |w, cx| {
-                                        w.data.voice_status =
-                                            Some((false, "Saved Gemini API key cleared.".into()));
-                                        cx.notify();
-                                    });
+                                .on_click(move |_, w, cx| {
+                                    match gitviber_voice::clear_api_key(&store::config_dir()) {
+                                        Ok(()) => {
+                                            input_clear.update(cx, |i, cx| {
+                                                i.set_value("", w, cx);
+                                                i.set_placeholder(key_placeholder(false), w, cx);
+                                            });
+                                            let _ = weak_clear.update(cx, |win, cx| {
+                                                win.data.voice_has_saved_key = false;
+                                                win.data.voice_status = Some((
+                                                    true,
+                                                    "Saved Gemini API key cleared.".into(),
+                                                ));
+                                                cx.notify();
+                                            });
+                                        }
+                                        Err(err) => {
+                                            let _ = weak_clear.update(cx, |win, cx| {
+                                                win.data.voice_status = Some((false, err));
+                                                cx.notify();
+                                            });
+                                        }
+                                    }
                                 }),
                         )
                     }),
@@ -326,11 +349,10 @@ pub fn page(win: &SettingsWindow, cx: &gpui_kit::App) -> Page {
         ("es-ES".into(), "Español (es-ES)".into()),
     ];
 
-    let mic_hint = match gitviber_voice::mic_permission() {
-        gitviber_voice::MicPermission::Denied => {
-            "Microphone permission is currently denied in System Settings → Privacy → Microphone."
-        }
-        _ => "Choose the microphone GitViber captures when voice dictation starts.",
+    let mic_hint = if win.data.voice_mic_denied {
+        "Microphone permission is currently denied in System Settings → Privacy → Microphone."
+    } else {
+        "Choose the microphone GitViber captures when voice dictation starts."
     };
 
     Page::new().groups([
@@ -464,6 +486,14 @@ pub fn page(win: &SettingsWindow, cx: &gpui_kit::App) -> Page {
     ])
 }
 
+fn key_placeholder(has_saved: bool) -> &'static str {
+    if has_saved {
+        "••••••••••••  (saved — paste to replace)"
+    } else {
+        "Paste Gemini API key"
+    }
+}
+
 fn save_key_and_clear(
     weak: &gpui_kit::WeakEntity<SettingsWindow>,
     input: &Entity<InputState>,
@@ -474,8 +504,12 @@ fn save_key_and_clear(
     let dir = store::config_dir();
     match gitviber_voice::save_api_key(&dir, raw) {
         Ok(()) => {
-            input.update(cx, |i, cx| i.set_value("", window, cx));
+            input.update(cx, |i, cx| {
+                i.set_value("", window, cx);
+                i.set_placeholder(key_placeholder(true), window, cx);
+            });
             let _ = weak.update(cx, |w, cx| {
+                w.data.voice_has_saved_key = true;
                 w.data.voice_status = Some((true, "Gemini API key saved (encrypted).".into()));
                 cx.notify();
             });

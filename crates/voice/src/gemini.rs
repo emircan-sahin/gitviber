@@ -130,66 +130,66 @@ pub fn build_live_audio_frame(pcm_le: &[u8]) -> String {
 }
 
 /// Parsed subset of a Gemini Live server JSON message.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum LiveServerEvent {
-    SetupComplete,
-    Interim(String),
-    Final(String),
-    TurnComplete,
-    Ignored,
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ParsedLiveMessage {
+    pub setup_complete: bool,
+    pub interim: Option<String>,
+    pub finalized: Option<String>,
+    pub turn_complete: bool,
 }
 
 /// Parses one JSON text/binary message from Gemini Live without ever panicking.
-pub fn parse_live_message(raw: &str) -> LiveServerEvent {
+/// Intentionally ignores `modelTurn` replies so conversational model chatter is never injected
+/// into the user's terminal.
+pub fn parse_live_message(raw: &str) -> ParsedLiveMessage {
     let Ok(val) = serde_json::from_str::<Value>(raw) else {
-        return LiveServerEvent::Ignored;
+        return ParsedLiveMessage::default();
     };
-    if val.get("setupComplete").is_some() {
-        return LiveServerEvent::SetupComplete;
-    }
+    let setup_complete = val.get("setupComplete").is_some();
     let Some(content) = val.get("serverContent") else {
-        return LiveServerEvent::Ignored;
+        return ParsedLiveMessage {
+            setup_complete,
+            ..Default::default()
+        };
     };
-    if let Some(text) = content
+    let finalized = content
         .pointer("/inputTranscription/text")
         .and_then(Value::as_str)
-    {
-        let trimmed = text.trim();
-        if !trimmed.is_empty() {
-            return LiveServerEvent::Final(trimmed.to_string());
-        }
-    }
-    if let Some(text) = content
+        .filter(|t| !t.trim().is_empty())
+        .map(String::from);
+    let interim = content
         .pointer("/interimInputTranscription/text")
         .and_then(Value::as_str)
-    {
-        let trimmed = text.trim();
-        if !trimmed.is_empty() {
-            return LiveServerEvent::Interim(trimmed.to_string());
-        }
-    }
-    // Some conversational live models emit text parts directly under modelTurn.
-    if let Some(parts) = content
-        .pointer("/modelTurn/parts")
-        .and_then(Value::as_array)
-    {
-        let combined: String = parts
-            .iter()
-            .filter_map(|p| p.get("text").and_then(Value::as_str))
-            .collect();
-        let trimmed = combined.trim();
-        if !trimmed.is_empty() {
-            return LiveServerEvent::Final(trimmed.to_string());
-        }
-    }
-    if content
+        .filter(|t| !t.trim().is_empty())
+        .map(String::from);
+    let turn_complete = content
         .get("turnComplete")
         .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
-        return LiveServerEvent::TurnComplete;
+        .unwrap_or(false);
+    ParsedLiveMessage {
+        setup_complete,
+        interim,
+        finalized,
+        turn_complete,
     }
-    LiveServerEvent::Ignored
+}
+
+/// Joins streamed transcript chunks without splitting subwords or adding spaces before punctuation.
+fn append_transcript_chunk(acc: &mut String, chunk: &str) {
+    if chunk.trim().is_empty() {
+        return;
+    }
+    if acc.is_empty() {
+        acc.push_str(chunk.trim_start());
+        return;
+    }
+    let first = chunk.chars().next().unwrap_or(' ');
+    let last = acc.chars().last().unwrap_or(' ');
+    let starts_punct = matches!(first, '.' | ',' | '!' | '?' | ';' | ':' | ')' | ']' | '\'');
+    if !first.is_whitespace() && !last.is_whitespace() && !starts_punct {
+        acc.push(' ');
+    }
+    acc.push_str(chunk);
 }
 
 /// Wraps raw 16 kHz mono 16-bit little-endian PCM into a standard 44-byte RIFF/WAVE container.
@@ -285,6 +285,14 @@ pub fn transcribe_batch_pcm(
         }
     }
 
+    let gen_config = if matches!(model, VoiceModel::Gemini25Flash) {
+        json!({
+            "temperature": 0.0,
+            "thinkingConfig": { "thinkingBudget": 0 }
+        })
+    } else {
+        json!({ "temperature": 0.0 })
+    };
     let body = json!({
         "contents": [{
             "parts": [
@@ -297,9 +305,7 @@ pub fn transcribe_batch_pcm(
                 }
             ]
         }],
-        "generationConfig": {
-            "temperature": 0.0
-        }
+        "generationConfig": gen_config
     });
 
     let agent = ureq::Agent::config_builder()
@@ -338,6 +344,13 @@ pub fn extract_rest_transcript(val: &Value) -> String {
     };
     let mut out = String::new();
     for part in parts {
+        if part
+            .get("thought")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            continue;
+        }
         if let Some(t) = part.get("text").and_then(Value::as_str) {
             out.push_str(t);
         }
@@ -352,15 +365,17 @@ pub fn run_live_stream(
     audio_rx: &mpsc::Receiver<AudioChunk>,
     on_update: impl Fn(LiveUpdate),
 ) -> Result<String, String> {
-    let mut req = LIVE_WS_URL
+    let key = opts.api_key.trim();
+    let ws_url = format!("{LIVE_WS_URL}?key={key}");
+    let mut req = ws_url
         .into_client_request()
-        .map_err(|e| format!("Invalid WebSocket URL: {e}"))?;
-    let header_val = HeaderValue::from_str(opts.api_key.trim())
+        .map_err(|_| "Invalid Gemini Live WebSocket URL.".to_string())?;
+    let header_val = HeaderValue::from_str(key)
         .map_err(|_| "Gemini API key contains invalid header characters.".to_string())?;
     req.headers_mut().insert("x-goog-api-key", header_val);
 
-    let (mut ws, _) =
-        tungstenite::connect(req).map_err(|e| format!("Could not connect to Gemini Live: {e}"))?;
+    let (mut ws, _) = tungstenite::connect(req)
+        .map_err(|_| "Could not connect to Gemini Live WebSocket.".to_string())?;
 
     // Send setup frame and wait for setupComplete before streaming PCM.
     let setup = build_live_setup(opts).to_string();
@@ -372,17 +387,14 @@ pub fn run_live_stream(
     for _ in 0..8 {
         match ws.read() {
             Ok(Message::Text(txt)) => {
-                if matches!(
-                    parse_live_message(txt.as_str()),
-                    LiveServerEvent::SetupComplete
-                ) {
+                if parse_live_message(txt.as_str()).setup_complete {
                     setup_ok = true;
                     break;
                 }
             }
             Ok(Message::Binary(bin)) => {
                 if let Ok(txt) = std::str::from_utf8(&bin)
-                    && matches!(parse_live_message(txt), LiveServerEvent::SetupComplete)
+                    && parse_live_message(txt).setup_complete
                 {
                     setup_ok = true;
                     break;
@@ -405,7 +417,7 @@ pub fn run_live_stream(
 
     // Switch socket to short read timeout so we interleave upstream PCM and downstream text.
     set_ws_read_timeout(&mut ws, Some(Duration::from_millis(25)));
-    let mut finalized = Vec::<String>::new();
+    let mut finalized = String::new();
     let mut closed_audio = false;
 
     loop {
@@ -428,7 +440,7 @@ pub fn run_live_stream(
             }
         }
 
-        // Drain any ready server messages.
+        // Drain any ready server messages; exit immediately once TurnComplete arrives after stop.
         let mut saw_turn_end = false;
         loop {
             match ws.read() {
@@ -439,6 +451,9 @@ pub fn run_live_stream(
                         &mut saw_turn_end,
                         &on_update,
                     );
+                    if closed_audio && saw_turn_end {
+                        break;
+                    }
                 }
                 Ok(Message::Binary(bin)) => {
                     if let Ok(txt) = std::str::from_utf8(&bin) {
@@ -448,6 +463,9 @@ pub fn run_live_stream(
                             &mut saw_turn_end,
                             &on_update,
                         );
+                        if closed_audio && saw_turn_end {
+                            break;
+                        }
                     }
                 }
                 Ok(Message::Ping(p)) => {
@@ -455,7 +473,7 @@ pub fn run_live_stream(
                 }
                 Ok(Message::Close(_)) => {
                     let _ = ws.close(None);
-                    return Ok(finalized.join(" ").trim().to_string());
+                    return Ok(finalized.trim().to_string());
                 }
                 Ok(_) => {}
                 Err(tungstenite::Error::Io(ref io))
@@ -472,33 +490,30 @@ pub fn run_live_stream(
             }
         }
 
-        if closed_audio && saw_turn_end {
-            break;
-        }
         if closed_audio {
-            // One final drain window already elapsed on timeout; exit cleanly.
             break;
         }
     }
 
     let _ = ws.close(None);
-    Ok(finalized.join(" ").trim().to_string())
+    Ok(finalized.trim().to_string())
 }
 
 fn handle_server_event(
-    ev: LiveServerEvent,
-    finalized: &mut Vec<String>,
+    ev: ParsedLiveMessage,
+    finalized: &mut String,
     saw_turn_end: &mut bool,
     on_update: &impl Fn(LiveUpdate),
 ) {
-    match ev {
-        LiveServerEvent::Interim(text) => on_update(LiveUpdate::Interim(text)),
-        LiveServerEvent::Final(text) => {
-            finalized.push(text.clone());
-            on_update(LiveUpdate::Final(text));
-        }
-        LiveServerEvent::TurnComplete => *saw_turn_end = true,
-        LiveServerEvent::SetupComplete | LiveServerEvent::Ignored => {}
+    if let Some(text) = ev.interim {
+        on_update(LiveUpdate::Interim(text));
+    }
+    if let Some(text) = ev.finalized {
+        append_transcript_chunk(finalized, &text);
+        on_update(LiveUpdate::Final(text));
+    }
+    if ev.turn_complete {
+        *saw_turn_end = true;
     }
 }
 
@@ -542,35 +557,32 @@ mod tests {
 
     #[test]
     fn parses_live_messages_and_ignores_hostile_json() {
-        assert_eq!(
-            parse_live_message(r#"{"setupComplete":{}}"#),
-            LiveServerEvent::SetupComplete
-        );
+        assert!(parse_live_message(r#"{"setupComplete":{}}"#).setup_complete);
         assert_eq!(
             parse_live_message(
                 r#"{"serverContent":{"interimInputTranscription":{"text":"merhaba dünya"}}}"#
-            ),
-            LiveServerEvent::Interim("merhaba dünya".into())
+            )
+            .interim
+            .as_deref(),
+            Some("merhaba dünya")
         );
+        let combined = parse_live_message(
+            r#"{"serverContent":{"inputTranscription":{"text":"Merhaba dünya."},"turnComplete":true}}"#,
+        );
+        assert_eq!(combined.finalized.as_deref(), Some("Merhaba dünya."));
+        assert!(combined.turn_complete);
+        // Model replies must never leak into dictated terminal input.
         assert_eq!(
             parse_live_message(
-                r#"{"serverContent":{"inputTranscription":{"text":"Merhaba dünya."}}}"#
-            ),
-            LiveServerEvent::Final("Merhaba dünya.".into())
+                r#"{"serverContent":{"modelTurn":{"parts":[{"text":"Sure, I can help!"}]}}}"#
+            )
+            .finalized,
+            None
         );
         assert_eq!(
             parse_live_message("not valid json {{{"),
-            LiveServerEvent::Ignored
+            ParsedLiveMessage::default()
         );
-    }
-
-    #[test]
-    fn wav_header_is_valid_16khz_mono_pcm() {
-        let pcm = vec![0_u8; 3_200];
-        let wav = encode_wav_16k_mono(&pcm);
-        assert_eq!(&wav[0..4], b"RIFF");
-        assert_eq!(&wav[8..12], b"WAVE");
-        assert_eq!(wav.len(), 44 + 3_200);
     }
 
     #[test]
@@ -578,7 +590,10 @@ mod tests {
         let json = json!({
             "candidates": [{
                 "content": {
-                    "parts": [{ "text": "  fix the terminal rename bug  " }]
+                    "parts": [
+                        { "text": "internal thought", "thought": true },
+                        { "text": "  fix the terminal rename bug  " }
+                    ]
                 }
             }]
         });

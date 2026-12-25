@@ -368,6 +368,8 @@ pub struct Data {
     pub git: GitData,
     pub skill: Option<SkillInfo>,
     pub voice_devices: Vec<String>,
+    pub voice_has_saved_key: bool,
+    pub voice_mic_denied: bool,
     pub voice_testing: bool,
     pub voice_status: Option<(bool, String)>,
 }
@@ -523,13 +525,22 @@ impl SettingsWindow {
     }
 
     fn load_voice_devices(&mut self, cx: &mut Context<Self>) {
+        let dir = gitviber_ui::store::config_dir();
         let task = cx.spawn(async move |this, cx| {
-            let devices = cx
+            let (devices, has_saved_key, mic_denied) = cx
                 .background_executor()
-                .spawn(async move { gitviber_voice::list_input_devices() })
+                .spawn(async move {
+                    (
+                        gitviber_voice::list_input_devices(),
+                        gitviber_voice::has_saved_key(&dir),
+                        gitviber_voice::mic_permission() == gitviber_voice::MicPermission::Denied,
+                    )
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.data.voice_devices = devices;
+                this.data.voice_has_saved_key = has_saved_key;
+                this.data.voice_mic_denied = mic_denied;
                 cx.notify();
             });
         });
