@@ -519,7 +519,6 @@ impl WorkspaceView {
         let t = cx.app_theme().clone();
         let has_news = self.terminal_news.is_some();
         let ws = self.workspace.clone();
-        let sessions = self.sessions_sidebar.clone();
         let pill = |id: &'static str, label: &'static str, target: LeftSidebarMode, dot: bool| {
             let active = mode == target;
             div()
@@ -578,27 +577,8 @@ impl WorkspaceView {
                     )),
             )
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(2.))
-                    .when(mode == LeftSidebarMode::Sessions, |d| {
-                        d.child(
-                            gpui_kit::component::button::Button::new("sessions-new-btn")
-                                .ghost()
-                                .xsmall()
-                                .icon(gpui_kit::assets::IconName::Plus)
-                                .tooltip("New session")
-                                .on_click(move |_, window, cx| {
-                                    sessions.update(cx, |s, cx| s.spawn_new_session(window, cx));
-                                }),
-                        )
-                    })
-                    .child(
-                        gpui_kit::component::button::Button::new((
-                            "hide-slot",
-                            Slot::Left as usize,
-                        ))
+                div().flex().items_center().gap(px(2.)).child(
+                    gpui_kit::component::button::Button::new(("hide-slot", Slot::Left as usize))
                         .ghost()
                         .xsmall()
                         .icon(gpui_kit::assets::IconName::PanelLeftClose)
@@ -606,7 +586,7 @@ impl WorkspaceView {
                         .on_click(move |_, window, cx| {
                             ws.update(cx, |ws, cx| ws.hide(Slot::Left, window, cx))
                         }),
-                    ),
+                ),
             )
             .into_any_element()
     }

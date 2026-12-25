@@ -58,7 +58,7 @@ Working with coding agents turns your workflow into orchestrating parallel runs,
 </p>
 
 - **Instant worktree switching.** Every worktree in the top bar shows its change count, pull request, and CI check status. Spin one up from any branch, commit, issue, or PR — with `.env` copied via `.worktreeinclude` and your agent started automatically.
-- **Know who needs you.** Switch the left sidebar between **Git** and **Sessions** to monitor every live terminal and agent with search, status dots, and bidirectional renaming — alongside terminal tab dots, Dock badge counts, optional desktop notifications, and a top-bar **Agents** menu sorted by urgency.
+- **Know who needs you.** Switch the left sidebar between **Git** and **Sessions** to monitor every live terminal and agent with numbered terminals, grouped split panes, search, status dots, and bidirectional renaming — alongside terminal tab dots, Dock badge counts, optional desktop notifications, and a top-bar **Agents** menu sorted by urgency.
 - **Voice dictation (opt-in, macOS & Linux).** Add your own Gemini API key (masked and encrypted locally) in `Settings → Voice`, tap Left `⌘` (or `Ctrl+Alt+V` on Linux) for a live bottom dictation pill with real-time preview, and drop clean text directly into your terminal without clobbering your clipboard.
 - **Seamless session resume.** Quit with agents running and restored terminals bring back splits, scrollback, and the resume command for Claude Code, Codex, Antigravity CLI (`agy`), Gemini CLI, or opencode ready to go.
 - **Read long agent replies.** The terminal opens with JetBrains Mono Light at 14 pt, bold headings, Gruber Darker colors and smooth trackpad scrolling. Customize these in Settings → Terminal.

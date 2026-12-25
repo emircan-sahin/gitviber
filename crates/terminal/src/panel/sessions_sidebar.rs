@@ -325,7 +325,7 @@ impl SessionsSidebar {
         let avatar_path = avatars::path(avatar_idx);
         let time_label = format_age(now, entry.since);
         let row_group: SharedString = format!("session-row-{index}-{pane_id}").into();
-        let unread_attention = entry.look.is_some() && !entry.is_active;
+        let unread_attention = entry.look.is_some_and(Look::is_news) && !entry.is_active;
 
         let entry_click = entry.clone();
         let entry_rename = entry.clone();
@@ -358,7 +358,29 @@ impl SessionsSidebar {
                 gpui_kit::component::tooltip::Tooltip::new("Click to switch avatar")
                     .build(window, cx)
             })
-            .child(img(SharedString::new_static(avatar_path)).size_full())
+            .child(if entry.avatar.is_some() || entry.agent_name.is_some() {
+                img(SharedString::new_static(avatar_path))
+                    .size_full()
+                    .into_any_element()
+            } else {
+                div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(7.))
+                    .bg(t.foreground.opacity(0.06))
+                    .child(
+                        Icon::new(IconName::SquareTerminal)
+                            .size(px(16.))
+                            .text_color(if highlighted {
+                                t.primary
+                            } else {
+                                t.muted_foreground
+                            }),
+                    )
+                    .into_any_element()
+            })
             .when_some(entry.look, |d, look| {
                 d.child(
                     div()
@@ -507,10 +529,21 @@ impl SessionsSidebar {
             .items_center()
             .gap_2p5()
             .px_2()
-            .py_1p5()
+            .py_2()
             .when(!in_split_rail, |d| d.mx_1p5())
             .rounded(px(8.))
-            .when(highlighted, |d| d.bg(t.active.opacity(0.9)))
+            .when(highlighted, |d| {
+                d.bg(t.primary.opacity(0.12)).child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_2()
+                        .bottom_2()
+                        .w(px(3.))
+                        .rounded_full()
+                        .bg(t.primary),
+                )
+            })
             .when(!highlighted, |d| d.hover(|s| s.bg(t.hover.opacity(0.7))))
             .when(is_kb_selected, |d| {
                 d.border_1().border_color(t.primary.opacity(0.55))
@@ -541,7 +574,11 @@ impl SessionsSidebar {
                                 .min_w_0()
                                 .truncate()
                                 .text_size(px(11.5))
-                                .text_color(t.muted_foreground.opacity(0.8))
+                                .text_color(if unread_attention {
+                                    t.primary
+                                } else {
+                                    t.muted_foreground
+                                })
                                 .child(single_line(&entry.subtitle)),
                         )
                     }),
@@ -630,8 +667,6 @@ impl Render for SessionsSidebar {
                 })
                 .into_any_element()
         } else {
-            // Zero-Header Grouped Rail: single-pane tabs render as standalone flat rows;
-            // consecutive split panes from the same tab group share a subtle left accent rail.
             let mut items: Vec<AnyElement> = Vec::with_capacity(entries.len());
             let mut i = 0;
             while i < entries.len() {
@@ -643,7 +678,6 @@ impl Render for SessionsSidebar {
                     end += 1;
                 }
                 if end - i >= 2 {
-                    let any_active = entries[i..end].iter().any(|e| e.is_active);
                     let rail_rows: Vec<AnyElement> = entries[i..end]
                         .iter()
                         .enumerate()
@@ -662,20 +696,24 @@ impl Render for SessionsSidebar {
                         div()
                             .mx_1p5()
                             .my(px(2.))
-                            .pl_1()
-                            .pr(px(2.))
-                            .py(px(2.))
-                            .rounded(px(9.))
-                            .bg(t.hover.opacity(0.28))
-                            .border_l_2()
-                            .border_color(if any_active {
-                                t.primary.opacity(0.75)
-                            } else {
-                                t.border_strong.opacity(0.65)
-                            })
+                            .p(px(3.))
+                            .rounded(px(10.))
+                            .border_1()
+                            .border_color(t.border)
                             .flex()
                             .flex_col()
                             .gap(px(1.))
+                            .child(
+                                h_flex()
+                                    .px_2()
+                                    .py_1()
+                                    .gap_1p5()
+                                    .text_size(px(11.))
+                                    .font_weight(t.medium())
+                                    .text_color(t.muted_foreground)
+                                    .child(Icon::new(IconName::Columns2).size(px(12.)))
+                                    .child(format!("Split · {} panes", entries[i].group_len)),
+                            )
                             .children(rail_rows)
                             .into_any_element(),
                     );
@@ -728,30 +766,64 @@ impl Render for SessionsSidebar {
                 }
             }))
             .child(
-                div().flex_none().px_2().pt_0p5().pb_1p5().child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .h(px(28.))
-                        .px_2()
-                        .rounded(px(8.))
-                        .bg(t.hover.opacity(0.6))
-                        .border_1()
-                        .border_color(t.border.opacity(0.35))
-                        .child(
-                            div().flex_1().min_w_0().child(
-                                Input::new(&self.search)
-                                    .xsmall()
-                                    .appearance(false)
-                                    .cleanable(true)
-                                    .prefix(
-                                        Icon::new(IconName::Search)
-                                            .size(px(13.))
-                                            .text_color(t.muted_foreground.opacity(0.8)),
-                                    ),
+                h_flex()
+                    .flex_none()
+                    .px_2()
+                    .pt_0p5()
+                    .pb_1p5()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id("sessions-new-btn")
+                            .pressable(cx)
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .h(px(30.))
+                            .px_2p5()
+                            .rounded(px(7.))
+                            .bg(t.primary.opacity(0.13))
+                            .hover(|s| s.bg(t.primary.opacity(0.22)))
+                            .text_color(t.primary)
+                            .text_size(rems(0.76))
+                            .font_weight(t.semibold())
+                            .child(Icon::new(IconName::Plus).size(px(14.)))
+                            .child("New")
+                            .tooltip(|window, cx| {
+                                gpui_kit::component::tooltip::Tooltip::new("New session")
+                                    .build(window, cx)
+                            })
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.spawn_new_session(window, cx)
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .flex_1()
+                            .min_w_0()
+                            .h(px(30.))
+                            .px_2()
+                            .rounded(px(8.))
+                            .bg(t.hover.opacity(0.6))
+                            .border_1()
+                            .border_color(t.border.opacity(0.35))
+                            .child(
+                                div().flex_1().min_w_0().child(
+                                    Input::new(&self.search)
+                                        .xsmall()
+                                        .appearance(false)
+                                        .cleanable(true)
+                                        .prefix(
+                                            Icon::new(IconName::Search)
+                                                .size(px(13.))
+                                                .text_color(t.muted_foreground.opacity(0.8)),
+                                        ),
+                                ),
                             ),
-                        ),
-                ),
+                    ),
             )
             .child(body)
     }

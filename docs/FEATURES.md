@@ -213,6 +213,9 @@ reading.
   classic, or click **Sessions** at the top of the left sidebar; plain non-git folders default to
   it) to see every live terminal and running agent across windows with search, live status dots,
   timestamps, and bidirectional inline rename synced with terminal tabs.
+  Use **+ New** beside search to start a session. Terminal 2.1 is the first pane of
+  the second tab. Split panes share a frame, and the blue dot flags sessions that
+  need attention or have unread activity.
 - **Voice dictation (`Settings → Voice`).** Opt-in macOS & Linux voice dictation powered by your
   own Gemini API key (`gemini-transcribe-live-1` live streaming or Gemini 2.5 Flash / Pro batch).
   Tap Left `⌘` inside GitViber on macOS (or press `⌥⌘V` / `Ctrl+Alt+V` on Linux) to open a

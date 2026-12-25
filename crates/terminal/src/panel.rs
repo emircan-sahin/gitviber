@@ -2677,10 +2677,10 @@ impl TerminalPanel {
     ) -> Vec<sessions_sidebar::SessionEntry> {
         let mut out = Vec::with_capacity(self.panes.len());
         let is_popout = self.source_window.is_some();
-        for g in &self.tabs.groups {
+        for (tab, g) in self.tabs.groups.iter().enumerate() {
             let group_len = g.panes.len();
             let active_group = self.tabs.active == Some(g.id);
-            for &pane_id in &g.panes {
+            for (pane, &pane_id) in g.panes.iter().enumerate() {
                 let Some(slot) = self.panes.get(&pane_id) else {
                     continue;
                 };
@@ -2697,13 +2697,22 @@ impl TerminalPanel {
                     n.clone()
                 } else if let Some(agent) = &agent_name {
                     agent.clone()
-                } else if let Some(t) = pane_view.title() {
+                } else if let Some(t) = pane_view.title().filter(|title| {
+                    // Shell prompts often repeat the same user@host prefix across every pane.
+                    !title
+                        .split_once(':')
+                        .is_some_and(|(host, _)| host.contains('@') && !host.contains(' '))
+                }) {
                     t.to_string()
                 } else {
                     folder.clone()
                 };
                 let subtitle = if let Some(look) = look {
-                    let label = self.look_label(&[pane_id], look);
+                    let label = match look {
+                        crate::agent::Look::Working => "Working".to_owned(),
+                        crate::agent::Look::Done => "Finished".to_owned(),
+                        _ => look.label(None),
+                    };
                     if let Some(agent) = &agent_name
                         && title != *agent
                     {
@@ -2717,10 +2726,16 @@ impl TerminalPanel {
                     } else {
                         folder
                     }
-                } else if title != folder {
-                    folder
                 } else {
-                    String::new()
+                    let mut label = format!("Terminal {}", tab + 1);
+                    if group_len > 1 {
+                        label.push_str(&format!(".{}", pane + 1));
+                    }
+                    if title != folder {
+                        label.push_str(" · ");
+                        label.push_str(&folder);
+                    }
+                    label
                 };
                 out.push(sessions_sidebar::SessionEntry {
                     panel: weak.clone(),
