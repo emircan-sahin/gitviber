@@ -358,8 +358,8 @@ impl SessionsSidebar {
             .pressable(cx)
             .relative()
             .flex_none()
-            .w(px(34.))
-            .h(px(34.))
+            .w(px(28.))
+            .h(px(28.))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, _, cx| {
                 cx.stop_propagation();
@@ -376,18 +376,22 @@ impl SessionsSidebar {
                         .absolute()
                         .bottom(px(-1.))
                         .right(px(-1.))
-                        .p(px(2.))
+                        .p(px(1.5))
                         .rounded_full()
                         .bg(dot_halo)
                         .child(look_dot(look, cx)),
                 )
             });
 
+        let is_renaming = renaming_input.is_some();
+        let show_subtitle = !is_renaming
+            && !entry.subtitle.trim().is_empty()
+            && entry.subtitle.trim() != entry.title.trim();
+
         let title_el = match renaming_input {
             Some(input) => div()
                 .id(("session-rename", group_id))
-                .flex_1()
-                .min_w_0()
+                .w_full()
                 .cursor_text()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(|_, _, cx| cx.stop_propagation())
@@ -401,7 +405,6 @@ impl SessionsSidebar {
                 .child(Input::new(&input).xsmall())
                 .into_any_element(),
             None => div()
-                .flex_1()
                 .min_w_0()
                 .truncate()
                 .text_size(rems(0.8125))
@@ -419,76 +422,85 @@ impl SessionsSidebar {
                 .into_any_element(),
         };
 
-        let right_slot = h_flex()
-            .flex_none()
-            .items_center()
-            .gap(px(4.))
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap(px(5.))
-                    .group_hover(row_group.clone(), |s| s.invisible().w(px(0.)))
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(t.muted_foreground.opacity(0.75))
-                            .child(time_label),
-                    )
-                    .when(unread_attention, |d| {
-                        d.child(div().w(px(7.)).h(px(7.)).rounded_full().bg(t.primary))
-                    }),
-            )
-            .child(
-                h_flex()
-                    .items_center()
-                    .gap(px(1.))
-                    .invisible()
-                    .group_hover(row_group.clone(), |s| s.visible())
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
-                        Button::new(("session-rename-btn", group_id))
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::Pencil)
-                            .tooltip("Rename session")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.start_rename(
-                                    entry_rename.panel.clone(),
-                                    entry_rename.group_id,
-                                    entry_rename.title.clone(),
-                                    window,
-                                    cx,
-                                );
-                            })),
-                    )
-                    .child(
-                        Button::new(("session-close-btn", group_id))
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::Close)
-                            .tooltip("Close session")
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                cx.stop_propagation();
-                                this.close_entry(&entry_close, window, cx);
-                            })),
-                    ),
-            );
+        // Vertically centered at the far right edge; fades out on hover when action buttons appear.
+        let right_time = (!is_renaming).then(|| {
+            h_flex()
+                .flex_none()
+                .items_center()
+                .gap(px(5.))
+                .group_hover(row_group.clone(), |s| s.invisible())
+                .child(
+                    div()
+                        .text_size(px(11.))
+                        .text_color(t.muted_foreground.opacity(0.75))
+                        .child(time_label),
+                )
+                .when(unread_attention, |d| {
+                    d.child(div().w(px(6.5)).h(px(6.5)).rounded_full().bg(t.primary))
+                })
+        });
+
+        // Overlaid at the far right on hover so hidden buttons take zero width and never push
+        // the timestamp away from the right edge.
+        let hover_actions = (!is_renaming).then(|| {
+            h_flex()
+                .absolute()
+                .right_1p5()
+                .top_0()
+                .bottom_0()
+                .items_center()
+                .gap(px(1.))
+                .pl_1()
+                .rounded(px(6.))
+                .bg(if highlighted { t.active } else { t.hover })
+                .invisible()
+                .group_hover(row_group.clone(), |s| s.visible())
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    Button::new(("session-rename-btn", group_id))
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Pencil)
+                        .tooltip("Rename session")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.start_rename(
+                                entry_rename.panel.clone(),
+                                entry_rename.group_id,
+                                entry_rename.title.clone(),
+                                window,
+                                cx,
+                            );
+                        })),
+                )
+                .child(
+                    Button::new(("session-close-btn", group_id))
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Close)
+                        .tooltip("Close session")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.close_entry(&entry_close, window, cx);
+                        })),
+                )
+        });
 
         div()
             .id(("session-row", group_id))
             .debug_selector(move || format!("session-row-{group_id}"))
             .group(row_group)
             .pressable(cx)
+            .relative()
             .flex()
             .items_center()
-            .gap_3()
-            .px_2p5()
-            .py_2()
-            .mx_2()
-            .rounded(px(10.))
-            .when(highlighted, |d| d.bg(t.active.opacity(0.88)))
-            .when(!highlighted, |d| d.hover(|s| s.bg(t.hover.opacity(0.65))))
+            .gap_2p5()
+            .px_2()
+            .py_1p5()
+            .mx_1p5()
+            .rounded(px(8.))
+            .when(highlighted, |d| d.bg(t.active.opacity(0.9)))
+            .when(!highlighted, |d| d.hover(|s| s.bg(t.hover.opacity(0.7))))
             .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
                 if e.click_count() >= 2 {
                     this.start_rename(
@@ -507,24 +519,21 @@ impl SessionsSidebar {
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .gap(px(2.))
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_1p5()
-                            .child(title_el)
-                            .child(right_slot),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(12.))
-                            .text_color(t.muted_foreground.opacity(0.82))
-                            .child(single_line(&entry.subtitle)),
-                    ),
+                    .gap(px(1.))
+                    .child(title_el)
+                    .when(show_subtitle, |d| {
+                        d.child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(11.5))
+                                .text_color(t.muted_foreground.opacity(0.8))
+                                .child(single_line(&entry.subtitle)),
+                        )
+                    }),
             )
+            .children(right_time)
+            .children(hover_actions)
             .into_any_element()
     }
 }
@@ -620,7 +629,7 @@ impl Render for SessionsSidebar {
                 .pb_2()
                 .flex()
                 .flex_col()
-                .gap(px(2.))
+                .gap(px(1.))
                 .children(rows)
                 .into_any_element()
         };
@@ -648,11 +657,11 @@ impl Render for SessionsSidebar {
                 }
             }))
             .child(
-                div().flex_none().px_2p5().pt_0p5().pb_2().child(
+                div().flex_none().px_2().pt_0p5().pb_1p5().child(
                     div()
                         .flex()
                         .items_center()
-                        .h(px(30.))
+                        .h(px(28.))
                         .px_2()
                         .rounded(px(8.))
                         .bg(t.hover.opacity(0.6))
