@@ -59,10 +59,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-latest
+          - os: blacksmith-6vcpu-macos-26
             nextest: universal-apple-darwin
             nextest-sha256: 6c23b7fb4ca82c571fc8dfedbab45bfa773d45918f933170c85d21cd7f4b852b
-          - os: ubuntu-latest
+          - os: blacksmith-4vcpu-ubuntu-2604
             nextest: x86_64-unknown-linux-gnu
             nextest-sha256: 223ba936714cc861a9cdedad5a8eb664dfdd69d6fbdf6cea6aa8184f523290dc
     runs-on: ${{ matrix.os }}
