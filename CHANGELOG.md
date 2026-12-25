@@ -6,6 +6,17 @@ on GitHub are its section below.
 
 ## [Unreleased]
 
+### Added
+
+- **Cross-platform Gemini Voice Dictation (macOS & Linux).** Opt-in in `Settings → Voice`: enter your own Gemini API key (always masked, stored encrypted locally with AES-256-GCM, or via `GEMINI_API_KEY`), stream real-time speech-to-text with `gemini-transcribe-live-1` (or batch cleanup via Gemini 2.5 Flash / Pro), trigger in-app with a single Left `⌘` tap on macOS (without Accessibility permissions) or `Ctrl+Alt+V` / single modifier tap on Linux, watch a live floating bottom pill with timer, waveform, and interim preview, and insert sanitized text straight into the active terminal without clobbering your clipboard or auto-running commands.
+- **Sessions left sidebar (`Git | Sessions`).** Switch the left sidebar between Git views and a calm, Grokbot-inspired live `Sessions` list showing every active terminal and coding agent with live status dots, search, timestamps, and bidirectional inline rename synced with terminal tabs. Plain non-git folders open straight to `Sessions`.
+
+### Fixed
+
+- **Accidental tab switching during vertical terminal scroll.** Draining post-lift macOS momentum after vertical scroll locks prevents trailing lateral inertia from triggering phaseless immediate-commit tab/pane swipes; swipe capture now also steps aside for fullscreen/mouse-mode TUI apps and uses stricter lateral thresholds.
+- **Terminal tab and pane renaming (`⌘R`, `F2`, tab click + `↵`, `Esc`, persistence).** `⌘R` (and `F2` on Linux/Windows) now renames single-pane tabs and zoomed splits in addition to split panes, works from the focused tab strip and Sessions sidebar, clicking an already-active tab + pressing `↵` starts rename, `Esc` cancels cleanly, and custom names now persist to `terminals.json`.
+- **Pop-out terminal dock-back freeze and Linux horizontal mouse scroll.** Rebinding a docked-back terminal pane now respawns its PTY wake loop on the target window, pop-out detaches clean up find/rename/divider state, `TerminalPanel` joins leak tracking, `close_pane` purges removed group state, and zero-`dy` horizontal pixel scrolls no longer emit fake `WheelUp` reports on Linux/Windows.
+
 ## [0.1.39] - 2026-12-18
 
 ### Fixed

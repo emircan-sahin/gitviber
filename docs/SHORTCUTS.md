@@ -63,14 +63,15 @@ In the terminal Ctrl with a letter stays the shell's, so Ctrl+B, Ctrl+E and Ctrl
 | `⌘1` | Focus the code view (from the panels; in the code area and the terminal it is tab 1) |
 | `F6` `⇧F6` | Focus the next / previous panel (not from the terminal, which keeps F-keys for its programs) |
 | `⌃⇧` `` ` `` or `⌘T` | New terminal |
-| `⌃⌘T` | Focus the terminal's tabs, where `←` `→` switch, `⌥←` `⌥→` move one, `⌘W` closes it and `↵`, `Esc` or `⌃⌘T` again goes back (in the terminal) |
+| `⌃⌘T` | Focus the terminal's tabs, where `←` `→` switch, `⌥←` `⌥→` move one, `⌘W` closes it, `↵` or `⌘R` renames it, and `Space`, `Esc` or `⌃⌘T` again goes back (in the terminal) |
 | `⌘\` or `⌘D`, `⇧⌘D`, `⌘K` | Split right, split down, clear (in the terminal) |
 | `⌘G` `⇧⌘G` | Next / previous match of the terminal's find (in the terminal) |
 | `⇧⌘←` `⇧⌘→` | Previous / next terminal pane by its number, wrapping around; zoomed, the pane shown (in the terminal) |
 | `⌥⌘←` `⌥⌘→` `⌥⌘↑` `⌥⌘↓`, `⇧⌘↑` `⇧⌘↓` | Focus the terminal pane on that side (in the terminal) |
 | `⌘↵` | Maximize the terminal over the workspace, and back (in the terminal) |
 | `⇧⌘↵` | Show only the focused terminal pane in the panel, and all of them again (in the terminal) |
-| `⌘R` | Rename the focused pane of a split terminal (in the terminal; a double-click on its header too) |
+| `⌘R` | Rename the focused terminal pane or single-pane tab (`F2` on Linux; double-click a tab, or click the active tab and press `↵` too) |
+| `⌥⌘V` | Toggle voice dictation (`Ctrl+Alt+V` on Linux; macOS also supports tapping Left `⌘` in-app when enabled in `Settings → Voice`) |
 | `⌘↑` `⌘↓` | Scroll to the previous / next command's prompt (in the terminal, with shell integration) |
 | `⌃⇧Space` | Label the links on screen: type a label to open its link, with Shift to copy it (in the terminal) |
 | `⌘L` `⌘R` `⌘[` `⌘]` | Address bar, reload, back, forward (in a browser tab) |

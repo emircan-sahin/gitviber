@@ -184,7 +184,9 @@ reading.
 
 - Each pane of a split has a numbered title bar with a drag grip, its name, or the title its
   program sets (kept visible with a `Zoomed` restore button even when zoomed). `⇧⌘←` / `⇧⌘→` page
-  through them, and `⌘R` names one.
+  through them, and `⌘R` (`F2` on Linux) renames the focused pane or single-pane tab (clicking an
+  active tab and pressing `↵`, or double-clicking a tab, renames it too; `Esc` cancels and names
+  persist across restarts).
 - A split's tab shows a dot per pane in its agent's state, so an agent at work in another pane
   stays in sight; the active tab marks its focused pane dot with a steady accent halo and upward
   caret pointer (click any dot to focus that pane, middle-click a dot or pane header to kill it,
@@ -202,10 +204,21 @@ reading.
   sidebar beside the full-height terminal; focusing the code view or opening a file or diff tab
   exits maximize.
 - In the terminal, `⌃⌘T` puts focus on the tab strip: `←` / `→` switch tabs, `⌥←` / `⌥→` move
-  one, `⌘W` closes it, and `↵`, `Esc` or `⌃⌘T` again goes back to the pane. Two-finger horizontal
-  trackpad swipe over the terminal body steps across horizontal split panes first (highlighting the
-  target pane in place) and crosses into the adjacent terminal tab at the split edge with a peek
-  card; configure direction (`Natural`, `Reversed`, or `Off`) in `Settings → Terminal → Panes`.
+  one, `⌘W` closes it, `↵` or `⌘R` renames it, and `Space`, `Esc` or `⌃⌘T` again goes back to the
+  pane. Two-finger horizontal trackpad swipe over the terminal body steps across horizontal split
+  panes first (highlighting the target pane in place) and crosses into the adjacent terminal tab at
+  the split edge with a peek card (while stepping aside for mouse-mode / fullscreen TUIs); configure
+  direction (`Natural`, `Reversed`, or `Off`) in `Settings → Terminal → Panes`.
+- **Sessions sidebar (`Git | Sessions`).** Switch the left sidebar to **Sessions** (`⌃5` in
+  classic, or click **Sessions** at the top of the left sidebar; plain non-git folders default to
+  it) to see every live terminal and running agent across windows with search, live status dots,
+  timestamps, and bidirectional inline rename synced with terminal tabs.
+- **Voice dictation (`Settings → Voice`).** Opt-in macOS & Linux voice dictation powered by your
+  own Gemini API key (`gemini-transcribe-live-1` live streaming or Gemini 2.5 Flash / Pro batch).
+  Tap Left `⌘` inside GitViber on macOS (or press `⌥⌘V` / `Ctrl+Alt+V` on Linux) to open a
+  non-focus-stealing bottom pill with live timer, waveform, and real-time preview, then insert
+  sanitized text straight into the active terminal without touching your clipboard or auto-running
+  commands.
 - The terminal has its own font, size, line height, cursor and scrollback in Settings. `⌘=` / `⌘−`
   in the terminal, a pinch or Ctrl+scroll over it size its text.
 - `⌘F` finds in the terminal and its scrollback, with match case, whole word and regex.
