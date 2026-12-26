@@ -51,6 +51,9 @@ fn every_past_releases_file_keeps_its_values() {
         let (settings, _) = Settings::from_value(&Value::Object(file.clone()));
         let loaded = settings.to_map();
         for (key, value) in &file {
+            if key == migrate::KEY {
+                continue;
+            }
             if !known.contains(key) {
                 assert!(RETIRED.contains(&key.as_str()), "{name}: {key} is gone");
                 continue;
@@ -99,6 +102,7 @@ fn the_defaults_are_the_pinned_ones() {
         pinned.insert("codeFont".into(), "JetBrains Mono".into());
     }
     let now = Settings::default().to_map();
+    assert!(!pinned.contains_key(migrate::KEY), "not a setting");
     let mut wrong = vec![];
     for (key, value) in &now {
         match pinned.get(key) {

@@ -6,6 +6,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 pub use crate::colors::{SWATCHES, Swatch, swatch};
 use crate::colors::{spread, stable_hash};
@@ -32,6 +33,9 @@ pub struct ProjectFolder {
     pub collapsed: bool,
     #[serde(deserialize_with = "lenient_list")]
     pub projects: Vec<String>,
+    /// Fields a newer build wrote, kept through this one's saves.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -52,6 +56,9 @@ pub struct ProjectOrg {
     pub colors: BTreeMap<String, String>,
     #[serde(deserialize_with = "lenient")]
     pub icons: BTreeMap<String, u64>,
+    /// As `ProjectFolder::extra`.
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
 }
 
 /// Where a project sits in the list. A project is in one place: pinning takes it out of its

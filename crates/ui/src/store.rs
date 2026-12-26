@@ -143,6 +143,18 @@ pub fn read_object(path: &Path) -> Option<Map<String, Value>> {
     object
 }
 
+/// What the file at `path` is taken to say, replacing its text: a save writes the keys that differ
+/// from this (see `save_object`). For a reader that changes values as it loads them.
+pub(crate) fn take_as_read(path: &Path, object: Map<String, Value>) {
+    files()
+        .0
+        .lock()
+        .unwrap()
+        .entry(path.to_path_buf())
+        .or_default()
+        .last = object;
+}
+
 /// What a save writes over the file as it is now: `ours`' keys this process `changed`, and the
 /// ones the file lacks; the rest stays as the file has it.
 pub fn merge(
