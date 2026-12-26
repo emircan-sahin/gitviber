@@ -252,13 +252,9 @@ fn show(root: PathBuf, file: Option<(String, Option<Reveal>)>, cx: &mut App) {
             .read(cx)
             .project()
             .is_none_or(|p| p.read(cx).root() != root);
-        let dirty = if switching {
-            ws.read(cx).unkept_dirty_tabs(cx)
-        } else {
-            Vec::new()
-        };
-        if let Some(settle) = settle_edits(cx).filter(|_| !dirty.is_empty()) {
-            let weak = ws.downgrade();
+        let ask = switching && ws.read(cx).has_edits_to_settle(cx);
+        if let Some(settle) = settle_edits(cx).filter(|_| ask) {
+            let (weak, dirty) = (ws.downgrade(), ws.read(cx).unkept_dirty_tabs(cx));
             // After this update: the ask opens in this window.
             cx.defer(move |cx| {
                 let then = move |go: bool, cx: &mut App| {

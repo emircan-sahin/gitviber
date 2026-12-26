@@ -578,7 +578,11 @@ impl CodeView {
                 .default_value(text)
         });
         let wide = Rc::new(std::cell::Cell::new(wide));
-        let core = backend::core(cx);
+        // The file is in this repo, whichever the window shows by the time it's saved.
+        let core = match &source.root {
+            Some(root) => backend::core(cx).at(root),
+            None => backend::core(cx),
+        };
         if let Some(root) = source.root.clone() {
             let provider = Definitions {
                 core: core.clone(),

@@ -60,8 +60,9 @@ pub struct DiffEditor {
 impl EventEmitter<EditEvent> for DiffEditor {}
 
 impl DiffEditor {
-    /// `language`: the diff's, so the editor colors as the lines did.
+    /// `core`: the diff's, on the repo `path` is in. `language`: the diff's, so the editor colors as the lines did.
     pub fn new(
+        core: Arc<Core>,
         path: String,
         language: &str,
         base: &str,
@@ -99,7 +100,7 @@ impl DiffEditor {
             },
         );
         let mut editor = DiffEditor {
-            core: crate::core(cx),
+            core,
             path,
             base: base.into(),
             saved: text.into(),

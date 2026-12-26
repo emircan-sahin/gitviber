@@ -169,13 +169,24 @@ impl ChangeTab {
             .upgrade()
             .and_then(|ws| ws.read(cx).project().cloned())
         {
-            self.root = Some(project.read(cx).root().to_string_lossy().into_owned());
-            self._subscriptions
-                .push(cx.subscribe(&project, |this, _, e: &ProjectEvent, cx| {
-                    if let ProjectEvent::RepoChanged(_) = e {
+            let root = project.read(cx).root().to_path_buf();
+            self.set_root(&root, cx);
+            self._subscriptions.push(cx.subscribe(
+                &project,
+                |this, project, e: &ProjectEvent, cx| match e {
+                    ProjectEvent::RepoChanged(change)
+                        if this.root.as_deref() == Some(change.root.as_str()) =>
+                    {
                         this.repo_changed(cx);
                     }
-                }));
+                    // By git's top level now, rather than the folder that was asked for.
+                    ProjectEvent::Opened => {
+                        let root = project.read(cx).root().to_path_buf();
+                        this.set_root(&root, cx);
+                    }
+                    _ => {}
+                },
+            ));
         }
         self.sync_viewed(cx);
         self.repo_changed_stacked(cx);
@@ -207,6 +218,25 @@ impl ChangeTab {
             && let Some(kept) = store::edit(root, &path, cx)
         {
             view.update(cx, |v, cx| v.restore_edit(kept.text, kept.base, cx));
+        }
+    }
+
+    /// Core on this tab's repo, which another project may have replaced in the window.
+    fn core(&self, cx: &App) -> Arc<gitviber_core::Core> {
+        let core = crate::core(cx);
+        match &self.root {
+            Some(root) => core.at(root),
+            None => core.here(),
+        }
+    }
+
+    /// The tab's repo, for it and what it shows.
+    fn set_root(&mut self, root: &std::path::Path, cx: &mut Context<Self>) {
+        self.root = Some(root.to_string_lossy().into_owned());
+        match &self.body {
+            Body::Diff(v) => v.update(cx, |v, cx| v.set_root(root, cx)),
+            Body::Stacked(v) => v.update(cx, |v, _| v.set_root(root)),
+            Body::Conflict(v) => v.update(cx, |v, cx| v.set_root(root, cx)),
         }
     }
 
@@ -251,7 +281,7 @@ impl ChangeTab {
             return;
         };
         let view = view.downgrade();
-        let core = crate::core(cx);
+        let core = self.core(cx);
         let of = match of {
             ChangesOf::Unstaged => Some(false),
             ChangesOf::Staged => Some(true),
@@ -372,7 +402,12 @@ impl ChangeTab {
         let kind = self.sel.kind();
         if kind == "staged" {
             // Unchecking a staged file takes it back out of the commit.
-            panel::unstage(vec![file.as_ref().clone()], ws.downgrade(), cx);
+            panel::unstage_in(
+                self.core(cx),
+                vec![file.as_ref().clone()],
+                ws.downgrade(),
+                cx,
+            );
             return;
         }
         let on = !panel::is_viewed(ws.read(cx), &self.sel);
@@ -437,7 +472,7 @@ impl ChangeTab {
             DiffEvent::Discarded { path, entry } => {
                 let done = Toast::success("The old version is in the Trash.")
                     .title(format!("Discarded lines of {path}"));
-                let repo = crate::core(cx).repo().ok();
+                let repo = self.core(cx).repo().ok();
                 self.toast(with_undo(done, *entry, repo, self.workspace.clone()), cx);
             }
             DiffEvent::LinesChanged | DiffEvent::Saved(_) => self.refresh_project(cx),
@@ -465,7 +500,7 @@ impl ChangeTab {
                 if let Some(sel) = panel::selection_for(&ws, source, cx) {
                     if kind == "staged" {
                         if let Some(file) = sel.file().cloned() {
-                            panel::unstage(vec![file], ws.downgrade(), cx);
+                            panel::unstage_in(self.core(cx), vec![file], ws.downgrade(), cx);
                         }
                     } else {
                         let on = !panel::is_viewed(ws.read(cx), &sel);
@@ -479,12 +514,15 @@ impl ChangeTab {
     }
 
     fn refresh_project(&mut self, cx: &mut Context<Self>) {
-        if let Some(project) = self
+        let project = self
             .workspace
             .upgrade()
             .and_then(|ws| ws.read(cx).project().cloned())
-        {
-            project.update(cx, |p, cx| p.repo_changed(cx));
+            .filter(|p| self.root.as_deref().map(std::path::Path::new) == Some(p.read(cx).root()));
+        match project {
+            Some(project) => project.update(cx, |p, cx| p.repo_changed(cx)),
+            // The window went on to another project: nobody else tells this tab.
+            None => self.repo_changed(cx),
         }
     }
 
@@ -635,5 +673,131 @@ impl ChangeTab {
         if let Some(v) = self.diff() {
             v.update(cx, |v, cx| v.line_action(action, cx));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{TestAppContext, VisualTestContext};
+    use std::path::{Path, PathBuf};
+
+    struct Host(Entity<Workspace>, Option<AnyView>);
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().children(self.1.clone())
+        }
+    }
+
+    fn git(dir: &Path, args: &[&str]) {
+        let out = std::process::Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    }
+
+    /// Two repos alike to the byte, `a.txt` changed in each.
+    fn repo(name: &str) -> PathBuf {
+        let dir = gitviber_ui::test_support::temp_dir(name);
+        git(&dir, &["init", "-q"]);
+        git(&dir, &["config", "user.email", "t@example.com"]);
+        git(&dir, &["config", "user.name", "T"]);
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "one"]);
+        std::fs::write(dir.join("a.txt"), "one\ntwo\n").unwrap();
+        dir.canonicalize().unwrap()
+    }
+
+    fn staged(dir: &Path) -> String {
+        let out = std::process::Command::new("git")
+            .args(["diff", "--cached", "--name-only"])
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        String::from_utf8(out.stdout).unwrap()
+    }
+
+    /// A diff tab that outlives its project in the window (popped out) saves what's typed and
+    /// stages in its own repo, not in the one open now.
+    #[gpui_kit::test]
+    fn a_diff_writes_into_its_own_repo_after_a_switch(cx: &mut TestAppContext) {
+        gitviber_ui::test_support::config_dir("changes-own-repo");
+        cx.update(|cx| {
+            gitviber_ui::init(cx);
+            gitviber_ui::install_core(cx);
+            crate::init(cx);
+        });
+        let (a, b) = (repo("own-diff-a"), repo("own-diff-b"));
+        let mut host = None;
+        let handle = cx.add_window(|window, cx| {
+            let h = cx.new(|cx| Host(cx.new(Workspace::new), None));
+            host = Some(h.clone());
+            gpui_kit::base::Root::new(h, window, cx)
+        });
+        let cx = VisualTestContext::from_window(*handle, cx).into_mut();
+        let host = host.unwrap();
+        let ws = host.read_with(cx, |h, _| h.0.clone());
+        cx.update(|window, cx| {
+            Workspace::register_window(&ws, window, cx);
+            ws.update(cx, |ws, cx| ws.open_project(a.clone(), window, cx));
+        });
+        cx.run_until_parked();
+        let core = cx.update(|_, cx| crate::core(cx));
+        let file = Arc::new(api::changes::status(&core).unwrap().unstaged[0].clone());
+        let tab = cx.update(|window, cx| {
+            ws.update(cx, |ws, cx| {
+                let sel = Selection::Unstaged { file };
+                assert!(ws.open(sel.clone(), false, window, cx));
+                let view = ws.tab_for(&sel).unwrap().item.view().unwrap();
+                view.downcast::<ChangeTab>().unwrap()
+            })
+        });
+        let draw = |cx: &mut VisualTestContext| {
+            for _ in 0..3 {
+                cx.run_until_parked();
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+            }
+            cx.run_until_parked();
+        };
+        host.update(cx, |h, cx| {
+            h.1 = Some(tab.clone().into());
+            cx.notify();
+        });
+        draw(cx);
+        cx.update(|window, cx| {
+            ws.update(cx, |ws, cx| ws.open_project(b.clone(), window, cx));
+        });
+        draw(cx);
+        assert_eq!(core.repo().unwrap(), b);
+
+        let diff = tab.read_with(cx, |t, _| t.diff().cloned().unwrap());
+        cx.update(|window, cx| {
+            diff.update(cx, |d, cx| {
+                d.toggle_edit(window, cx);
+                d.set_edit_text("typed\n", window, cx);
+            })
+        });
+        draw(cx);
+        cx.update(|window, cx| diff.update(cx, |d, cx| d.save(window, cx)));
+        draw(cx);
+        let read = |dir: &Path| std::fs::read_to_string(dir.join("a.txt")).unwrap();
+        assert_eq!(
+            (read(&a), read(&b)),
+            ("typed\n".into(), "one\ntwo\n".into())
+        );
+
+        cx.update(|window, cx| {
+            diff.update(cx, |d, cx| {
+                d.toggle_edit(window, cx);
+                d.next_change(cx);
+            })
+        });
+        draw(cx);
+        cx.update(|_, cx| tab.update(cx, |t, cx| t.line_action(LineAction::Stage, cx)));
+        draw(cx);
+        assert_eq!((staged(&a), staged(&b)), ("a.txt\n".into(), String::new()));
     }
 }

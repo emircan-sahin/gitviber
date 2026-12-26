@@ -999,7 +999,8 @@ impl ExplorerPanel {
         } else {
             format!("{dir}/{name}")
         };
-        let core = self.core.clone();
+        // The tree's own repo, even if another is open by the time it runs.
+        let core = self.core.here();
         let what = edit.what;
         let deep = parts.len() > 1;
         self._work = cx.spawn_in(window, async move |this, cx| {
@@ -1107,7 +1108,8 @@ impl ExplorerPanel {
             &["Move to Trash", "Cancel"],
             cx,
         );
-        let core = self.core.clone();
+        // The repo asked about: the window may show another by the time it's answered.
+        let core = self.core.here();
         self._work = cx.spawn_in(window, async move |this, cx| {
             if answer.await != Ok(0) {
                 return;
@@ -1265,7 +1267,8 @@ impl ExplorerPanel {
             &["Discard", "Cancel"],
             cx,
         );
-        let core = self.core.clone();
+        // The repo asked about: the window may show another by the time it's answered.
+        let core = self.core.here();
         self._work = cx.spawn_in(window, async move |this, cx| {
             if answer.await != Ok(0) {
                 return;

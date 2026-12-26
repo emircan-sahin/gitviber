@@ -9,7 +9,25 @@ use crate::{
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+/// A handle on the app's one backend. The app's own follows the open repo; `at` gives one that
+/// stays on a repo of its own, for a view that can outlive a project switch (a popped-out tab).
+/// Everything but which repo it reads and writes is shared.
 pub struct Core {
+    shared: Arc<Shared>,
+    /// The repo this handle works in, whichever is open; None: the open one.
+    root: Option<PathBuf>,
+}
+
+impl std::ops::Deref for Core {
+    type Target = Shared;
+
+    fn deref(&self) -> &Shared {
+        &self.shared
+    }
+}
+
+pub struct Shared {
+    /// The open repo. `Core::repo` is the one to work in.
     pub(crate) repo: Mutex<Option<PathBuf>>,
     /// The open repo's git dirs, read once it's asked: a refresh needs them, and open_repo or
     /// close_repo starts over.
@@ -44,7 +62,7 @@ const _: () = {
 impl Core {
     /// Nothing starts here: no thread, no socket, no global hook. See `start`.
     pub fn new(events: EventSink) -> Self {
-        Core {
+        let shared = Shared {
             repo: Mutex::default(),
             dirs: Mutex::default(),
             watcher: Mutex::default(),
@@ -59,7 +77,29 @@ impl Core {
             suggest: crate::suggest::Suggester::default(),
             opened: opened::Opened::default(),
             events,
+        };
+        Core {
+            shared: Arc::new(shared),
+            root: None,
         }
+    }
+
+    /// The same backend, working in the repo at `root` whatever the window opens next. A
+    /// repo-relative path means nothing without its repo: resolved under the open one, a view
+    /// left over from another project would write its text there.
+    pub fn at(&self, root: impl Into<PathBuf>) -> Arc<Core> {
+        Arc::new(Core {
+            shared: self.shared.clone(),
+            root: Some(root.into()),
+        })
+    }
+
+    /// `at` the repo open now; with none open, a handle that follows the open one.
+    pub fn here(&self) -> Arc<Core> {
+        Arc::new(Core {
+            shared: self.shared.clone(),
+            root: self.repo().ok(),
+        })
     }
 
     /// Once at launch, before the first window: the login shell's PATH starts resolving, errors
@@ -86,15 +126,21 @@ impl Core {
         self.events.clone()
     }
 
+    /// The repo to work in: this handle's own (`at`), else the open one.
     pub fn repo(&self) -> Res<PathBuf> {
-        self.repo
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        match &self.root {
+            Some(root) => Ok(root.clone()),
+            None => self.open_repo(),
+        }
+    }
+
+    fn open_repo(&self) -> Res<PathBuf> {
+        let open = self.shared.repo.lock().unwrap_or_else(|e| e.into_inner());
+        open.clone()
             .ok_or_else(|| "No repository is open.".to_string())
     }
 
-    /// `f` with the open repo.
+    /// `f` with the repo.
     pub fn in_repo<T>(&self, f: impl FnOnce(&Path) -> Res<T>) -> Res<T> {
         f(&self.repo()?)
     }
@@ -115,7 +161,7 @@ impl Core {
         }
         let dirs = git::git_dirs(repo)?;
         // Only for the repo still open: one that changed meanwhile reads its own.
-        if self.repo().is_ok_and(|open| open == repo) {
+        if self.open_repo().is_ok_and(|open| open == repo) {
             *lock() = Some((repo.to_path_buf(), dirs.clone()));
         }
         Some(dirs)

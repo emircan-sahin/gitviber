@@ -431,3 +431,48 @@ fn the_trash_lists_a_few_unsaved_files_then_counts_the_rest() {
         "Unsaved edits in src/m0/mod.rs, src/m1/mod.rs, src/m2/mod.rs and 2 more are lost."
     );
 }
+
+/// A tab that outlives its project in the window (popped out) saves into its own repo, never into
+/// the one open now, even where that has the very same file; and it keeps showing its own file.
+#[gpui_kit::test]
+fn a_file_saves_into_its_own_repo_after_a_switch(cx: &mut TestAppContext) {
+    setup(cx);
+    let (a, b) = (small_repo("own-a"), small_repo("own-b"));
+    let (ws, cx) = open_repo(cx, &a);
+    let view = open(cx, &ws, "src/b.rs");
+    let gone = open(cx, &ws, "a.txt");
+    std::fs::remove_file(b.join("a.txt")).unwrap();
+    for (worktree, typed) in [(false, "one "), (true, "two ")] {
+        cx.update(|window, cx| {
+            ws.update(cx, |ws, cx| {
+                if worktree {
+                    ws.open_project(a.clone(), window, cx);
+                } else {
+                    ws.open_project(b.clone(), window, cx);
+                }
+            })
+        });
+        cx.run_until_parked();
+        if worktree {
+            cx.update(|_, cx| ws.update(cx, |ws, cx| ws.switch_worktree(b.clone(), cx)));
+            cx.run_until_parked();
+        }
+        let open_now = cx.update(|_, cx| gitviber_ui::core(cx).repo().unwrap());
+        assert_eq!(open_now, b.canonicalize().unwrap());
+        for (view, rel) in [(&view, "src/b.rs"), (&gone, "a.txt")] {
+            let code = code_of(cx, view).expect("the text shows");
+            type_in(cx, &code, typed);
+            let task = cx.update(|window, cx| code.update(cx, |c, cx| c.save_task(window, cx)));
+            let saved = outcome(cx, task.unwrap());
+            cx.run_until_parked();
+            assert!(!cx.has_pending_prompt(), "its own file hasn't changed");
+            assert_eq!(saved.get(), Some(true));
+            let on_disk = std::fs::read_to_string(a.join(rel)).unwrap();
+            assert!(on_disk.starts_with(typed), "{rel}: {on_disk}");
+        }
+        assert_eq!(std::fs::read_to_string(b.join("src/b.rs")).unwrap(), "b\n");
+        assert!(!b.join("a.txt").exists());
+    }
+    _ = std::fs::remove_dir_all(&a);
+    _ = std::fs::remove_dir_all(&b);
+}

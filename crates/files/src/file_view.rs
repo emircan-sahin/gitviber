@@ -3,7 +3,7 @@
 //! reads the file and HEAD's version in one go off the main thread, and again only when the
 //! file's modification time moved or git's state changed.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -186,23 +186,39 @@ impl FileView {
             .upgrade()
             .and_then(|ws| ws.read(cx).project().cloned());
         if let (Some(project), FileSource::Repo(_)) = (&project, &self.source) {
-            self.root = Some(project.read(cx).root().to_path_buf());
+            self.set_root(project.read(cx).root().to_path_buf());
             self._subs.push(cx.subscribe_in(
                 project,
                 window,
                 |this, project: &Entity<Project>, e: &ProjectEvent, window, cx| match e {
-                    ProjectEvent::RepoChanged(change) => this.repo_changed(change.git, window, cx),
-                    ProjectEvent::Opened | ProjectEvent::Switched { .. } => {
-                        this.root = Some(project.read(cx).root().to_path_buf());
+                    ProjectEvent::RepoChanged(change)
+                        if this.root.as_deref() == Some(Path::new(&change.root)) =>
+                    {
+                        this.repo_changed(change.git, window, cx)
+                    }
+                    // By git's top level now, rather than the folder that was asked for.
+                    ProjectEvent::Opened => {
+                        this.set_root(project.read(cx).root().to_path_buf());
                         this.load_web(cx);
                         this.load(window, cx);
                     }
-                    ProjectEvent::Switching | ProjectEvent::Failed(_) => {}
+                    // Another worktree in its place: this file stays the one it was opened from.
+                    ProjectEvent::Switched { .. }
+                    | ProjectEvent::RepoChanged(_)
+                    | ProjectEvent::Switching
+                    | ProjectEvent::Failed(_) => {}
                 },
             ));
             self.load_web(cx);
         }
         self.load(window, cx);
+    }
+
+    /// The repo its path is in, for good: a popped-out tab outlives its project here, and reads
+    /// and saves in its own.
+    fn set_root(&mut self, root: PathBuf) {
+        self.core = self.core.at(&root);
+        self.root = Some(root);
     }
 
     /// Looks up origin's GitHub page in the background, for Copy GitHub Link / Open on GitHub.

@@ -108,6 +108,8 @@ fn done(r: Result<impl Sized, String>) -> Wrote {
 }
 
 pub struct PullView {
+    /// On the repo it was opened from: its git actions (a checkout, a cherry-pick) run there.
+    core: Arc<gitviber_core::Core>,
     url: String,
     number: u64,
     target: Target,
@@ -249,6 +251,7 @@ impl PullView {
             }),
         );
         let mut view = PullView {
+            core: crate::core(cx).here(),
             web: format!("https://github.com/{repo}"),
             target: Some(repo),
             url,
@@ -353,7 +356,7 @@ impl PullView {
     pub fn load(&mut self, cx: &mut Context<Self>) {
         self.loading = true;
         self.detail_at = Some(Instant::now());
-        let (core, target, number) = (crate::core(cx), self.target.clone(), self.number);
+        let (core, target, number) = (self.core.clone(), self.target.clone(), self.number);
         self._detail = cx.spawn(async move |this, cx| {
             let read = cx
                 .background_spawn(async move { api::github::pr_detail(&core, target, number) })
@@ -560,7 +563,7 @@ impl PullView {
         if !self.attachments.wants(&texts) {
             return;
         }
-        let (core, target, number) = (crate::core(cx), self.target.clone(), self.number);
+        let (core, target, number) = (self.core.clone(), self.target.clone(), self.number);
         self._signed = cx.spawn(async move |this, cx| {
             let Ok(map) = cx
                 .background_spawn(async move { api::github::pr_attachments(&core, target, number) })
@@ -584,7 +587,7 @@ impl PullView {
         let shas = (d.pull.base_sha.clone(), d.pull.head_sha.clone());
         self.files_for = Some(shas);
         self.files_at = Some(Instant::now());
-        let (core, target, number) = (crate::core(cx), self.target.clone(), self.number);
+        let (core, target, number) = (self.core.clone(), self.target.clone(), self.number);
         let (base_ref, base_sha, head_sha) = (
             d.pull.base_ref.clone(),
             d.pull.base_sha.clone(),
@@ -680,7 +683,7 @@ impl PullView {
                     ))
                 }
                 Some(base) => {
-                    let (core, head) = (crate::core(cx), last.sha.clone());
+                    let (core, head) = (self.core.clone(), last.sha.clone());
                     self._picked = cx.spawn(async move |this, cx| {
                         let (b, h) = (base.clone(), head.clone());
                         let read = cx
@@ -817,7 +820,7 @@ impl PullView {
             return;
         }
         self.busy = Some(busy.into());
-        let core = crate::core(cx);
+        let core = self.core.clone();
         self._action = cx.spawn(async move |this, cx| {
             let result = cx.background_spawn(async move { run(&core) }).await;
             this.update(cx, |this, cx| {
@@ -1194,7 +1197,7 @@ impl PullView {
 
     /// A finished check run doesn't change (a re-run is a new one): read once, Retry reads again.
     fn read_failure(&mut self, id: u64, cx: &mut Context<Self>) {
-        let (core, target) = (crate::core(cx), self.target.clone());
+        let (core, target) = (self.core.clone(), self.target.clone());
         let task = cx.spawn(async move |this, cx| {
             let read = cx
                 .background_spawn(async move { api::github::check_failure(&core, target, id) })

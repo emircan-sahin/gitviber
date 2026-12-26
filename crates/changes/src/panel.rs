@@ -123,7 +123,16 @@ pub fn set_viewed(ws: &mut Workspace, sel: &Selection, on: bool, cx: &mut Contex
 
 /// Unstages `files`; the project reads the repo again.
 pub fn unstage(files: Vec<FileChange>, ws: WeakEntity<Workspace>, cx: &mut App) {
-    let core = crate::core(cx);
+    unstage_in(crate::core(cx).here(), files, ws, cx)
+}
+
+/// `unstage` in `core`'s repo, for a tab that may not be the open project's any more.
+pub fn unstage_in(
+    core: Arc<gitviber_core::Core>,
+    files: Vec<FileChange>,
+    ws: WeakEntity<Workspace>,
+    cx: &mut App,
+) {
     let paths = unstage_paths(&files);
     cx.spawn(async move |cx| {
         let result = cx

@@ -96,6 +96,59 @@ pub fn settle_undockable_dirty_for_quit(
     false
 }
 
+/// A popped-out tab and its window, for the ask before its edits would be lost.
+#[derive(Clone)]
+pub(crate) struct Popout {
+    window: AnyWindowHandle,
+    view: WeakEntity<PopoutTabWindow>,
+}
+
+impl Popout {
+    /// Its edits were dropped: the window goes, as a dropped tab closes.
+    pub(crate) fn close(&self, cx: &mut App) {
+        let _ = self.window.update(cx, |_, window, cx| {
+            let _ = self
+                .view
+                .update(cx, |this, cx| this.finish_close_without_dock(window, cx));
+        });
+    }
+}
+
+/// The tabs popped out of the project at `root` whose unsaved edits nothing else keeps.
+pub(crate) fn unkept_of(
+    root: &std::path::Path,
+    cx: &App,
+) -> Vec<(
+    (
+        SharedString,
+        SharedString,
+        gitviber_ui::workspace::TabHandle,
+    ),
+    Popout,
+)> {
+    let Some(open) = cx.try_global::<OpenPopouts>() else {
+        return vec![];
+    };
+    open.0
+        .iter()
+        .filter_map(|(window, view)| {
+            let pop = view.upgrade()?;
+            let pop = pop.read(cx);
+            if pop.origin_project.as_deref() != Some(root) || !pop.is_dirty_unkept(cx) {
+                return None;
+            }
+            let handle = pop.dirty_handles(cx).into_iter().next()?;
+            Some((
+                handle,
+                Popout {
+                    window: *window,
+                    view: view.clone(),
+                },
+            ))
+        })
+        .collect()
+}
+
 #[derive(Clone)]
 struct DraggedPopoutTab {
     title: SharedString,
@@ -717,7 +770,7 @@ pub fn open_at(
 mod tests {
     use super::*;
     use gitviber_ui::workspace::{TabItem, Workspace};
-    use gpui_kit::{SharedString, TestAppContext};
+    use gpui_kit::{SharedString, TestAppContext, VisualTestContext};
 
     struct DummyTab {
         title: SharedString,
@@ -910,5 +963,155 @@ mod tests {
             .unwrap();
         assert!(asking_quit, "undockable dirty pop-out must prompt on quit");
         assert!(cx.update(|cx| pop_view.read(cx).tab.is_some()));
+    }
+
+    /// Two repos alike to the byte, so nothing on disk tells them apart.
+    fn repo(name: &str) -> std::path::PathBuf {
+        let dir = gitviber_ui::test_support::temp_dir(name);
+        std::fs::write(dir.join("README.md"), "same\n").unwrap();
+        let made = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&dir)
+            .status();
+        assert!(made.unwrap().success());
+        dir.canonicalize().unwrap()
+    }
+
+    struct Popped {
+        ws: Entity<Workspace>,
+        main: AnyWindowHandle,
+        window: AnyWindowHandle,
+        view: Entity<PopoutTabWindow>,
+    }
+
+    impl Popped {
+        fn draw(&self, cx: &mut TestAppContext) {
+            for _ in 0..3 {
+                cx.run_until_parked();
+                let _ = cx.update_window(self.window, |_, window, cx| window.draw(cx).clear(cx));
+            }
+            cx.run_until_parked();
+        }
+
+        fn root(&self, cx: &mut TestAppContext) -> std::path::PathBuf {
+            cx.update(|cx| {
+                let project = self.ws.read(cx).project().unwrap().read(cx);
+                project.root().to_path_buf()
+            })
+        }
+
+        /// Types at the start of the popped-out file.
+        fn type_text(&self, text: &str, cx: &mut TestAppContext) {
+            let text = text.to_string();
+            let _ = cx.update_window(self.window, |_, window, cx| {
+                let tab = &self.view.read(cx).tab.as_ref().unwrap().1;
+                tab.focus_handle(cx).unwrap().focus(window, cx);
+            });
+            self.draw(cx);
+            VisualTestContext::from_window(self.window, cx).simulate_input(&text);
+            self.draw(cx);
+        }
+
+        fn is_dirty(&self, cx: &mut TestAppContext) -> bool {
+            cx.update(|cx| self.view.read(cx).is_dirty(cx))
+        }
+    }
+
+    /// `README.md` of `project` open in a window of its own.
+    fn pop_out_file(project: &std::path::Path, cx: &mut TestAppContext) -> Popped {
+        cx.update(|cx| {
+            gitviber_ui::init(cx);
+            let core = gitviber_ui::install_core(cx);
+            gitviber_diff::set_core(core, cx);
+            gitviber_files::init(cx);
+            crate::dialogs::unsaved::install(cx);
+            Settings::update(cx, |s| s.markdown_preview = false);
+        });
+        let mut ws = None;
+        let main: AnyWindowHandle = cx
+            .add_window(|window, cx| {
+                let made = cx.new(Workspace::new);
+                Workspace::register_window(&made, window, cx);
+                ws = Some(made.clone());
+                let host = cx.new(|_| Host(made));
+                gpui_kit::base::Root::new(host, window, cx)
+            })
+            .into();
+        let ws = ws.unwrap();
+        let _ = main.update(cx, |_, window, cx| {
+            ws.update(cx, |ws, cx| ws.open_project(project.into(), window, cx))
+        });
+        cx.run_until_parked();
+        let _ = main.update(cx, |_, window, cx| {
+            let weak = ws.downgrade();
+            gitviber_files::open_file(&weak, "README.md", Default::default(), window, cx);
+        });
+        cx.run_until_parked();
+        let (key, tab) = cx
+            .update(|cx| ws.update(cx, |ws, cx| ws.take_tab("file::README.md", cx)))
+            .unwrap();
+        let (weak, mut view) = (ws.downgrade(), None);
+        let window: AnyWindowHandle = cx
+            .add_window(|window, cx| {
+                let v = cx.new(|cx| PopoutTabWindow::new(key, tab, weak, main, window, cx));
+                view = Some(v.clone());
+                gpui_kit::base::Root::new(v, window, cx)
+            })
+            .into();
+        let popped = Popped {
+            ws,
+            main,
+            window,
+            view: view.unwrap(),
+        };
+        popped.draw(cx);
+        popped
+    }
+
+    /// A project switch asks about a popped-out file's typing, and what's typed after it goes to
+    /// the file's own project, though the open one has the very same file.
+    #[gpui_kit::test]
+    fn a_popped_out_file_is_asked_about_and_saves_into_its_own_project(cx: &mut TestAppContext) {
+        use gpui_kit::component::WindowExt as _;
+
+        gitviber_ui::test_support::config_dir("popout-own-project");
+        let (a, b) = (repo("popout-own-a"), repo("popout-own-b"));
+        let pop = pop_out_file(&a, cx);
+        let read = |dir: &std::path::Path| std::fs::read_to_string(dir.join("README.md")).unwrap();
+        let switch = |to: &std::path::Path, cx: &mut TestAppContext| {
+            let _ = pop.main.update(cx, |_, window, cx| {
+                pop.ws
+                    .update(cx, |ws, cx| ws.open_project(to.into(), window, cx))
+            });
+            cx.run_until_parked();
+        };
+        pop.type_text("typed ", cx);
+        assert!(pop.is_dirty(cx));
+        switch(&b, cx);
+        assert_eq!(pop.root(cx), a, "the switch waits for the answer");
+        let _ = pop.main.update(cx, |_, window, cx| {
+            assert!(window.has_active_dialog(cx));
+            window.close_dialog(cx);
+        });
+        // Saved, the switch goes on and the window stays.
+        let _ = pop.window.update(cx, |_, window, cx| {
+            let handle = pop.view.read(cx).dirty_handles(cx)[0].2.clone();
+            handle.save(window, cx).unwrap().detach();
+        });
+        cx.run_until_parked();
+        assert_eq!(read(&a), "typed same\n");
+        switch(&b, cx);
+        assert_eq!(pop.root(cx), b);
+        std::fs::write(b.join("README.md"), read(&a)).unwrap();
+        pop.type_text("more ", cx);
+        assert!(pop.is_dirty(cx));
+        let _ = pop.window.update(cx, |_, window, cx| {
+            let handle = pop.view.read(cx).dirty_handles(cx)[0].2.clone();
+            handle.save(window, cx).unwrap().detach();
+        });
+        cx.run_until_parked();
+        assert!(!pop.is_dirty(cx));
+        assert!(read(&a).contains("more "), "{}", read(&a));
+        assert_eq!(read(&b), "typed same\n");
     }
 }

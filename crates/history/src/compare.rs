@@ -31,6 +31,8 @@ enum Side {
 }
 
 pub struct CompareView {
+    /// On the repo it was opened from, which the window may leave while this is popped out.
+    core: std::sync::Arc<gitviber_core::Core>,
     repo: Option<Entity<RepoState>>,
     workspace: WeakEntity<Workspace>,
     base: ComparePoint,
@@ -72,6 +74,7 @@ impl CompareView {
         // Built inside the workspace's own update: its project is looked up once that's over.
         cx.defer_in(window, |this, window, cx| this.attach(window, cx));
         CompareView {
+            core: gitviber_ui::core(cx).here(),
             repo: None,
             workspace: WeakEntity::new_invalid(),
             base,
@@ -175,7 +178,7 @@ impl CompareView {
     }
 
     fn read(&mut self, cx: &mut Context<Self>) {
-        let core = gitviber_ui::core(cx);
+        let core = self.core.clone();
         self.tips = self.tips_now(cx);
         let (base, head, mb) = (
             self.base.r#ref.clone(),
@@ -275,7 +278,7 @@ impl CompareView {
         if !asks {
             return;
         }
-        let core = gitviber_ui::core(cx);
+        let core = self.core.clone();
         let with = self.head.r#ref.clone();
         let read = cx.background_spawn(async move { api::history::merge_check(&core, with) });
         self._check = cx.spawn(async move |this, cx| {

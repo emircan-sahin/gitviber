@@ -486,3 +486,45 @@ fn a_plain_folders_image_is_its_own_before() {
     assert_eq!(side(true).unwrap(), b"\x89PNG");
     assert_eq!(side(false).unwrap(), b"\x89PNG");
 }
+
+/// A view's handle keeps to its own repo once the window opens another: the same path means
+/// another file there. It's confined to its repo as the open one is.
+#[test]
+fn a_handle_at_a_repo_stays_on_it() {
+    use crate::api::{changes, files, repo};
+    let sb = Sandbox::new("core-at");
+    let (a, b) = (sb.path("a"), sb.path("b"));
+    for r in [&a, &b] {
+        init(r);
+        write_commit(r, "README.md", "same\n", "one");
+    }
+    let core = crate::Core::new(std::sync::Arc::new(|_| {}));
+    let open = |r: &std::path::Path| {
+        repo::open_repo(&core, r.to_string_lossy().into_owned()).unwrap();
+    };
+    open(&a);
+    let (here, following) = (core.here(), core.at(core.repo().unwrap()));
+    open(&b);
+    files::write_file(&here, "README.md".into(), "typed in a\n".into()).unwrap();
+    files::write_file(&following, "new/only-a.txt".into(), "a\n".into()).unwrap();
+    assert_eq!(
+        fs::read_to_string(a.join("README.md")).unwrap(),
+        "typed in a\n"
+    );
+    assert_eq!(fs::read_to_string(b.join("README.md")).unwrap(), "same\n");
+    assert!(!b.join("new").exists());
+    // Git too: the index written is its own repo's.
+    changes::stage(&here, vec!["README.md".into()], false).unwrap();
+    let staged = |core: &crate::Core| changes::status(core).unwrap().staged.len();
+    assert_eq!((staged(&here), staged(&core)), (1, 0));
+    // The app's own handle follows the open one, and no handle leaves its repo.
+    assert_eq!(core.repo().unwrap(), b.canonicalize().unwrap());
+    assert!(files::write_file(&here, "../b/README.md".into(), "x".into()).is_err());
+    assert!(files::write_file(&here, ".git/config".into(), "x".into()).is_err());
+    // With none open it follows whatever opens next.
+    let none = crate::Core::new(std::sync::Arc::new(|_| {}));
+    let follows = none.here();
+    assert!(follows.repo().is_err());
+    repo::open_repo(&none, a.to_string_lossy().into_owned()).unwrap();
+    assert_eq!(follows.repo().unwrap(), a.canonicalize().unwrap());
+}

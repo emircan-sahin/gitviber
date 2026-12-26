@@ -158,7 +158,13 @@ pub struct ImageCompare {
 
 impl ImageCompare {
     pub fn new(source: DiffSource, cx: &mut Context<Self>) -> Self {
+        ImageCompare::new_in(crate::view_core(cx), source, cx)
+    }
+
+    /// `new` for a diff's image, read from the repo the diff is in.
+    pub(crate) fn new_in(core: Arc<Core>, source: DiffSource, cx: &mut Context<Self>) -> Self {
         let mut view = ImageCompare::empty(source, false, cx);
+        view.core = core;
         view.load(cx);
         view
     }
@@ -170,7 +176,7 @@ impl ImageCompare {
 
     fn empty(source: DiffSource, svg: bool, cx: &mut Context<Self>) -> Self {
         ImageCompare {
-            core: crate::core(cx),
+            core: crate::view_core(cx),
             source,
             sides: [Side::Loading, Side::Loading],
             divider: 0.5,

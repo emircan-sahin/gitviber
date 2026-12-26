@@ -229,10 +229,15 @@ impl Focusable for StackedDiff {
 }
 
 impl StackedDiff {
+    /// Reads in the repo at `root` from here on, the tab's own.
+    pub fn set_root(&mut self, root: &std::path::Path) {
+        self.core = self.core.at(root);
+    }
+
     pub fn new(files: Vec<StackedFile>, cx: &mut Context<Self>) -> Self {
         let style = DiffStyle::get(cx);
         let mut view = StackedDiff {
-            core: crate::core(cx),
+            core: crate::view_core(cx),
             focus: cx.focus_handle(),
             slots: vec![],
             rows: vec![],
@@ -1368,6 +1373,7 @@ impl StackedDiff {
                             if label == "Download with Git LFS" {
                                 let source = this.slots[f].file.source.clone();
                                 crate::view::download_lfs(
+                                    this.core.clone(),
                                     source.path.clone(),
                                     window,
                                     cx,

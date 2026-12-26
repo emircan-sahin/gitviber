@@ -21,7 +21,7 @@ mod toast;
 mod viewed;
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui_kit::{
@@ -99,6 +99,18 @@ pub fn set_settle_edits(cx: &mut App, settle: SettleEdits) {
 pub fn settle_edits(cx: &App) -> Option<SettleEdits> {
     cx.try_global::<SettleEditsGlobal>()
         .and_then(|g| g.0.clone())
+}
+
+/// Whether a tab popped out of the project at this root has edits that closing it would lose. The
+/// app keeps those windows, so it answers; `SettleEdits` asks about them with the tabs.
+pub type PopoutEdits = Rc<dyn Fn(&Path, &App) -> bool>;
+
+#[derive(Default)]
+struct PopoutEditsGlobal(Option<PopoutEdits>);
+impl Global for PopoutEditsGlobal {}
+
+pub fn set_popout_edits(cx: &mut App, edits: PopoutEdits) {
+    cx.set_global(PopoutEditsGlobal(Some(edits)));
 }
 
 /// Asked before the window's repo changes (another project, another worktree of it): a reason
@@ -432,6 +444,20 @@ impl Workspace {
             .collect()
     }
 
+    /// Leaving the project would lose unsaved edits, in a tab here or in one popped out of it.
+    pub fn has_edits_to_settle(&self, cx: &App) -> bool {
+        if !self.unkept_dirty_tabs(cx).is_empty() {
+            return true;
+        }
+        let popouts = cx
+            .try_global::<PopoutEditsGlobal>()
+            .and_then(|g| g.0.clone());
+        let root = self.project.as_ref().map(|p| p.read(cx).root());
+        popouts
+            .zip(root)
+            .is_some_and(|(edits, root)| edits(root, cx))
+    }
+
     /// True when `then` waits for the unsaved edits to be settled (the app asks); false when
     /// there are none, or nothing to ask with, and the caller goes on now.
     fn settle_first(
@@ -439,10 +465,10 @@ impl Workspace {
         cx: &mut Context<Self>,
         then: impl FnOnce(Entity<Workspace>, &mut App) + 'static,
     ) -> bool {
-        let dirty = self.unkept_dirty_tabs(cx);
-        let Some(settle) = settle_edits(cx).filter(|_| !dirty.is_empty()) else {
+        let Some(settle) = settle_edits(cx).filter(|_| self.has_edits_to_settle(cx)) else {
             return false;
         };
+        let dirty = self.unkept_dirty_tabs(cx);
         let weak = cx.weak_entity();
         let after = weak.clone();
         cx.defer(move |cx| {
