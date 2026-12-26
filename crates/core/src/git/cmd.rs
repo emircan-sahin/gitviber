@@ -142,8 +142,9 @@ fn empty_repo() -> Option<std::path::PathBuf> {
 }
 
 pub(crate) fn ensure_empty_repo(dir: &Path) -> Option<()> {
-    let head = dir.join("HEAD");
-    if head.is_file() {
+    // git writes HEAD before objects/, and without that it's no repository yet.
+    let ready = || dir.join("HEAD").is_file() && dir.join("objects").is_dir();
+    if ready() {
         return Some(());
     }
     // The first file listing starts three Git reads together. Other windows and
@@ -156,7 +157,7 @@ pub(crate) fn ensure_empty_repo(dir: &Path) -> Option<()> {
         .open(dir.join("init.lock"))
         .ok()?;
     guard.lock().ok()?;
-    if !head.is_file() {
+    if !ready() {
         run(dir, &["init", "--bare", "-q"]).ok()?;
     }
     Some(())
