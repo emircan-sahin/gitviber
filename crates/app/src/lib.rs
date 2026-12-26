@@ -180,6 +180,11 @@ fn snapshot_open(
             view.update(cx, |v, cx| v.preview_voice_for_snapshot(cx));
         }
         "about" | "licenses" | "clone" => open_dialog(what, window, cx),
+        other if other.starts_with("agent:") => {
+            window.dispatch_action(Box::new(gitviber_ui::actions::view::Sessions), cx);
+            let what = &other["agent:".len()..];
+            view.update(cx, |v, cx| v.preview_agent_for_snapshot(what, window, cx));
+        }
         other => eprintln!("gitviber: nothing to open for GITVIBER_SNAPSHOT_OPEN={other}"),
     }
 }

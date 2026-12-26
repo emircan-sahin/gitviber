@@ -508,6 +508,12 @@ impl WorkspaceView {
     }
 
     #[cfg(feature = "snapshot")]
+    pub(crate) fn preview_agent_for_snapshot(&self, what: &str, window: &mut Window, cx: &mut App) {
+        self.sessions_sidebar
+            .update(cx, |s, cx| s.preview_agent(what, window, cx));
+    }
+
+    #[cfg(feature = "snapshot")]
     pub(crate) fn spawn_session_for_snapshot(&self, window: &mut Window, cx: &mut App) {
         self.sessions_sidebar
             .update(cx, |s, cx| s.spawn_new_session(window, cx));
