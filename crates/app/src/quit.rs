@@ -1,7 +1,7 @@
 //! ⌘Q and closing the main window: asks first while leaving would stop something (an agent
-//! working, a command running in a terminal, a push or pull on its way), then saves the state,
-//! ends the terminals' shells and goes. Then it asks about unsaved text nothing else keeps. A second
-//! ⌘Q answers the question on screen about what runs, never one that hasn't been seen, and never the
+//! working, a command running in a terminal, a push or pull on its way), then about unsaved text
+//! nothing else keeps; then it saves the state, ends the terminals' shells and goes. A second ⌘Q
+//! answers the question on screen about what runs, never one that hasn't been seen, and never the
 //! one about text. Dock → Quit, a log out and a shutdown (macOS) go the same way.
 
 use std::time::{Duration, Instant};

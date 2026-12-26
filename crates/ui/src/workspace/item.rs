@@ -332,6 +332,11 @@ impl Tab {
         self.selection.as_ref()
     }
 
+    /// What it saves as, for a tab out in a window of its own.
+    pub fn set_selection(&mut self, selection: super::Selection) {
+        self.selection = Some(selection);
+    }
+
     /// Left out of the tab strip (`TabItem::hidden`); a tab with no view yet has nothing to hide.
     pub fn hidden(&self, cx: &App) -> bool {
         self.handle.as_ref().is_some_and(|h| h.hidden(cx))

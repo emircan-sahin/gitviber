@@ -1205,7 +1205,7 @@ impl CodeView {
                     api::files::write_file(&core, path, content)
                 })
                 .await;
-            _ = this.update(cx, |this, cx| {
+            _ = this.update_in(cx, |this, window, cx| {
                 this.saving = None;
                 match result {
                     Ok(()) => {
@@ -1221,9 +1221,8 @@ impl CodeView {
                         done.done(true);
                     }
                     Err(e) => {
-                        _ = this.workspace.update(cx, |ws, cx| {
-                            ws.toast(Toast::error(e).title("Could not save"), cx)
-                        });
+                        let toast = Toast::error(e).title("Could not save");
+                        Workspace::toast_in(&this.workspace, toast, window, cx);
                         done.done(false);
                     }
                 }

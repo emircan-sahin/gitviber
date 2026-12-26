@@ -97,6 +97,7 @@ pub fn init(cx: &mut App) {
     dialogs::install(cx);
     projects::install(cx);
     quit::install(cx);
+    popout_tab::install(cx);
     native_updater::install(cx);
     gitviber_ui::open_in::refresh(cx);
     status_bar::read_system_name(cx);

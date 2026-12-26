@@ -473,9 +473,8 @@ impl NoteEditor {
                         this.ask_overwrite(done, window, cx);
                     }
                     Err(e) => {
-                        _ = this.workspace.update(cx, |ws, cx| {
-                            ws.toast(Toast::error(e).title("Could not save"), cx)
-                        });
+                        let toast = Toast::error(e).title("Could not save");
+                        Workspace::toast_in(&this.workspace, toast, window, cx);
                     }
                 }
             });

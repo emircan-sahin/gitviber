@@ -101,16 +101,35 @@ pub fn settle_edits(cx: &App) -> Option<SettleEdits> {
         .and_then(|g| g.0.clone())
 }
 
-/// Whether a tab popped out of the project at this root has edits that closing it would lose. The
-/// app keeps those windows, so it answers; `SettleEdits` asks about them with the tabs.
-pub type PopoutEdits = Rc<dyn Fn(&Path, &App) -> bool>;
+/// The tabs popped out into windows of their own, which the app keeps: how a workspace asks after
+/// them. A tab is known by its key and the root of the project it was popped out of.
+#[derive(Clone)]
+pub struct Popouts {
+    /// Whether one popped out of the project at this root has edits that closing it would lose;
+    /// `SettleEdits` asks about them with the tabs.
+    pub edits: Rc<dyn Fn(&Path, &App) -> bool>,
+    pub find: PopoutFind,
+    /// The one under this key stands for another selection now (a page moved on, a file was
+    /// renamed), as `Workspace::set_selection` and `rename_tab` do for a tab.
+    pub select: Rc<dyn Fn(&str, Option<&Path>, Selection, &mut App)>,
+    /// The workspace and the project's root a pop-out window came from; None for any other window.
+    pub origin: PopoutOrigin,
+}
+
+pub type PopoutFind = Rc<dyn Fn(&str, Option<&Path>, &App) -> Option<(AnyWindowHandle, TabHandle)>>;
+pub type PopoutOrigin =
+    Rc<dyn Fn(AnyWindowHandle, &App) -> Option<(WeakEntity<Workspace>, Option<PathBuf>)>>;
 
 #[derive(Default)]
-struct PopoutEditsGlobal(Option<PopoutEdits>);
-impl Global for PopoutEditsGlobal {}
+struct PopoutsGlobal(Option<Popouts>);
+impl Global for PopoutsGlobal {}
 
-pub fn set_popout_edits(cx: &mut App, edits: PopoutEdits) {
-    cx.set_global(PopoutEditsGlobal(Some(edits)));
+pub fn set_popouts(cx: &mut App, popouts: Popouts) {
+    cx.set_global(PopoutsGlobal(Some(popouts)));
+}
+
+fn popouts(cx: &App) -> Option<Popouts> {
+    cx.try_global::<PopoutsGlobal>().and_then(|g| g.0.clone())
 }
 
 /// Asked before the window's repo changes (another project, another worktree of it): a reason
@@ -449,13 +468,92 @@ impl Workspace {
         if !self.unkept_dirty_tabs(cx).is_empty() {
             return true;
         }
-        let popouts = cx
-            .try_global::<PopoutEditsGlobal>()
-            .and_then(|g| g.0.clone());
-        let root = self.project.as_ref().map(|p| p.read(cx).root());
-        popouts
+        // The same file here and popped out, typed into in both: only one of the two is kept.
+        let twin = |t: &TabEntry<Tab>| {
+            t.item.is_dirty(cx)
+                && self
+                    .popped_out(&t.key, cx)
+                    .is_some_and(|(_, popped)| popped.is_dirty(cx))
+        };
+        if self.all_tabs().any(twin) {
+            return true;
+        }
+        let root = self.project_root(cx);
+        popouts(cx)
             .zip(root)
-            .is_some_and(|(edits, root)| edits(root, cx))
+            .is_some_and(|(p, root)| (p.edits)(root, cx))
+    }
+
+    fn project_root<'a>(&self, cx: &'a App) -> Option<&'a Path> {
+        self.project.as_ref().map(|p| p.read(cx).root())
+    }
+
+    /// The open project's tab under `key` that was popped out, with its window.
+    pub fn popped_out(&self, key: &str, cx: &App) -> Option<(AnyWindowHandle, TabHandle)> {
+        (popouts(cx)?.find)(key, self.project_root(cx), cx)
+    }
+
+    /// The workspace behind `window`: its own, or the one its popped-out tab came from.
+    pub fn behind(window: &Window, cx: &App) -> Option<Entity<Workspace>> {
+        Self::for_window(window, cx).or_else(|| {
+            let (ws, _) = (popouts(cx)?.origin)(window.window_handle(), cx)?;
+            ws.upgrade()
+        })
+    }
+
+    /// `toast` where the user is looking: a popped-out tab's in its own window.
+    pub fn toast_in(ws: &WeakEntity<Workspace>, toast: Toast, window: &mut Window, cx: &mut App) {
+        let popped = popouts(cx).is_some_and(|p| (p.origin)(window.window_handle(), cx).is_some());
+        if popped {
+            return toast.show(window, cx);
+        }
+        _ = ws.update(cx, |ws, cx| ws.toast(toast, cx));
+    }
+
+    /// For something `selection` opened from a popped-out tab (a link, a definition): `f` runs in
+    /// the workspace's own window, which comes forward, and this is true. False in that window.
+    /// A path of a project the window has left is another file there: said, not opened.
+    pub fn sent_to_own_window(
+        ws: &Entity<Workspace>,
+        selection: &Selection,
+        window: &mut Window,
+        cx: &mut App,
+        f: impl FnOnce(&mut Window, &mut App) + 'static,
+    ) -> bool {
+        let this = window.window_handle();
+        let Some((_, root)) = popouts(cx).and_then(|p| (p.origin)(this, cx)) else {
+            return false;
+        };
+        let own = cx.try_global::<Windows>().and_then(|w| {
+            let found = w.0.iter().find(|(_, w)| w.upgrade().as_ref() == Some(ws));
+            found.map(|(handle, _)| *handle)
+        });
+        let Some(own) = own.filter(|own| *own != this) else {
+            return false;
+        };
+        // Asked for in the middle of the workspace's own update too.
+        window.defer(cx, {
+            let (ws, in_repo) = (ws.clone(), selection.is_in_repo());
+            move |window, cx| {
+                if in_repo && ws.read(cx).project_root(cx) != root.as_deref() {
+                    let name = root
+                        .as_deref()
+                        .and_then(Path::file_name)
+                        .unwrap_or_default();
+                    let name = name.to_string_lossy();
+                    Toast::info(format!("It's a file of {name}: open that project first."))
+                        .show(window, cx);
+                    return;
+                }
+                cx.defer(move |cx| {
+                    _ = own.update(cx, |_, window, cx| {
+                        window.activate_window();
+                        f(window, cx);
+                    });
+                });
+            }
+        });
+        true
     }
 
     /// True when `then` waits for the unsaved edits to be settled (the app asks); false when
@@ -563,6 +661,9 @@ impl Workspace {
             // Keys are derived again: their format can change, and a stale one would stop a
             // list row from finding its tab. The saved active key follows its tab's new one.
             let key: SharedString = selection_key(&selection).into();
+            if self.popped_out(&key, cx).is_some() {
+                continue;
+            }
             if snapshot.active.as_deref() == Some(tab.key.as_str()) {
                 active = Some(key.clone());
             }
@@ -581,7 +682,7 @@ impl Workspace {
                 continue;
             };
             let key: SharedString = selection_key(&selection).into();
-            if self.tabs.get(&key).is_some() {
+            if self.tabs.get(&key).is_some() || self.popped_out(&key, cx).is_some() {
                 continue;
             }
             if snapshot.secondary_active.as_deref() == Some(tab.key.as_str()) {
@@ -836,6 +937,19 @@ impl Workspace {
             self.changed(WorkspaceEvent::TabsChanged, cx);
             return true;
         }
+        // Popped out: that one comes forward, rather than a second editor of the same file.
+        if let Some((popped, _)) = self.popped_out(&key, cx) {
+            _ = popped.update(cx, |_, window, _| window.activate_window());
+            return true;
+        }
+        let (ws, again, beside_again) = (cx.entity(), selection.clone(), beside.clone());
+        if Self::sent_to_own_window(&ws.clone(), &selection, window, cx, move |window, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.open_at(again, preview, beside_again, window, cx)
+            });
+        }) {
+            return true;
+        }
         let Some(open) = opener(selection.opener_kind(), cx) else {
             return false;
         };
@@ -877,9 +991,18 @@ impl Workspace {
             self.secondary_tabs
                 .set(key, |tab| tab.selection = Some(selection));
         } else {
+            self.select_popped_out(key, selection, cx);
             return;
         }
         self.changed(WorkspaceEvent::TabsChanged, cx);
+    }
+
+    fn select_popped_out(&self, key: &str, selection: Selection, cx: &mut Context<Self>) {
+        let Some(popouts) = popouts(cx) else { return };
+        let root = self.project_root(cx).map(Path::to_path_buf);
+        let key = key.to_string();
+        // After the update that asked: the tab's own, mostly.
+        cx.defer(move |cx| (popouts.select)(&key, root.as_deref(), selection, cx));
     }
 
     /// Opens a center tab under `key` that no selection describes (it isn't saved or reopened),
@@ -1108,7 +1231,11 @@ impl Workspace {
         let new_key: SharedString = selection_key(&selection).into();
         let in_secondary = self.tabs.get(key).is_none();
         let Some(tab) = self.find_tab(key) else {
-            return false;
+            if self.popped_out(key, cx).is_none() || self.has_tab(&new_key) {
+                return false;
+            }
+            self.select_popped_out(key, selection, cx);
+            return true;
         };
         if new_key.as_ref() != key && self.has_tab(&new_key) {
             return false;

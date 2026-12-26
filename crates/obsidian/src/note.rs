@@ -20,7 +20,7 @@ use gitviber_ui::ActiveAppTheme as _;
 use gitviber_ui::keymap::scroll::{self, Step};
 use gitviber_ui::keymap::{editor, find};
 use gitviber_ui::memory::Live;
-use gitviber_ui::workspace::{Selection, Toast, Workspace};
+use gitviber_ui::workspace::{Selection, Toast, Workspace, selection_key};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
     IntoElement, ListAlignment, ListOffset, ListState, ObjectFit, ParentElement as _, Pixels,
@@ -105,13 +105,22 @@ pub(crate) fn open_in_tab(
         path: path.to_string(),
     };
     let anchor = anchor.to_string();
+    let (weak, to) = (workspace.clone(), (vault.to_string(), path.to_string()));
+    let at = anchor.clone();
+    if Workspace::sent_to_own_window(&ws, &sel, window, cx, move |window, cx| {
+        open_in_tab(&weak, &to.0, &to.1, &at, preview, window, cx)
+    }) {
+        return;
+    }
     ws.update(cx, |ws, cx| {
         if !ws.open(sel.clone(), preview, window, cx) || anchor.is_empty() {
             return;
         }
+        let popped = ws.popped_out(&selection_key(&sel), cx).map(|(_, tab)| tab);
         let tab = ws
             .tab_for(&sel)
-            .and_then(|t| t.item.handle())
+            .and_then(|t| t.item.handle().cloned())
+            .or(popped)
             .and_then(|h| h.view().downcast::<crate::view::VaultTab>().ok());
         if let Some(tab) = tab {
             tab.update(cx, |t, cx| t.reveal(&anchor, cx));

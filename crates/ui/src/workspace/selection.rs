@@ -417,6 +417,19 @@ impl Selection {
         }
     }
 
+    /// Names something by its place in the open repository (a path, a commit): it means another
+    /// thing, or nothing, in the next one.
+    pub fn is_in_repo(&self) -> bool {
+        !matches!(
+            self,
+            Self::Vault { .. }
+                | Self::External { .. }
+                | Self::Browser { .. }
+                | Self::Pull { .. }
+                | Self::Issue { .. }
+        )
+    }
+
     /// What unsaved edits to the tab's file are kept under: a repo file by its path, a vault's
     /// by its tab's key. None for anything that can't be typed into.
     pub fn edit_path(&self) -> Option<String> {

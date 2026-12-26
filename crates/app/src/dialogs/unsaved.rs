@@ -5,9 +5,7 @@
 use std::rc::Rc;
 
 use gitviber_ui::Workspace;
-use gitviber_ui::workspace::{
-    TabHandle, Toast, set_close_guard, set_popout_edits, set_settle_edits,
-};
+use gitviber_ui::workspace::{TabHandle, Toast, set_close_guard, set_settle_edits};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::DialogFooter;
@@ -35,11 +33,6 @@ pub fn install(cx: &mut App) {
     set_settle_edits(
         cx,
         Rc::new(|keys, ws, then, cx| ask(keys, ws, Popouts::OfProject, then, cx)),
-    );
-    // A switch asks about the tabs popped out of the project it leaves, too.
-    set_popout_edits(
-        cx,
-        Rc::new(|root, cx| !popout_tab::unkept_of(Some(root), cx).is_empty()),
     );
 }
 
