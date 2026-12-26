@@ -10,6 +10,7 @@ pub(super) struct Composer {
 
 #[derive(Default)]
 pub(in crate::panel) struct Job {
+    pub(in crate::panel) avatar: usize,
     slot: Option<(u64, u64)>,
     worker: Option<RunningTask>,
     cancel: Arc<AtomicBool>,
@@ -118,6 +119,7 @@ fn run(skill: &Skill, task: String, slot: Option<(u64, u64)>, cx: &mut App) {
     if slot.is_some() {
         job.slot = slot
     }
+    job.avatar = skill.avatar;
     job.cancel = Arc::new(AtomicBool::new(false));
     let cancel = job.cancel.clone();
     let snapshot = skill.clone();
@@ -381,6 +383,7 @@ mod tests {
                 "translator".into(),
                 Job {
                     result: Some(Ok("Merhaba".into())),
+                    avatar: 2,
                     unread: true,
                     ..Default::default()
                 },
@@ -389,6 +392,7 @@ mod tests {
                 "reviewer".into(),
                 Job {
                     result: Some(Err("Provider unavailable".into())),
+                    avatar: 1,
                     unread: true,
                     scheduled: true,
                     ..Default::default()

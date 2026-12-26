@@ -1,4 +1,5 @@
 //! Agent Inbox combines live terminal agents and the latest task for each custom agent.
+use gitviber_ui::avatars;
 use gitviber_ui::memory::Live;
 use gitviber_ui::widgets::Ends;
 use gitviber_ui::windows::TOP_BAR_HEIGHT;
@@ -145,6 +146,7 @@ impl Group {
 }
 
 struct Row {
+    avatar: usize,
     key: Key,
     group: Group,
     name: String,
@@ -177,6 +179,13 @@ fn rows(cx: &App) -> Vec<Row> {
             source.push_str(&format!(" · {}/{}", e.at, e.of));
         }
         rows.push(Row {
+            avatar: panel
+                .read(cx)
+                .panes
+                .get(&e.pane)
+                .and_then(|slot| slot.avatar)
+                .map(usize::from)
+                .unwrap_or_else(|| avatars::index_for_agent(Some(&e.name), e.pane)),
             key: Key::Pane(e.pane),
             group,
             name: e.name,
@@ -213,6 +222,7 @@ fn rows(cx: &App) -> Vec<Row> {
                 "Manual task"
             };
             rows.push(Row {
+                avatar: job.avatar,
                 key: Key::Task(name.clone()),
                 group,
                 name: name.clone(),
@@ -419,6 +429,12 @@ fn inbox(
                 .iter()
                 .take_while(|r| r.group == row.group)
                 .count();
+            let (symbol, accent) = match row.group {
+                Group::Waiting => (IconName::Bell, t.info),
+                Group::Failed => (IconName::CircleX, t.destructive),
+                Group::Working => (IconName::LoaderCircle, t.modified),
+                Group::Finished => (IconName::CircleCheck, t.added),
+            };
             list = list.child(
                 h_flex()
                     .flex_none()
@@ -428,13 +444,18 @@ fn inbox(
                     .gap_1p5()
                     .text_size(rems(0.6875))
                     .font_weight(t.semibold())
-                    .text_color(if row.group == Group::Failed {
-                        t.destructive
-                    } else {
-                        t.muted_foreground
-                    })
+                    .text_color(t.muted_foreground)
+                    .child(Icon::new(symbol).size(t.scaled(13.)).text_color(accent))
                     .child(row.group.title())
-                    .child(div().text_color(t.subtle).child(count.to_string())),
+                    .child(div().flex_1().h(px(1.)).bg(t.border.opacity(0.65)))
+                    .child(
+                        div()
+                            .px_1p5()
+                            .rounded_full()
+                            .bg(t.hover)
+                            .text_color(t.muted_foreground)
+                            .child(count.to_string()),
+                    ),
             );
         }
         slots.push(i + headers);
@@ -475,8 +496,24 @@ fn inbox(
                 .child(
                     div()
                         .flex_none()
-                        .w(px(10.))
-                        .children(row.look.map(|l| menu_dot(l, ink, cx))),
+                        .relative()
+                        .size(t.scaled(29.))
+                        .child(
+                            gpui::img(SharedString::new_static(avatars::path(row.avatar)))
+                                .size_full(),
+                        )
+                        .children(row.look.filter(|l| l.is_news() || *l == Look::Working).map(
+                            |l| {
+                                div()
+                                    .absolute()
+                                    .bottom(px(-1.))
+                                    .right(px(-2.))
+                                    .p(px(1.))
+                                    .rounded_full()
+                                    .bg(if lit { t.primary } else { t.panel })
+                                    .child(menu_dot(l, ink, cx))
+                            },
+                        )),
                 )
                 .child(
                     v_flex()
@@ -532,8 +569,9 @@ fn inbox(
                 .flex_none()
                 .justify_between()
                 .px_3()
-                .pt_2()
-                .pb_1()
+                .py_2()
+                .border_b_1()
+                .border_color(t.border)
                 .child(
                     div()
                         .font_weight(t.semibold())
@@ -544,7 +582,11 @@ fn inbox(
                     div()
                         .text_size(rems(0.7))
                         .text_color(t.muted_foreground)
-                        .child(format!("{} total", items.len())),
+                        .child(if items.len() == 1 {
+                            "1 agent".into()
+                        } else {
+                            format!("{} agents", items.len())
+                        }),
                 ),
         )
         .child(list)
