@@ -6296,6 +6296,8 @@ mod tests {
     #[gpui::test]
     fn in_band_reports_stand_over_the_state_file(cx: &mut TestAppContext) {
         use crate::agent::{AgentState, PaneAgent};
+        // The agents' states are saved with the terminals.
+        gitviber_ui::test_support::config_dir("term-in-band");
         real_shells(cx);
         cx.update(|cx| {
             gpui_kit::init(cx);

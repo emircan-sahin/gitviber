@@ -113,6 +113,8 @@ impl Render for Host {
 
 #[gpui::test]
 fn an_svg_preview_draws_both_and_frees_them(cx: &mut TestAppContext) {
+    // Turning the preview on saves the choice.
+    gitviber_ui::test_support::config_dir("diff-svg-preview");
     cx.update(|cx| {
         gpui_kit::component::init(cx);
         gitviber_ui::test_support::install_theme(cx);
