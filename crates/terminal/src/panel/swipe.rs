@@ -1,17 +1,23 @@
 //! Trackpad horizontal swipe for switching terminal split panes and tabs.
 //!
 //! Focus-anchored Splits-first (Fork B = S1):
+//! - Over a full-screen or mouse-reading program a swipe works too; it has to be more clearly
+//!   sideways there. Up, down and diagonal scrolls stay the program's.
 //! - Unzoomed splits step across neighbors via `layout::neighbor` (48 px threshold) with an
 //!   in-place target-pane outline and no viewport slide.
 //! - Reaching a split edge crosses into the adjacent tab (72 px threshold) with a viewport slide
 //!   and an incoming-edge Peek Pill, landing on the opposite edge pane.
-//! - Zoomed splits walk `layout::pane_order` linearly (56 px threshold) and cross tabs at ends.
+//! - Zoomed splits walk `layout::pane_order` linearly (56 px threshold) and cross tabs at ends,
+//!   staying zoomed there.
 //! - Single-pane tabs switch tabs directly (64 px threshold).
 //! - First/last boundaries hit a hard rubber-band wall (24 px asymptotic, no wrap) and spring back.
 
 use std::time::{Duration, Instant};
 
-use gitviber_ui::gestures::{HorizontalSwipe, PHASELESS_IDLE_MS, SwipeDir, SwipeOutcome};
+use alacritty_terminal::term::TermMode;
+use gitviber_ui::gestures::{
+    AXIS_RATIO, AXIS_RATIO_TUI, HorizontalSwipe, PHASELESS_IDLE_MS, SwipeDir, SwipeOutcome,
+};
 use gitviber_ui::settings::TerminalSwipe;
 use gpui::{
     AnyElement, App, Bounds, ContentMask, Context, DispatchPhase, Element, ElementId,
@@ -25,10 +31,10 @@ use gpui_kit::component::{Icon, h_flex, v_flex};
 use super::{Group, TerminalPanel, attention};
 use crate::layout::{self, Direction, PaneId, Rect};
 
-const THRESHOLD_PANE: f32 = 64.0;
-const THRESHOLD_ZOOMED_PANE: f32 = 72.0;
-const THRESHOLD_TAB: f32 = 80.0;
-const THRESHOLD_TAB_FROM_SPLIT: f32 = 92.0;
+const THRESHOLD_PANE: f32 = 48.0;
+const THRESHOLD_ZOOMED_PANE: f32 = 56.0;
+const THRESHOLD_TAB: f32 = 64.0;
+const THRESHOLD_TAB_FROM_SPLIT: f32 = 72.0;
 /// Sentinel threshold so `SwipeTarget::Wall` never commits on any platform.
 const THRESHOLD_WALL: f32 = 1e6;
 
@@ -371,20 +377,12 @@ fn edge_pane(group: &Group, dir: SwipeDir) -> PaneId {
 
 impl TerminalPanel {
     fn swipe_blocked(&self, window: &Window, cx: &App) -> bool {
-        let active_tui = self.active_pane().is_some_and(|pane| {
-            let mode = pane.read(cx).mode();
-            mode.intersects(
-                alacritty_terminal::term::TermMode::MOUSE_MODE
-                    | alacritty_terminal::term::TermMode::ALT_SCREEN,
-            )
-        });
         self.config.swipe == TerminalSwipe::Off
             || self.tabs.groups.is_empty()
             || self.rename.is_some()
             || self.divider.is_some()
             || self.active_drag.is_some()
             || !window.is_window_active()
-            || active_tui
             || self.panes.values().any(|s| s.view.read(cx).dragging())
     }
 
@@ -503,6 +501,13 @@ impl TerminalPanel {
         let prev_offset = self.swipe.offset_x(reduce_motion);
         let mut resolved: Option<SwipeTarget> = None;
         let mut recognizer = self.swipe.recognizer;
+        // No program gets sideways wheel reports from us, so none loses them to a swipe.
+        let tui = self.active_pane().is_some_and(|pane| {
+            pane.read(cx)
+                .mode()
+                .intersects(TermMode::MOUSE_MODE | TermMode::ALT_SCREEN)
+        });
+        recognizer.set_ratio(if tui { AXIS_RATIO_TUI } else { AXIS_RATIO });
         let outcome = recognizer.feed(event, self.config.swipe, now, |dir| {
             let target = self.resolve_swipe_target(dir, cx);
             resolved = Some(target);
@@ -588,18 +593,19 @@ impl TerminalPanel {
                             cx.notify();
                             return true;
                         }
+                        // From a zoomed pane, the next tab's shows zoomed too.
+                        let zoomed = self
+                            .active_group()
+                            .is_some_and(|g| g.zoomed && g.panes.len() > 1);
                         self.activate_group(gid, window, cx);
-                        if let Some(g) = self.tabs.groups.iter().find(|g| g.id == gid)
+                        if let Some(g) = self.tabs.groups.iter_mut().find(|g| g.id == gid)
                             && g.panes.len() > 1
                         {
-                            if !g.zoomed {
-                                self.focus_pane(landing_pane, cx);
-                                self.focus_active(window, cx);
-                                self.show_switch(landing_pane, cx);
-                            } else {
-                                let focused = g.focused;
-                                self.show_switch(focused, cx);
-                            }
+                            let to = if g.zoomed { g.focused } else { landing_pane };
+                            g.zoomed |= zoomed;
+                            self.focus_pane(to, cx);
+                            self.focus_active(window, cx);
+                            self.show_switch(to, cx);
                         }
                     }
                     SwipeTarget::Pane { id, .. } | SwipeTarget::ZoomedPane { id, .. } => {

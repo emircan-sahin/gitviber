@@ -7819,6 +7819,113 @@ mod tests {
         vcx.run_until_parked();
     }
 
+    /// A clearly sideways swipe switches tabs over a full-screen or mouse-reading program too;
+    /// up, down, 45° and what a vertical scroll coasts on with stay the program's. From a zoomed
+    /// pane the next tab's shows zoomed.
+    #[gpui::test]
+    fn a_sideways_swipe_switches_over_a_program_that_takes_the_screen(cx: &mut TestAppContext) {
+        let (panel, _, cx) = beside(cx);
+        cx.simulate_resize(gpui::size(px(1000.), px(500.)));
+        let dir = std::env::temp_dir();
+        panel.update_in(cx, |p, window, cx| {
+            p.open_terminal(dir.clone(), None, window, cx);
+            p.open_terminal(dir.clone(), None, window, cx);
+        });
+        let gids: Vec<u64> =
+            panel.read_with(cx, |p, _| p.tabs.groups.iter().map(|g| g.id).collect());
+        let show = |i: usize, cx: &mut VisualTestContext| {
+            panel.update_in(cx, |p, window, cx| p.activate_group(gids[i], window, cx));
+            draw(cx);
+        };
+        let open = |cx: &mut VisualTestContext| panel.read_with(cx, |p, _| p.tabs.active);
+        let program = |i: usize, modes: &[u8], cx: &mut VisualTestContext| {
+            show(i, cx);
+            let pane = panel.read_with(cx, |p, _| p.active_pane()).expect("a pane");
+            pane.update(cx, |p, _| p.session.emu.lock().feed(modes));
+        };
+        // Fingers down, the moves, fingers up, then what the trackpad coasts on with.
+        let gesture = |moves: &[(f32, f32)], coast: &[(f32, f32)], cx: &mut VisualTestContext| {
+            let at = panel
+                .read_with(cx, |p, _| p.body_bounds.get())
+                .expect("the body")
+                .center();
+            let mut send = |(dx, dy): (f32, f32), touch_phase| {
+                cx.background_executor
+                    .advance_clock(Duration::from_millis(16));
+                cx.simulate_event(gpui::ScrollWheelEvent {
+                    position: at,
+                    delta: gpui::ScrollDelta::Pixels(gpui::point(px(dx), px(dy))),
+                    touch_phase,
+                    ..Default::default()
+                });
+            };
+            send((0., 0.), gpui::TouchPhase::Started);
+            for &step in moves {
+                send(step, gpui::TouchPhase::Moved);
+            }
+            send((0., 0.), gpui::TouchPhase::Ended);
+            for &step in coast {
+                send(step, gpui::TouchPhase::Moved);
+            }
+            draw(cx);
+            // Past the drain, so the next gesture is its own.
+            cx.background_executor.advance_clock(Duration::from_secs(1));
+        };
+        let left = [(-30., -2.), (-50., -3.)];
+
+        // A full screen program (ALT_SCREEN).
+        program(0, b"\x1b[?1049h", cx);
+        gesture(&[(-1., -30.), (0., -40.), (-2., -30.)], &[], cx);
+        assert_eq!(open(cx), Some(gids[0]), "vertical");
+        gesture(&[(-30., -30.), (-40., -40.)], &[], cx);
+        assert_eq!(open(cx), Some(gids[0]), "45 degrees");
+        gesture(&[(-2., -30.), (-2., -30.)], &[(-60., -4.); 6], cx);
+        assert_eq!(open(cx), Some(gids[0]), "momentum after a vertical scroll");
+        gesture(&[(-44., -20.), (-44., -20.)], &[], cx);
+        assert_eq!(
+            open(cx),
+            Some(gids[0]),
+            "not sideways enough over a program"
+        );
+        gesture(&left, &[], cx);
+        assert_eq!(open(cx), Some(gids[1]), "sideways over a full screen");
+
+        // One that reads the mouse on the normal screen.
+        program(1, b"\x1b[?1000h", cx);
+        gesture(&[(30., -30.), (40., -40.)], &[], cx);
+        assert_eq!(open(cx), Some(gids[1]), "45 degrees");
+        gesture(&[(30., 2.), (50., 3.)], &[], cx);
+        assert_eq!(open(cx), Some(gids[0]), "sideways over mouse reporting");
+
+        // At a shell's prompt the same slant is enough.
+        program(0, b"\x1b[?1049l", cx);
+        gesture(&[(-44., -20.), (-44., -20.)], &[], cx);
+        assert_eq!(open(cx), Some(gids[1]));
+
+        // Two splits; zoomed on the first tab's last pane, a swipe on keeps the zoom.
+        program(1, b"\x1b[?1000l", cx);
+        panel.update_in(cx, |p, window, cx| {
+            p.split(Dir::Row, None, window, cx);
+        });
+        show(0, cx);
+        panel.update_in(cx, |p, window, cx| {
+            p.split(Dir::Row, None, window, cx);
+            p.toggle_zoom(window, cx);
+        });
+        draw(cx);
+        gesture(&left, &[], cx);
+        panel.read_with(cx, |p, _| {
+            let g = p.active_group().expect("a tab");
+            assert_eq!(g.id, gids[1]);
+            assert!(g.zoomed, "zoomed there too");
+            assert_eq!(g.focused, layout::pane_order(&g.layout)[0]);
+        });
+
+        panel.update(cx, |p, cx| p.close_all(cx));
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+    }
+
     fn simulate_horizontal_swipe(
         cx: &mut VisualTestContext,
         pos: Point<Pixels>,

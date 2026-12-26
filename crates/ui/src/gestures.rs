@@ -13,14 +13,17 @@ use crate::settings::TerminalSwipe;
 /// Cumulative movement on the dominant axis before locking vertical or horizontal.
 pub const DEADZONE: f32 = 24.0;
 /// Minimum `|sum_x| / |sum_y|` ratio required to lock onto the horizontal axis.
-pub const AXIS_RATIO: f32 = 2.5;
+pub const AXIS_RATIO: f32 = 1.8;
+/// The same over a full-screen or mouse-reading program, which scrolls by the same gesture: only
+/// a clearly sideways one is taken from it.
+pub const AXIS_RATIO_TUI: f32 = 2.5;
 /// Silence window that ends `DrainingMomentum` or phaseless `VerticalLocked` when no `Started`
 /// phase is delivered.
 pub const MOMENTUM_DRAIN_MS: u64 = 250;
 /// Inactivity timeout for phaseless streams (Linux Wayland) to cancel an uncommitted drag.
 pub const PHASELESS_IDLE_MS: u64 = 120;
 /// Minimum fraction of threshold required for a quick flick to commit on `TouchPhase::Ended`.
-pub const FLICK_MIN_PROGRESS: f32 = 0.55;
+pub const FLICK_MIN_PROGRESS: f32 = 0.45;
 /// Minimum recent horizontal velocity (px/s over the last 50 ms) for a quick flick commit.
 pub const FLICK_MIN_VELOCITY: f32 = 480.0;
 /// Trailing window (ms) used to measure flick velocity and recency.
@@ -161,6 +164,7 @@ enum State {
 pub struct HorizontalSwipe {
     platform: SwipePlatform,
     state: State,
+    ratio: f32,
 }
 
 impl Default for HorizontalSwipe {
@@ -178,7 +182,14 @@ impl HorizontalSwipe {
         Self {
             platform,
             state: State::Idle,
+            ratio: AXIS_RATIO,
         }
+    }
+
+    /// How much more sideways than up or down a gesture must be; read while its axis is still
+    /// open, which is decided once, at its start.
+    pub fn set_ratio(&mut self, ratio: f32) {
+        self.ratio = ratio;
     }
 
     pub fn reset(&mut self) {
@@ -440,7 +451,7 @@ impl HorizontalSwipe {
 
         let ax = sum_x.abs();
         let ay = sum_y.abs();
-        if ax >= DEADZONE && ax >= AXIS_RATIO * ay {
+        if ax >= DEADZONE && ax >= self.ratio * ay {
             let dir = if sum_x < 0.0 {
                 SwipeDir::Next
             } else {
@@ -467,7 +478,7 @@ impl HorizontalSwipe {
                 armed: ax >= threshold,
                 needs_idle_timer: !has_phases,
             }
-        } else if ay >= DEADZONE && ax < AXIS_RATIO * ay {
+        } else if ay >= DEADZONE && ax < self.ratio * ay {
             self.state = State::VerticalLocked {
                 has_phases,
                 last_at: now,
@@ -481,7 +492,7 @@ impl HorizontalSwipe {
                 has_phases,
                 last_at: now,
             };
-            if dx.abs() > AXIS_RATIO * dy.abs() {
+            if dx.abs() > self.ratio * dy.abs() {
                 SwipeOutcome::Swallow
             } else {
                 SwipeOutcome::PassThrough
