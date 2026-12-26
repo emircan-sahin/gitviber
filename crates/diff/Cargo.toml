@@ -25,6 +25,8 @@ regex = "=1.13.1"
 image = { version = "=0.25.10", default-features = false }
 
 [dev-dependencies]
+# Same features as the other crates' tests and the snapshot build, so all share one gitviber-ui.
+gitviber-ui = { path = "../ui", features = ["snapshot"] }
 # Leak tests: gpui's test platform and its handle bookkeeping, which gpui-kit's features leave out.
 gpui-test.workspace = true
 

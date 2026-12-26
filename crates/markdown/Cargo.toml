@@ -33,6 +33,8 @@ ratex-lexer = "=0.1.14"
 ratex-katex-fonts = "=0.1.14"
 
 [dev-dependencies]
+# Same features as the other crates' tests and the snapshot build, so all share one gitviber-ui.
+gitviber-ui = { path = "../ui", features = ["snapshot"] }
 # examples/cycles.rs draws off screen with gpui's headless renderer.
 gpui-snapshot-platform.workspace = true
 # Leak tests: gpui's test platform and its handle bookkeeping, which gpui-kit's features leave out.
