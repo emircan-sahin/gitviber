@@ -292,6 +292,11 @@ pub fn paste_to_agent(worktree: &Path, text: &str, window: &mut Window, cx: &mut
     true
 }
 
+pub(super) enum PendingState {
+    Terminal(agent::AgentState),
+    File(agent::AgentState),
+}
+
 impl TerminalPanel {
     /// The panel's part of the agents list.
     pub(crate) fn agent_list(&self, cx: &App) -> Vec<AgentEntry> {
@@ -607,12 +612,11 @@ impl TerminalPanel {
         };
         let mut applied_pending = false;
         if let Some(agent) = read.as_mut() {
-            if !live
-                && agent.state.is_none()
-                && let Some(pending) = slot.pending_state.take()
-            {
-                agent.state = Some(pending);
-                applied_pending = true;
+            if !live && let Some(pending) = slot.pending_state.take() {
+                applied_pending = matches!(pending, PendingState::Terminal(_));
+                agent.state = Some(match pending {
+                    PendingState::Terminal(state) | PendingState::File(state) => state,
+                });
             }
         } else {
             slot.pending_state = None;
@@ -756,7 +760,7 @@ impl TerminalPanel {
                 )
             }
             None => {
-                slot.pending_state = Some(state);
+                slot.pending_state = Some(PendingState::Terminal(state));
                 if slot.asked.is_none_or(|t| t.elapsed() >= AGENT_ASK_GAP) {
                     slot.asked = Some(std::time::Instant::now());
                     self.refresh_agents(Some(vec![id]), cx);
@@ -778,14 +782,17 @@ impl TerminalPanel {
         let Some(agent) = slot.agent.clone() else {
             // Watcher can deliver an agent state before the async process walk populates
             // `slot.agent`: stash it and trigger a targeted refresh so it is never dropped.
-            if let Some(st) = state
-                && let Some(parsed) = agent::AgentState::parse(st)
+            if matches!(slot.pending_state, Some(PendingState::Terminal(_))) {
+                return;
+            }
+            slot.pending_state = state
+                .and_then(agent::AgentState::parse)
+                .map(PendingState::File);
+            if slot.pending_state.is_some()
+                && slot.asked.is_none_or(|t| t.elapsed() >= AGENT_ASK_GAP)
             {
-                slot.pending_state = Some(parsed);
-                if slot.asked.is_none_or(|t| t.elapsed() >= AGENT_ASK_GAP) {
-                    slot.asked = Some(std::time::Instant::now());
-                    self.refresh_agents(Some(vec![id]), cx);
-                }
+                slot.asked = Some(std::time::Instant::now());
+                self.refresh_agents(Some(vec![id]), cx);
             }
             return;
         };

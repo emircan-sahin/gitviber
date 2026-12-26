@@ -126,9 +126,8 @@ struct PaneSlot {
     /// Its agent reports its state in-band, in order with its output: its state file's changes,
     /// read on another thread, can arrive out of turn and only say it's gone.
     in_band: bool,
-    /// An in-band OSC 7501 state reported before the async process walk identified the agent;
-    /// applied as soon as `refresh_agents` discovers it so the initial state isn't dropped.
-    pending_state: Option<crate::agent::AgentState>,
+    /// Reports can arrive before process discovery. Only terminal reports override future file updates.
+    pending_state: Option<attention::PendingState>,
     /// When an in-band report last asked which agent runs here: ssh or an agent not in the table
     /// reports on and on, and a lookup is a process walk.
     asked: Option<std::time::Instant>,
@@ -6322,14 +6321,28 @@ mod tests {
 
             p.agent_file_changed(id, Some("working"), cx);
             assert!(p.panes[&id].agent.is_none(), "no agent known to change");
-            p.panes.get_mut(&id).expect("a pane").agent = Some(PaneAgent {
+            let discovered = PaneAgent {
                 name: "Agent".into(),
                 command: None,
                 session: None,
                 cwd: None,
                 state: Some(AgentState::Working),
-            });
+            };
+            p.apply_agent(id, Some(discovered.clone()), false, cx);
+            assert_eq!(
+                p.panes[&id].agent.as_ref().unwrap().state,
+                Some(AgentState::Idle)
+            );
+            assert!(p.panes[&id].in_band);
+            p.agent_file_changed(id, None, cx);
+            p.agent_file_changed(id, Some("working"), cx);
+            p.apply_agent(id, Some(discovered), false, cx);
+            assert!(!p.panes[&id].in_band);
             p.agent_file_changed(id, Some("idle"), cx);
+            assert_eq!(
+                p.panes[&id].agent.as_ref().unwrap().state,
+                Some(AgentState::Idle)
+            );
             p.agent_reported(id, AgentState::Working, cx);
             p.agent_reported(id, AgentState::Idle, cx);
             p.agent_file_changed(id, Some("working"), cx);
