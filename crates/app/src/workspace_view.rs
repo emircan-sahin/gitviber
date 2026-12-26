@@ -631,7 +631,8 @@ impl WorkspaceView {
                     .items_center()
                     .gap(px(5.))
                     .h_full()
-                    .px_2()
+                    // All four tabs fit the narrowest sidebar but for its last letters.
+                    .px(px(5.))
                     .whitespace_nowrap()
                     .text_size(gpui_kit::rems(0.75))
                     .font_weight(if is_active { t.semibold() } else { t.medium() })
@@ -717,7 +718,7 @@ impl WorkspaceView {
             .justify_between()
             .h(t.scaled(if is_left { 30. } else { 40. }))
             .overflow_hidden()
-            .px_2()
+            .px(px(if is_left { 5. } else { 8. }))
             .border_b_1()
             .border_color(t.border)
             .child(
@@ -2935,7 +2936,7 @@ mod tests {
         ) {
             let project = setup("report", cx);
             let cx = &mut launch(Some(project), (1200., 800.), cx);
-            assert_eq!(drawn(cx), [Some(320.), Some(260.), None]);
+            assert_eq!(drawn(cx), [Some(LEFT.base), Some(260.), None]);
             keys(cx, "secondary-b");
             for size in [(1600., 1000.), (2400., 1350.), (3008., 1692.)] {
                 resize(cx, size);
@@ -2945,7 +2946,7 @@ mod tests {
             keys(cx, "secondary-b");
             assert_eq!(
                 drawn(cx),
-                [Some(320.), Some(260.), None],
+                [Some(LEFT.base), Some(260.), None],
                 "back at its width"
             );
         }
@@ -2959,7 +2960,7 @@ mod tests {
             keys(cx, "secondary-j");
             let shown = drawn(cx);
             let bottom = layout::bottom_base(column(START.1));
-            assert_eq!(shown, [Some(320.), Some(260.), Some(bottom)]);
+            assert_eq!(shown, [Some(LEFT.base), Some(260.), Some(bottom)]);
             let toggles: [(&str, Box<dyn gpui_kit::Action>); 3] = [
                 ("secondary-b", Box::new(view::ToggleGitPanel)),
                 ("alt-secondary-b", Box::new(view::ToggleExplorer)),
@@ -3031,7 +3032,7 @@ mod tests {
             // A double click fits it to its header's tabs, from its base up.
             double_click(cx, L);
             let fit = drawn(cx)[L].unwrap();
-            assert!((320. ..500.).contains(&fit), "{fit}");
+            assert!((LEFT.base..500.).contains(&fit), "{fit}");
             drag(cx, L, &[(330., y), (500., y)]);
             // Never past its share of the window, nor into the right side's room.
             drag(cx, L, &[(900., y), (1400., y)]);
@@ -3182,7 +3183,7 @@ mod tests {
             let ws = workspace(cx);
             cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_project(project, window, cx)));
             draw(cx);
-            assert_eq!(drawn(cx), [Some(320.), Some(260.), None]);
+            assert_eq!(drawn(cx), [Some(LEFT.base), Some(260.), None]);
             keys(cx, "alt-secondary-b");
             cx.update(|window, cx| {
                 ws.update(cx, |ws, cx| {
@@ -3203,7 +3204,7 @@ mod tests {
                 })
             });
             draw(cx);
-            assert_eq!(drawn(cx), [Some(320.), None, None]);
+            assert_eq!(drawn(cx), [Some(LEFT.base), None, None]);
             cx.update(|_, cx| ws.update(cx, |ws, cx| ws.close_project(cx)));
             resize(cx, (2400., 1350.));
             assert_eq!(drawn(cx), [None, None, None]);
@@ -3297,12 +3298,12 @@ mod tests {
                 assert_eq!(active, Some("changes"));
                 assert!(ws.read_with(cx, |ws, _| ws.built_panel("changes").is_some()));
                 assert!(open(cx)[L]);
-                assert_eq!(drawn(cx)[L], Some(320.), "the left side stays");
+                assert_eq!(drawn(cx)[L], Some(LEFT.base), "the left side stays");
             };
 
             let p = project(cx);
             assert!(cx.update(|_, cx| p.read(cx).is_folder()));
-            assert_eq!(drawn(cx)[L], Some(320.), "the folder's git init side");
+            assert_eq!(drawn(cx)[L], Some(LEFT.base), "the folder's git init side");
             // Initialize Repository: the empty state's last line, under the side's middle.
             let side = bounds(cx, L).expect("drawn");
             let mut y = side.center().y;
@@ -3369,7 +3370,7 @@ mod tests {
             }
             cx.update(|_, cx| ws.update(cx, |ws, cx| ws.set_terminal_maximized(false, cx)));
             draw(cx);
-            assert_eq!(drawn(cx), [Some(320.), Some(260.), height]);
+            assert_eq!(drawn(cx), [Some(LEFT.base), Some(260.), height]);
         }
 
         #[gpui_kit::test]
@@ -3401,11 +3402,11 @@ mod tests {
                 cx.update(|_, cx| ws.read(cx).terminal_maximized()),
                 "Cmd+B must not exit maximized terminal"
             );
-            assert_eq!(drawn(cx), [Some(320.), None, full_height]);
+            assert_eq!(drawn(cx), [Some(LEFT.base), None, full_height]);
             assert!(cx.debug_bounds("center").is_none());
             let left_b = bounds(cx, L).expect("left sidebar drawn");
             let term_b = bounds(cx, B).expect("terminal drawn");
-            assert_eq!(f32::from(term_b.size.width), START.0 - 320.);
+            assert_eq!(f32::from(term_b.size.width), START.0 - LEFT.base);
             assert_eq!(term_b.left(), left_b.right());
             assert_eq!(
                 cx.update(|window, cx| ws.read(cx).focused_part(window, cx)),
@@ -3417,7 +3418,7 @@ mod tests {
             cx.update(|_, cx| ws.update(cx, |ws, cx| ws.show_panel("history", cx)));
             draw(cx);
             assert!(cx.update(|_, cx| ws.read(cx).terminal_maximized()));
-            assert_eq!(drawn(cx), [Some(320.), None, full_height]);
+            assert_eq!(drawn(cx), [Some(LEFT.base), None, full_height]);
 
             // ⌘B again closes the left sidebar while keeping the terminal maximized.
             keys(cx, "secondary-b");
@@ -3456,7 +3457,7 @@ mod tests {
             // Asking for the code view (⌘1) leaves maximized mode and restores the normal layout.
             keys(cx, "secondary-1");
             assert!(!cx.update(|_, cx| ws.read(cx).terminal_maximized()));
-            assert_eq!(drawn(cx), [Some(320.), Some(260.), normal_height]);
+            assert_eq!(drawn(cx), [Some(LEFT.base), Some(260.), normal_height]);
             assert_eq!(open(cx), [true, true, true]);
         }
 
@@ -3490,12 +3491,12 @@ mod tests {
             draw(cx);
             keys(cx, "secondary-b");
             assert!(cx.update(|_, cx| ws.read(cx).terminal_maximized()));
-            assert_eq!(drawn(cx), [Some(320.), None, Some(column(START.1))]);
+            assert_eq!(drawn(cx), [Some(LEFT.base), None, Some(column(START.1))]);
 
             // Resizing while maximized with left sidebar open keeps terminal full-height.
             resize(cx, (1200., 760.));
             assert!(cx.update(|_, cx| ws.read(cx).terminal_maximized()));
-            assert_eq!(drawn(cx), [Some(320.), None, Some(column(760.))]);
+            assert_eq!(drawn(cx), [Some(LEFT.base), None, Some(column(760.))]);
 
             // Opening a file selection (as clicking in the sidebar does) exits maximized mode so
             // the file tab is visible, while keeping the left sidebar open.
@@ -3514,7 +3515,7 @@ mod tests {
             draw(cx);
             assert!(!cx.update(|_, cx| ws.read(cx).terminal_maximized()));
             assert!(cx.debug_bounds("center").is_some());
-            assert_eq!(drawn(cx)[L], Some(320.));
+            assert_eq!(drawn(cx)[L], Some(LEFT.base));
         }
 
         /// ⌘B ⌘J show a panel leaving focus where it is, unless nothing has it, and hide it

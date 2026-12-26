@@ -177,6 +177,30 @@ impl ListPanel for PullsPanel {
     fn focus_rows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.rows[0].focus.focus(window, cx);
     }
+
+    fn pick_labels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let upstream = self.upstream(cx);
+        let repos = std::iter::once(None).chain(upstream.map(Some)).collect();
+        let weak = cx.weak_entity();
+        let hint =
+            (self.controls.labels.len() > 1).then(|| "Pull requests with all of them".into());
+        LabelPicker::open(
+            repos,
+            self.controls.labels.clone(),
+            hint,
+            std::rc::Rc::new(move |labels, window, cx| {
+                weak.update(cx, |this, cx| {
+                    this.controls.labels = labels;
+                    this.narrowed(window, cx);
+                    cx.notify();
+                })
+                .ok();
+            }),
+            None,
+            window,
+            cx,
+        );
+    }
 }
 
 impl Panel for PullsPanel {
@@ -519,30 +543,6 @@ impl PullsPanel {
             origin,
             branch,
             self.status.clone(),
-            window,
-            cx,
-        );
-    }
-
-    fn pick_labels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let upstream = self.upstream(cx);
-        let repos = std::iter::once(None).chain(upstream.map(Some)).collect();
-        let weak = cx.weak_entity();
-        let hint =
-            (self.controls.labels.len() > 1).then(|| "Pull requests with all of them".into());
-        LabelPicker::open(
-            repos,
-            self.controls.labels.clone(),
-            hint,
-            std::rc::Rc::new(move |labels, window, cx| {
-                weak.update(cx, |this, cx| {
-                    this.controls.labels = labels;
-                    this.narrowed(window, cx);
-                    cx.notify();
-                })
-                .ok();
-            }),
-            None,
             window,
             cx,
         );
@@ -1119,21 +1119,6 @@ impl Render for PullsPanel {
                     .items_center()
                     .gap(px(2.))
                     .child(
-                        Button::new("pick-labels")
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::Tag)
-                            .label(if self.controls.labels.is_empty() {
-                                "Label".to_string()
-                            } else {
-                                format!("Label {}", self.controls.labels.len())
-                            })
-                            .tooltip("Filter by label")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.pick_labels(window, cx)),
-                            ),
-                    )
-                    .child(
                         Button::new("refresh")
                             .ghost()
                             .xsmall()
@@ -1147,7 +1132,6 @@ impl Render for PullsPanel {
                             Button::new("new-pull")
                                 .small()
                                 .icon(IconName::Plus)
-                                .label("New")
                                 .tooltip(new_label.clone())
                                 .disabled(!can_create)
                                 .on_click(cx.listener(|this, _, window, cx| {

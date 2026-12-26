@@ -2483,6 +2483,8 @@ impl ChangesPanel {
             Button::new(SharedString::from(format!("{id}-{ix}")))
                 .ghost()
                 .xsmall()
+                // Three of them fit the narrowest sidebar.
+                .px_1()
                 .label(label)
         };
         let shown = self.shown_lists(cx);
@@ -2685,7 +2687,7 @@ impl ChangesPanel {
                     .child(count.to_string()),
             )
             .child(div().flex_1())
-            .child(h_flex().flex_none().gap_1().children(buttons))
+            .child(h_flex().flex_none().gap_0p5().children(buttons))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_section(section, cx)))
             .into_any_element()
     }
@@ -3685,9 +3687,13 @@ impl ChangesPanel {
                         .children(view_menu)
                         .child(div().flex_1())
                         .child(
+                            // Gives way in a narrow sidebar: "reviewed" is cut, not the counts.
                             h_flex()
+                                .min_w_0()
+                                .overflow_hidden()
                                 .child(
                                     div()
+                                        .flex_none()
                                         .text_color(if reviewed == n {
                                             t.added
                                         } else {
@@ -3698,6 +3704,8 @@ impl ChangesPanel {
                                 )
                                 .child(
                                     div()
+                                        .min_w_0()
+                                        .truncate()
                                         .text_color(t.muted_foreground)
                                         .child(format!("/{n} reviewed")),
                                 ),

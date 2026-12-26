@@ -27,6 +27,8 @@ pub trait ListPanel: 'static + Sized {
     fn narrowed(&mut self, window: &mut Window, cx: &mut Context<Self>);
     /// Where ↓ and ↵ in the filter box go: the rows.
     fn focus_rows(&mut self, window: &mut Window, cx: &mut Context<Self>);
+    /// The label filter's picker.
+    fn pick_labels(&mut self, window: &mut Window, cx: &mut Context<Self>);
 }
 
 pub struct ListControls {
@@ -208,7 +210,7 @@ pub fn filter_tabs<P: ListPanel>(
                 .h(t.scaled(22.))
                 .overflow_hidden()
                 .whitespace_nowrap()
-                .px(px(6.))
+                .px(px(5.))
                 .rounded(px(3.))
                 .cursor_pointer()
                 .text_size(rems(0.72))
@@ -300,8 +302,43 @@ fn chip(
         .child(label.into())
 }
 
+/// The label filter: a tag alone, with how many are picked beside it.
+fn label_chip<P: ListPanel>(c: &ListControls, t: &AppTheme, cx: &mut Context<P>) -> AnyElement {
+    let picked = c.labels.len();
+    let on = picked > 0;
+    let hover = t.hover;
+    div()
+        .id("pick-labels")
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(4.))
+        .h(t.scaled(22.))
+        .px(px(7.))
+        .rounded_full()
+        .border_1()
+        .cursor_pointer()
+        .text_size(rems(0.69))
+        .when(on, |d| {
+            d.border_color(t.primary.opacity(0.5))
+                .bg(t.primary.opacity(0.15))
+        })
+        .when(!on, |d| {
+            d.border_color(t.border).hover(move |s| s.bg(hover))
+        })
+        .child(
+            Icon::new(IconName::Tag)
+                .xsmall()
+                .text_color(t.muted_foreground),
+        )
+        .when(on, |d| d.child(picked.to_string()))
+        .tooltip(|window, cx| Tooltip::new("Filter by label").build(window, cx))
+        .on_click(cx.listener(|this: &mut P, _, window, cx| this.pick_labels(window, cx)))
+        .into_any_element()
+}
+
 /// The chips under a list's header: All, then whose work it is, and for pull requests drafts or
-/// those ready. One scope at a time; Draft and Ready toggle. `me_off`: why the ones that name the
+/// those ready, and the label filter. One scope at a time; Draft and Ready toggle. `me_off`: why the ones that name the
 /// account are off.
 pub fn narrow_bar<P: ListPanel>(
     c: &ListControls,
@@ -406,6 +443,7 @@ pub fn narrow_bar<P: ListPanel>(
                 .into_any_element(),
         );
     }
+    chips.push(label_chip(c, &t, cx));
     div()
         .flex()
         .flex_none()
