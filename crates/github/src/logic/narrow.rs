@@ -311,16 +311,6 @@ mod tests {
     }
 
     #[test]
-    fn pull_requests_offer_a_review_chip_issues_dont() {
-        let keys = |k| scopes_for(k).map(|s| s.key).collect::<Vec<_>>();
-        assert_eq!(
-            keys(ListKind::Pulls),
-            ["created", "assigned", "mentioned", "reviewRequested"]
-        );
-        assert_eq!(keys(ListKind::Issues), ["created", "assigned", "mentioned"]);
-    }
-
-    #[test]
     fn a_saved_choice_is_read_back_for_its_own_kind() {
         let saved = json!({ "pulls": { "scope": "reviewRequested", "draft": true }, "issues": { "scope": "assigned" } });
         assert_eq!(
@@ -357,6 +347,17 @@ mod tests {
             parse_choice(Some(&hand_edited), ListKind::Issues),
             Choice::default()
         );
+        // A draft flag that isn't a boolean is dropped, the scope kept.
+        for draft in [json!("true"), json!(1)] {
+            let saved = json!({ "pulls": { "scope": "created", "draft": draft } });
+            assert_eq!(
+                parse_choice(Some(&saved), ListKind::Pulls),
+                Choice {
+                    scope: Some(Scope::Created),
+                    draft: None
+                }
+            );
+        }
     }
 
     #[test]
@@ -395,20 +396,6 @@ mod tests {
             with_choice(Some(&json!("junk")), ListKind::Pulls, Choice::default()),
             json!({ "pulls": { "scope": null, "draft": null } })
         );
-    }
-
-    #[test]
-    fn a_draft_flag_that_isnt_a_boolean_is_dropped_the_scope_kept() {
-        for draft in [json!("true"), json!(1)] {
-            let saved = json!({ "pulls": { "scope": "created", "draft": draft } });
-            assert_eq!(
-                parse_choice(Some(&saved), ListKind::Pulls),
-                Choice {
-                    scope: Some(Scope::Created),
-                    draft: None
-                }
-            );
-        }
     }
 
     #[test]

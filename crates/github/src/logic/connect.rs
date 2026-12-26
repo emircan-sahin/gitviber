@@ -177,14 +177,6 @@ mod tests {
         assert!(issues.starts_with("Issues work with GitHub repositories"));
     }
 
-    /// Expired is signed out too: the same screen, which then says why.
-    #[test]
-    fn an_expired_login_gets_the_sign_in_screen() {
-        let signed_out = Some(Gate::SignIn { hidden: false });
-        assert_eq!(gate(true, Some(github::EXPIRED), None, None), signed_out);
-        assert_eq!(gate(false, None, Some(github::EXPIRED), None), signed_out);
-    }
-
     /// Expired, then a new login that can't see the private repo: the hidden note, not the
     /// expired one; a read with no error yet keeps what was shown.
     #[test]
@@ -217,6 +209,9 @@ mod tests {
         let signed_out = Some(Gate::SignIn { hidden: false });
         assert_eq!(gate(false, Some(NOT_CONNECTED), none, None), signed_out);
         assert_eq!(gate(false, none, Some(NOT_CONNECTED), None), signed_out);
+        // Expired is signed out too: the same screen, which then says why.
+        assert_eq!(gate(true, Some(github::EXPIRED), none, None), signed_out);
+        assert_eq!(gate(false, none, Some(github::EXPIRED), None), signed_out);
         let hidden = Some(Gate::SignIn { hidden: true });
         assert_eq!(
             gate(false, Some("GitHub 404: Not Found"), none, None),

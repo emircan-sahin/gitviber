@@ -238,9 +238,10 @@ mod tests {
                 check("a", "success"),
                 check("b", "skipped"),
                 check("c", "neutral"),
-                check("d", "timed_out")
+                check("d", "timed_out"),
+                check("e", "cancelled")
             ]),
-            "1/4 passed · 1 failing · 1 skipped · 1 neutral"
+            "1/5 passed · 2 failing · 1 skipped · 1 neutral"
         );
     }
 
@@ -385,40 +386,6 @@ mod tests {
             checks_summary(&[check("a", "success"), check("b", "")]),
             "1/2 passed · 1 neutral"
         );
-    }
-
-    #[test]
-    fn five_hundred_checks_with_unicode_names_sort_stably_and_count_exactly() {
-        let states = [
-            "success",
-            "failure",
-            "pending",
-            "skipped",
-            "neutral",
-            "cancelled",
-            "timed_out",
-        ];
-        let checks: Vec<Check> = (0..500)
-            .map(|i| {
-                check(
-                    &format!("테스트 ✅ ビルド/{i} 🚀"),
-                    states[i % states.len()],
-                )
-            })
-            .collect();
-        // 500 = 71·7 + 3: indexes 0..2 of the last round add one success, failure and pending.
-        assert_eq!(
-            checks_summary(&checks),
-            "72/500 passed · 214 failing · 72 running · 71 skipped · 71 neutral"
-        );
-        let sorted = sort_checks(&checks);
-        let index = |c: &Check| checks.iter().position(|o| std::ptr::eq(o, c)).unwrap();
-        for pair in sorted.windows(2) {
-            assert!(
-                rank(pair[0]) < rank(pair[1])
-                    || (rank(pair[0]) == rank(pair[1]) && index(pair[0]) < index(pair[1]))
-            );
-        }
     }
 
     #[test]

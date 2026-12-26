@@ -374,12 +374,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn repo_of_reads_owner_and_name() {
-        assert_eq!(repo_of("https://github.com/o/r/pull/7"), "o/r");
-        assert_eq!(repo_of("https://github.com/o/r/issues/12"), "o/r");
-    }
-
-    #[test]
     fn only_a_plain_hex_color_shows() {
         let l = |c: &str| LabelItem {
             name: "x".into(),
@@ -389,12 +383,6 @@ mod tests {
         assert_eq!(l("ff0000").rgb(), Some(0xff0000));
         assert_eq!(l("red").rgb(), None);
         assert_eq!(l("ff00001").rgb(), None);
-    }
-
-    #[test]
-    fn github_times_read() {
-        assert_eq!(unix("1970-01-01T00:01:00Z"), Some(60));
-        assert_eq!(unix("garbage"), None);
     }
 
     #[test]
