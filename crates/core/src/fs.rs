@@ -147,12 +147,13 @@ pub fn list_dir(root: &Path, rel: &str) -> Result<Vec<Entry>, String> {
     Ok(entries)
 }
 
-/// Every file quick open offers: tracked and untracked, not ignored. Uses git's index/ls-files
-/// (`--stage`, `--deleted`, `--others`) instead of `stat()`ing every path one by one, skipping
-/// deleted worktree files and `160000` submodule gitlinks in O(index) without per-file syscalls.
+/// Every file quick open offers: tracked and untracked, not ignored, and there to open. git finds
+/// the deleted ones itself, faster than a stat each; only what its lists can't tell from a file
+/// is looked at on disk: links (to a folder), files a sparse checkout left out, untracked entries
+/// (another repository's folder is listed as one).
 pub fn list_files(root: &Path) -> Result<Vec<String>, String> {
     let (staged, (deleted, others)) = git::both(
-        || git::run_files(root, &["ls-files", "-z", "--stage"]),
+        || git::run_files(root, &["ls-files", "-z", "-t", "--stage"]),
         || {
             git::both(
                 || git::run_files(root, &["ls-files", "-z", "--deleted"]),
@@ -160,39 +161,33 @@ pub fn list_files(root: &Path) -> Result<Vec<String>, String> {
             )
         },
     );
-    let staged = staged?;
-    let deleted = deleted?;
-    let others = others?;
-
-    let deleted_set: std::collections::HashSet<&[u8]> = deleted
-        .split(|&b| b == 0)
-        .filter(|p| !p.is_empty())
-        .collect();
-    let mut seen = std::collections::HashSet::<&[u8]>::new();
+    let (staged, deleted, others) = (staged?, deleted?, others?);
+    let deleted: std::collections::HashSet<&[u8]> = deleted.split(|&b| b == 0).collect();
+    let name = |p: &[u8]| String::from_utf8_lossy(p).into_owned();
+    let is_file = |p: &String| root.join(p).is_file();
     let mut out = Vec::new();
-
-    // `--stage` emits `<mode> <oid> <stage>\t<path>\0`. Skip `160000` (submodules/gitlinks)
-    // and anything listed in `--deleted`.
-    for record in staged.split(|&b| b == 0).filter(|r| !r.is_empty()) {
+    let mut last: &[u8] = b"";
+    // "<tag> <mode> <oid> <stage>\t<path>"; a conflicted path's stages follow each other.
+    for record in staged.split(|&b| b == 0) {
         let Some(tab) = record.iter().position(|&b| b == b'\t') else {
             continue;
         };
-        let header = &record[..tab];
-        if header.starts_with(b"160000 ") {
+        let (head, path) = (&record[..tab], &record[tab + 1..]);
+        let (tag, mode) = (head[0], &head[2..]);
+        // 160000: a submodule.
+        if path == last || deleted.contains(path) || mode.starts_with(b"160000") {
             continue;
         }
-        let path = &record[tab + 1..];
-        if path.is_empty() || deleted_set.contains(path) || !seen.insert(path) {
-            continue;
+        last = path;
+        let path = name(path);
+        // "S": skip-worktree, which --deleted passes over.
+        let unsure = tag.eq_ignore_ascii_case(&b'S') || mode.starts_with(b"120000");
+        if !unsure || is_file(&path) {
+            out.push(path);
         }
-        out.push(String::from_utf8_lossy(path).into_owned());
     }
-    for path in others.split(|&b| b == 0).filter(|p| !p.is_empty()) {
-        if !seen.insert(path) {
-            continue;
-        }
-        out.push(String::from_utf8_lossy(path).into_owned());
-    }
+    let others = others.split(|&b| b == 0).filter(|p| !p.is_empty());
+    out.extend(others.map(name).filter(is_file));
     Ok(out)
 }
 

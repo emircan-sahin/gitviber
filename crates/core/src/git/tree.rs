@@ -23,7 +23,7 @@ pub fn tree_paths(repo: &Path, rev: &str) -> Result<Vec<String>, String> {
 /// A file as it is in a commit's tree (see `validate_tree_rev`); a missing one doesn't exist.
 pub fn text_at(repo: &Path, rev: &str, path: &str) -> Result<FileText, String> {
     validate_tree_rev(rev)?;
-    Ok(blob(repo, rev, path))
+    blob(repo, rev, path)
 }
 
 /// Files changed by a commit, compared with its first parent (so merges show what they brought in).
