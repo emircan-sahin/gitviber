@@ -330,6 +330,21 @@ mod tests {
             let id = p.tabs.groups[0].panes[1];
             (id, p.panes[&id].view.entity_id())
         });
+        // The shell starts on an OS thread outside the test executor.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while cx.update(|cx| {
+            main_panel.read(cx).panes[&p2]
+                .view
+                .read(cx)
+                .pty_id()
+                .is_none()
+        }) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "split shell never started"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
         let snapshot = cx.update(|cx| cx.leak_detector_snapshot());
 
         for _ in 0..3 {
