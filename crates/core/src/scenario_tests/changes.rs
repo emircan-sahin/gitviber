@@ -512,3 +512,28 @@ fn commit_everything_stages_into_an_empty_index_and_unstages_where_it_staged() {
         "a.txt\n"
     );
 }
+
+/// The list was read, then an agent deleted its temp file: the rest is staged, discarded and
+/// unstaged all the same.
+#[test]
+fn a_file_gone_since_the_list_was_read_doesnt_stop_the_rest() {
+    let sb = Sandbox::new("vanished");
+    let r = sb.path("r");
+    init(&r);
+    write_commit(&r, "a.txt", "a\n", "base");
+    write_commit(&r, "d.txt", "d\n", "d");
+    let state = || run_text(&r, &["status", "--porcelain"]).unwrap();
+    let list = ["gone.tmp", "a.txt", "d.txt"].map(String::from);
+    fs::write(r.join("a.txt"), "changed\n").unwrap();
+    fs::remove_file(r.join("d.txt")).unwrap();
+    stage(&r, &list).unwrap();
+    assert_eq!(state(), "M  a.txt\nD  d.txt\n");
+    unstage(&r, &list).unwrap();
+    assert_eq!(state(), " M a.txt\n D d.txt\n");
+    discard(&r, &list).unwrap();
+    assert_eq!(state(), "");
+    stage(&r, &list[..1]).unwrap();
+    // An untracked file can't be discarded: that's still said.
+    fs::write(r.join("new.txt"), "n\n").unwrap();
+    assert!(discard(&r, &["new.txt".into()]).is_err());
+}
