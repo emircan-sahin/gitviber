@@ -15,6 +15,9 @@ Where a place has its own key, that key wins while focus is there: in the termin
 
 In Sessions search, Enter opens the first match. Escape clears the search and returns focus to the session list.
 
+Run **Show Agent Inbox** from the command palette or assign it a shortcut in Settings.
+Use ↑ and ↓ to select an entry, Enter to open it and Escape to close the inbox.
+
 Every shortcut below can be rebound in Settings (`⌘,`), except moving around a list or view (arrows, `Home` `End` `PgUp` `PgDn`, `↵`, `Space`, `Esc`), `⌃G`, and `⌘G` `⇧⌘G` in the terminal.
 While you type, only shortcuts with `⌘`, `⌃` or an F-key apply. `⌘` with an arrow (but `⌥⌘←` `⌥⌘→`) and the `⌃` letters macOS edits with (`⌃A` `⌃E` `⌃K` and the like, `⌃⇧A` `⌃⇧E` to select) edit the text instead, and the git actions on `⌘Z` `⇧⌘Z` `⌘⌫` `⌥⌘S` `⌥⌘N` `⇧⌘⌫` don't run there.
 

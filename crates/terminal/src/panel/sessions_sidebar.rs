@@ -7,6 +7,7 @@
 
 mod skills;
 pub(super) use skills::DraggedSkill;
+pub(super) use skills::runs::Jobs;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 

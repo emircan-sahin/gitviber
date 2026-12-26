@@ -100,9 +100,15 @@ Solarized Dark. **Brighten bold text** and **Minimum contrast** are off by defau
   lets you pick and preview a chime (`Glass`, `Pop`, `Hero`, `Ping`, `Purr`, `Submarine`, or `System` on
   macOS). On Linux they go to the desktop's notification service; clicking one there doesn't bring
   GitViber forward.
-- The **Agents menu** in the top bar lists every agent in your terminals, the ones waiting for you
-  first, and the Dock icon counts those. A badge on its icon pulses while an agent works and stays
-  lit while one waits for you or finished out of sight.
+- **Agent Inbox** appears in the top bar when a terminal agent or a custom task has activity.
+  Open the bot icon or run **Show Agent Inbox** from the command palette. The list groups
+  agents across windows under **Needs you**, **Failed**, **In progress** and **Finished**.
+  Terminal entries show their project and pane. Select one to focus its terminal, even in
+  another window. The Dock count still covers terminal agents.
+- Manual and scheduled tasks show one entry per custom agent. Select a running task to stop
+  it, or open its latest answer or error to read and copy it. Opening a result marks just that
+  result as viewed. If it finishes while you are watching, use **Mark read**. Going back
+  leaves your Sessions draft untouched. Task results stay in memory until quit.
 
 ### Resuming
 

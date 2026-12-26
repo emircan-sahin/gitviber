@@ -406,7 +406,7 @@ pub static COMMANDS: &[Command] = &[
         &[],
     ),
     // Every agent in a terminal, needing the user first (AgentsMenu).
-    cmd::<terminal::ShowAgents>("terminal.showAgents", "Show Agents", Terminal, &[]),
+    cmd::<terminal::ShowAgents>("terminal.showAgents", "Show Agent Inbox", Terminal, &[]),
     // An agent's past conversations in the open worktree, resumed in a new terminal (the palette lists them).
     cmd::<terminal::ResumeConversation>(
         "terminal.resumeConversation",

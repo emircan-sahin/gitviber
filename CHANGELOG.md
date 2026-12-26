@@ -8,6 +8,7 @@ on GitHub are its section below.
 
 ### Added
 
+- **Agent Inbox** groups terminal agents and custom tasks across windows by status. Jump to a waiting pane, stop a running task or read and copy its latest answer or error. In #146.
 - **Custom agents.** Write a task before running it, inherit or override model and effort settings, test a role and schedule repeat requests. Drag local or global skills into terminal panes.
 - **Project shortcuts.** The optional left project switcher supports custom pictures, website icons and colored initials.
 - **Cross-platform Gemini Voice Dictation (macOS & Linux).** Opt-in in `Settings → Voice`: enter your own Gemini API key (always masked, stored encrypted locally with AES-256-GCM, or via `GEMINI_API_KEY`), stream real-time speech-to-text with `gemini-transcribe-live-1` (or batch cleanup via Gemini 2.5 Flash / Pro), trigger in-app with a single Left `⌘` tap on macOS (without Accessibility permissions) or `Ctrl+Alt+V` / single modifier tap on Linux, watch a live floating bottom pill with timer, waveform, and interim preview, and insert sanitized text straight into the active terminal without clobbering your clipboard or auto-running commands.

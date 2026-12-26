@@ -13,7 +13,7 @@ use std::{
     },
 };
 
-mod runs;
+pub(in crate::panel) mod runs;
 mod storage;
 use gitviber_ui::{Settings, settings::AgentPreset};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};

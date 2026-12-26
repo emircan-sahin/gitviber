@@ -9,7 +9,7 @@ pub(super) struct Composer {
 }
 
 #[derive(Default)]
-struct Job {
+pub(in crate::panel) struct Job {
     slot: Option<(u64, u64)>,
     worker: Option<RunningTask>,
     cancel: Arc<AtomicBool>,
@@ -22,11 +22,32 @@ struct Job {
 struct RunningTask {
     _task: Task<()>,
     scheduled: bool,
+    started: f64,
 }
 
 #[derive(Default)]
-pub(super) struct Jobs(HashMap<String, Job>);
+pub(in crate::panel) struct Jobs(HashMap<String, Job>);
 impl gpui::Global for Jobs {}
+
+impl Jobs {
+    pub(in crate::panel) fn iter(&self) -> impl Iterator<Item = (&String, &Job)> {
+        self.0
+            .iter()
+            .filter(|(_, j)| j.worker.is_some() || j.result.is_some())
+    }
+
+    pub(in crate::panel) fn get(&self, name: &str) -> Option<&Job> {
+        self.0.get(name)
+    }
+
+    pub(in crate::panel) fn mark_viewed(&mut self, name: &str) {
+        if let Some(j) = self.0.get_mut(name)
+            && j.worker.is_none()
+        {
+            j.unread = false;
+        }
+    }
+}
 
 impl Schedule {
     fn slot(&self, now: u64) -> Option<(u64, u64)> {
@@ -42,13 +63,29 @@ impl Schedule {
 }
 
 impl Job {
-    fn is_scheduled(&self) -> bool {
+    pub(in crate::panel) fn is_scheduled(&self) -> bool {
         self.worker
             .as_ref()
             .map_or(self.scheduled, |run| run.scheduled)
     }
 
-    fn status(&self) -> String {
+    pub(in crate::panel) fn since(&self) -> f64 {
+        self.worker.as_ref().map_or(self.ended, |run| run.started)
+    }
+
+    pub(in crate::panel) fn active_cancel(&self) -> Option<&Arc<AtomicBool>> {
+        self.worker.as_ref().map(|_| &self.cancel)
+    }
+
+    pub(in crate::panel) fn answer(&self) -> Option<&Result<String, String>> {
+        self.result.as_ref().filter(|_| self.worker.is_none())
+    }
+
+    pub(in crate::panel) fn unread(&self) -> bool {
+        self.worker.is_none() && self.unread
+    }
+
+    pub(in crate::panel) fn status(&self) -> String {
         if self.worker.is_some() {
             return if self.cancel.load(Ordering::Relaxed) {
                 "Stopping…"
@@ -121,6 +158,7 @@ fn run(skill: &Skill, task: String, slot: Option<(u64, u64)>, cx: &mut App) {
         .worker = Some(RunningTask {
         _task: worker,
         scheduled: slot.is_some(),
+        started: now_secs(),
     });
 }
 
@@ -165,9 +203,7 @@ impl SessionsSidebar {
                 .placeholder("What should this agent do?")
         });
         w.focus(&input.read(cx).focus_handle(cx), cx);
-        if let Some(j) = cx.global_mut::<Jobs>().0.get_mut(&skill.name) {
-            j.unread = false;
-        }
+        cx.global_mut::<Jobs>().mark_viewed(&skill.name);
         let changes = cx.observe(&input, |_, _, cx| cx.notify());
         self.studio.composer = Some(Composer {
             skill,
@@ -338,6 +374,41 @@ impl SessionsSidebar {
 #[cfg(test)]
 mod tests {
     use super::*;
+    impl Jobs {
+        pub(in crate::panel) fn inbox_fixture() -> Self {
+            let mut jobs = Jobs::default();
+            jobs.0.insert(
+                "translator".into(),
+                Job {
+                    result: Some(Ok("Merhaba".into())),
+                    unread: true,
+                    ..Default::default()
+                },
+            );
+            jobs.0.insert(
+                "reviewer".into(),
+                Job {
+                    result: Some(Err("Provider unavailable".into())),
+                    unread: true,
+                    scheduled: true,
+                    ..Default::default()
+                },
+            );
+            jobs.0.insert(
+                "writer".into(),
+                Job {
+                    worker: Some(RunningTask {
+                        _task: Task::ready(()),
+                        scheduled: false,
+                        started: 20.,
+                    }),
+                    ..Default::default()
+                },
+            );
+            jobs.0.insert("cancelled".into(), Job::default());
+            jobs
+        }
+    }
     #[gpui::test]
     fn opening_a_role_only_composes_and_acknowledges_its_own_result(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
@@ -414,6 +485,7 @@ mod tests {
                 scheduled: !scheduled,
                 worker: Some(RunningTask {
                     _task: Task::ready(()),
+                    started: 10.,
                     scheduled,
                 }),
                 ..Default::default()

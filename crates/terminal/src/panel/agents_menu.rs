@@ -1,7 +1,4 @@
-//! The top bar's Agents button: every agent running in a terminal, in any window, by tab, the
-//! tabs whose agents need the user first, how long each has been in its state, and a click to its
-//! pane. Shown once there's an agent. Its rows take the arrows, Enter and Escape, as a menu's do.
-
+//! Agent Inbox combines live terminal agents and the latest task for each custom agent.
 use gitviber_ui::memory::Live;
 use gitviber_ui::widgets::Ends;
 use gitviber_ui::windows::TOP_BAR_HEIGHT;
@@ -10,8 +7,10 @@ use gpui::{Anchor, AnyWindowHandle, KeyDownEvent, Render, SharedString, rems};
 use gpui_kit::component::popover::Popover;
 
 use super::attention::{AgentNews, all_agents, badge_look, corner_badge, menu_dot};
+use super::sessions_sidebar::Jobs;
 use super::*;
-use crate::agent::{AgentEntry, Look, agents_waiting, by_tab, most_urgent};
+use crate::agent::{Look, Shown, most_urgent};
+use gpui::BorrowAppContext as _;
 
 /// Each window's button, for Show Agents.
 #[derive(Default)]
@@ -33,7 +32,7 @@ pub(super) fn register(cx: &mut App) {
                 .find(|(w, _)| *w == handle)
                 .and_then(|(_, b)| b.upgrade())
         });
-        let first = rows(&all_agents(cx)).first().map(|(pane, _)| *pane);
+        let first = rows(cx).first().map(|row| row.key.clone());
         cx.defer(move |cx| {
             let _ = handle.update(cx, |_, window, cx| match button {
                 Some(b) if first.is_some() => b.update(cx, |b, cx| {
@@ -43,11 +42,9 @@ pub(super) fn register(cx: &mut App) {
                     b.tick(cx);
                     cx.notify();
                 }),
-                _ => Toast::info(
-                    "Claude Code and other coding agents show here while they run in a terminal.",
-                )
-                .title("No agents in the terminals")
-                .show(window, cx),
+                _ => Toast::info("Run a task in Sessions or start a coding agent in a terminal.")
+                    .title("Agent Inbox is empty")
+                    .show(window, cx),
             });
         });
     });
@@ -60,8 +57,8 @@ fn bar(_: &PanelContext, window: &mut Window, cx: &mut App) -> Option<AnyElement
 
 pub(super) struct AgentsButton {
     open: bool,
-    /// The highlighted row's pane: the arrows' or the pointer's.
-    selected: Option<PaneId>,
+    selected: Option<Key>,
+    detail: Option<String>,
     focus: FocusHandle,
     scroll: ScrollHandle,
     /// The times move on while it's open; nothing runs while it's closed.
@@ -73,6 +70,7 @@ pub(super) struct AgentsButton {
 impl AgentsButton {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.default_global::<AgentNews>();
+        cx.default_global::<Jobs>();
         let me = cx.weak_entity();
         let buttons = cx.default_global::<Buttons>();
         buttons.0.retain(|(_, b)| b.upgrade().is_some());
@@ -80,10 +78,14 @@ impl AgentsButton {
         AgentsButton {
             open: false,
             selected: None,
+            detail: None,
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             ticking: None,
-            _subs: vec![cx.observe_global::<AgentNews>(|_, cx| cx.notify())],
+            _subs: vec![
+                cx.observe_global::<AgentNews>(|_, cx| cx.notify()),
+                cx.observe_global::<Jobs>(|_, cx| cx.notify()),
+            ],
             _live: Live::new("AgentsButton"),
         }
     }
@@ -110,50 +112,158 @@ impl AgentsButton {
     fn close(&mut self, cx: &mut Context<Self>) {
         self.open = false;
         self.selected = None;
+        self.detail = None;
+        self.scroll.set_offset(Default::default());
         self.tick(cx);
         cx.notify();
     }
 }
 
-/// The rows in the order the menu shows them, each pane with its panel.
-fn rows(
-    agents: &[(WeakEntity<TerminalPanel>, AgentEntry)],
-) -> Vec<(PaneId, WeakEntity<TerminalPanel>)> {
-    let list: Vec<AgentEntry> = agents.iter().map(|(_, e)| e.clone()).collect();
-    by_tab(&list)
-        .into_iter()
-        .flatten()
-        .filter_map(|e| {
-            let panel = agents.iter().find(|(_, a)| a.pane == e.pane)?.0.clone();
-            Some((e.pane, panel))
-        })
-        .collect()
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Key {
+    Pane(PaneId),
+    Task(String),
 }
 
-/// The row an arrow moves to: from none, the first (down) or the last (up); no wrapping.
-fn step(order: &[PaneId], from: Option<PaneId>, k: &gpui::Keystroke) -> Option<PaneId> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Group {
+    Waiting,
+    Failed,
+    Working,
+    Finished,
+}
+
+impl Group {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Waiting => "Needs you",
+            Self::Failed => "Failed",
+            Self::Working => "In progress",
+            Self::Finished => "Finished",
+        }
+    }
+}
+
+struct Row {
+    key: Key,
+    group: Group,
+    name: String,
+    source: String,
+    since: f64,
+    look: Option<Look>,
+    panel: Option<WeakEntity<TerminalPanel>>,
+}
+
+fn rows(cx: &App) -> Vec<Row> {
+    let mut rows = Vec::new();
+    for (weak, e) in all_agents(cx) {
+        let look = e.look();
+        let group = match e.state {
+            Shown::Waiting => Group::Waiting,
+            Shown::Working | Shown::Running => Group::Working,
+            Shown::Finished => Group::Finished,
+        };
+        let Some(panel) = weak.upgrade() else {
+            continue;
+        };
+        let mut source = panel.read(cx).place_of(Path::new(&e.cwd), cx);
+        for label in [e.tab_name, e.pane_name].into_iter().flatten() {
+            if !label.is_empty() && label != e.name && label != source {
+                source.push_str(" · ");
+                source.push_str(&label);
+            }
+        }
+        if e.of > 1 {
+            source.push_str(&format!(" · {}/{}", e.at, e.of));
+        }
+        rows.push(Row {
+            key: Key::Pane(e.pane),
+            group,
+            name: e.name,
+            source,
+            since: e.since,
+            look,
+            panel: Some(weak),
+        });
+    }
+    if let Some(jobs) = cx.try_global::<Jobs>() {
+        for (name, job) in jobs.iter() {
+            let (group, look) = match job.answer() {
+                None => (Group::Working, Look::Working),
+                Some(Err(_)) => (
+                    Group::Failed,
+                    if job.unread() {
+                        Look::Needs
+                    } else {
+                        Look::Done
+                    },
+                ),
+                Some(Ok(_)) => (
+                    Group::Finished,
+                    if job.unread() {
+                        Look::Unread
+                    } else {
+                        Look::Done
+                    },
+                ),
+            };
+            let source = if job.is_scheduled() {
+                "Scheduled task"
+            } else {
+                "Manual task"
+            };
+            rows.push(Row {
+                key: Key::Task(name.clone()),
+                group,
+                name: name.clone(),
+                source: source.into(),
+                since: job.since(),
+                look: Some(look),
+                panel: None,
+            });
+        }
+    }
+    rows.sort_by(|a, b| {
+        a.group
+            .cmp(&b.group)
+            .then_with(|| {
+                b.look
+                    .is_some_and(Look::is_news)
+                    .cmp(&a.look.is_some_and(Look::is_news))
+            })
+            .then_with(|| b.since.total_cmp(&a.since))
+            .then_with(|| a.key.cmp(&b.key))
+    });
+    rows
+}
+
+fn step<T: PartialEq + Clone>(order: &[T], from: Option<T>, k: &gpui::Keystroke) -> Option<T> {
     let at = from.and_then(|p| order.iter().position(|o| *o == p));
     let to = gitviber_ui::widgets::list_step(k, at, order.len(), Ends::Stop, false)?;
-    order.get(to).copied()
+    order.get(to).cloned()
 }
 
-/// A row picked: the menu closes and its pane comes into view with the keys.
-fn pick(
-    button: &WeakEntity<AgentsButton>,
-    pane: PaneId,
-    panel: Option<&WeakEntity<TerminalPanel>>,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    let _ = button.update(cx, |b, cx| b.close(cx));
-    if let Some(p) = panel.and_then(|p| p.upgrade()) {
-        let target_window = p.read(cx).own_window;
-        if target_window == window.window_handle() {
-            p.update(cx, |p, cx| p.reveal_pane(pane, window, cx));
-        } else {
-            let _ = target_window.update(cx, |_, target_win, cx| {
-                p.update(cx, |p, cx| p.reveal_pane(pane, target_win, cx));
+fn pick(button: &WeakEntity<AgentsButton>, row: &Row, window: &mut Window, cx: &mut App) {
+    match &row.key {
+        Key::Task(name) => {
+            let _ = button.update(cx, |b, cx| {
+                b.detail = Some(name.clone());
+                cx.global_mut::<Jobs>().mark_viewed(name);
+                cx.notify();
             });
+        }
+        Key::Pane(pane) => {
+            let _ = button.update(cx, |b, cx| b.close(cx));
+            if let Some(p) = row.panel.as_ref().and_then(|p| p.upgrade()) {
+                let target_window = p.read(cx).own_window;
+                if target_window == window.window_handle() {
+                    p.update(cx, |p, cx| p.reveal_pane(*pane, window, cx));
+                } else {
+                    let _ = target_window.update(cx, |_, w, cx| {
+                        p.update(cx, |p, cx| p.reveal_pane(*pane, w, cx))
+                    });
+                }
+            }
         }
     }
 }
@@ -170,42 +280,331 @@ fn short_duration(secs: f64) -> String {
     }
 }
 
-/// "2 need you · 1 working".
-fn summary(list: &[AgentEntry]) -> String {
-    let waiting = agents_waiting(list);
-    let working = list
-        .iter()
-        .filter(|e| e.state == crate::agent::Shown::Working)
-        .count();
-    let mut parts = vec![];
-    if waiting > 0 {
-        parts.push(format!(
-            "{waiting} {} you",
-            if waiting == 1 { "needs" } else { "need" }
-        ));
+fn inbox(
+    weak: WeakEntity<AgentsButton>,
+    focus: FocusHandle,
+    scroll: ScrollHandle,
+    items: Rc<Vec<Row>>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let Some(button) = weak.upgrade() else {
+        return div().into_any_element();
+    };
+    let selected = button.read(cx).selected.clone();
+    let t = cx.app_theme().clone();
+    let room = (window.viewport_size().height - TOP_BAR_HEIGHT - px(16.)).max(px(120.));
+    let width = px(354.).min(window.viewport_size().width - px(24.));
+    let mut content = v_flex()
+        .id("agent-inbox")
+        .debug_selector(|| "agent-inbox".into())
+        .track_focus(&focus)
+        .w(width)
+        .max_h(room);
+    if let Some(name) = button.read(cx).detail.clone()
+        && let Some(job) = cx.global::<Jobs>().get(&name)
+        && (job.active_cancel().is_some() || job.answer().is_some())
+    {
+        let back = weak.clone();
+        let mut header = h_flex()
+            .flex_none()
+            .gap_2()
+            .p_2()
+            .child(
+                Button::new("back-to-inbox")
+                    .ghost()
+                    .small()
+                    .icon(IconName::ArrowLeft)
+                    .tooltip("Back to Agent Inbox")
+                    .on_click(move |_, w, cx| {
+                        let _ = back.update(cx, |b, cx| {
+                            b.detail = None;
+                            w.focus(&b.focus, cx);
+                            cx.notify()
+                        });
+                    }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_weight(t.semibold())
+                    .child(name.clone()),
+            );
+        if let Some(answer) = job.answer() {
+            let text = match answer {
+                Ok(s) | Err(s) => s.clone(),
+            };
+            let copy = text.clone();
+            header = header.child(
+                Button::new("copy-agent-answer")
+                    .small()
+                    .label("Copy")
+                    .on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(copy.clone()))
+                    }),
+            );
+            if job.unread() {
+                header = header.child(
+                    Button::new("read-answer")
+                        .small()
+                        .label("Mark read")
+                        .on_click(move |_, _, cx| cx.global_mut::<Jobs>().mark_viewed(&name)),
+                );
+            }
+            content = content
+                .child(header)
+                .child(
+                    div()
+                        .px_3()
+                        .pb_2()
+                        .text_size(rems(0.7))
+                        .text_color(if answer.is_err() {
+                            t.destructive
+                        } else {
+                            t.muted_foreground
+                        })
+                        .child(job.status()),
+                )
+                .child(
+                    div()
+                        .id("agent-answer")
+                        .debug_selector(|| "agent-answer".into())
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .px_3()
+                        .pb_3()
+                        .text_size(t.ui_text())
+                        .child(text),
+                );
+        } else if let Some(stop) = job.active_cancel().cloned() {
+            let stopping = stop.load(std::sync::atomic::Ordering::Relaxed);
+            content = content
+                .child(
+                    header.child(
+                        Button::new("stop-job")
+                            .small()
+                            .disabled(stopping)
+                            .label("Stop task")
+                            .on_click(move |_, _, cx| {
+                                stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                                cx.update_global::<Jobs, _>(|_, _| {});
+                            }),
+                    ),
+                )
+                .child(
+                    div()
+                        .p_3()
+                        .text_color(t.muted_foreground)
+                        .child(job.status()),
+                );
+        }
+        return content.into_any_element();
     }
-    if working > 0 {
-        parts.push(format!("{working} working"));
+    let mut slots = vec![];
+    let mut list = v_flex()
+        .id("terminal-agents-rows")
+        .min_h_0()
+        .overflow_y_scroll()
+        .track_scroll(&scroll)
+        .p_1()
+        .gap_0p5();
+    let now = super::attention::now_secs();
+    let mut headers = 0;
+    for (i, row) in items.iter().enumerate() {
+        if i == 0 || items[i - 1].group != row.group {
+            headers += 1;
+            let count = items[i..]
+                .iter()
+                .take_while(|r| r.group == row.group)
+                .count();
+            list = list.child(
+                h_flex()
+                    .flex_none()
+                    .px_2()
+                    .pt_2()
+                    .pb_1()
+                    .gap_1p5()
+                    .text_size(rems(0.6875))
+                    .font_weight(t.semibold())
+                    .text_color(if row.group == Group::Failed {
+                        t.destructive
+                    } else {
+                        t.muted_foreground
+                    })
+                    .child(row.group.title())
+                    .child(div().text_color(t.subtle).child(count.to_string())),
+            );
+        }
+        slots.push(i + headers);
+        let lit = selected.as_ref() == Some(&row.key);
+        let ink = lit.then_some(t.primary_foreground);
+        let soft = ink.map_or(t.muted_foreground, |i| i.opacity(0.8));
+        let hover = weak.clone();
+        let click = weak.clone();
+        let key = row.key.clone();
+        let target = items.clone();
+        let unseen = row.look.is_some_and(Look::is_news) && row.group != Group::Waiting;
+        let id: SharedString = match &row.key {
+            Key::Pane(p) => format!("agent-row-{p}"),
+            Key::Task(name) => format!("agent-task-{name}"),
+        }
+        .into();
+        list = list.child(
+            h_flex()
+                .id(id.clone())
+                .debug_selector(move || id.to_string())
+                .flex_none()
+                .gap_2()
+                .px_2()
+                .py_1p5()
+                .rounded(px(5.))
+                .cursor_pointer()
+                .when(lit, |d| d.bg(t.primary).text_color(t.primary_foreground))
+                .on_hover(move |on, _, cx| {
+                    let _ = hover.update(cx, |b, cx| {
+                        if *on {
+                            b.selected = Some(key.clone());
+                        } else if b.selected.as_ref() == Some(&key) {
+                            b.selected = None;
+                        }
+                        cx.notify();
+                    });
+                })
+                .child(
+                    div()
+                        .flex_none()
+                        .w(px(10.))
+                        .children(row.look.map(|l| menu_dot(l, ink, cx))),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .font_weight(t.medium())
+                                        .text_size(rems(0.78))
+                                        .child(row.name.clone()),
+                                )
+                                .when(unseen, |d| {
+                                    d.child(
+                                        div()
+                                            .flex_none()
+                                            .text_size(rems(0.66))
+                                            .text_color(ink.unwrap_or(t.info))
+                                            .child("Unread"),
+                                    )
+                                })
+                                .when(row.since > 0., |d| {
+                                    d.child(
+                                        div()
+                                            .flex_none()
+                                            .text_size(rems(0.66))
+                                            .text_color(soft)
+                                            .child(short_duration(now - row.since)),
+                                    )
+                                }),
+                        )
+                        .child(
+                            div()
+                                .truncate()
+                                .text_size(rems(0.7))
+                                .text_color(soft)
+                                .child(row.source.clone()),
+                        ),
+                )
+                .on_click(move |_, w, cx| pick(&click, &target[i], w, cx)),
+        );
     }
-    parts.join(" · ")
+    let order = items.iter().map(|r| r.key.clone()).collect::<Vec<_>>();
+    content
+        .child(
+            h_flex()
+                .flex_none()
+                .justify_between()
+                .px_3()
+                .pt_2()
+                .pb_1()
+                .child(
+                    div()
+                        .font_weight(t.semibold())
+                        .text_size(rems(0.85))
+                        .child("Agent Inbox"),
+                )
+                .child(
+                    div()
+                        .text_size(rems(0.7))
+                        .text_color(t.muted_foreground)
+                        .child(format!("{} total", items.len())),
+                ),
+        )
+        .child(list)
+        .on_key_down(move |e: &KeyDownEvent, w, cx| {
+            let Some(selected) = weak.upgrade().map(|b| b.read(cx).selected.clone()) else {
+                return;
+            };
+            match e.keystroke.key.as_str() {
+                "up" | "down" | "home" | "end" | "pageup" | "pagedown" => {
+                    let Some(to) = step(&order, selected, &e.keystroke) else {
+                        return;
+                    };
+                    let _ = weak.update(cx, |b, cx| {
+                        if let Some(i) = order.iter().position(|p| *p == to) {
+                            b.scroll.scroll_to_item(slots[i]);
+                        }
+                        b.selected = Some(to);
+                        cx.notify();
+                    });
+                }
+                "enter" => {
+                    if let Some(row) = items.iter().find(|r| Some(&r.key) == selected.as_ref()) {
+                        pick(&weak, row, w, cx);
+                    }
+                }
+                _ => return,
+            }
+            cx.stop_propagation();
+        })
+        .into_any_element()
 }
 
 impl Render for AgentsButton {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let agents = all_agents(cx);
-        if agents.is_empty() {
+        let items = Rc::new(rows(cx));
+        if let Some(name) = &self.detail
+            && !items
+                .iter()
+                .any(|item| matches!(&item.key, Key::Task(n) if n == name))
+        {
+            self.detail = None;
+        }
+        if items.is_empty() {
             self.open = false;
             self.selected = None;
+            self.detail = None;
             self.ticking = None;
             return div().into_any_element();
         }
-        let list: Vec<AgentEntry> = agents.iter().map(|(_, e)| e.clone()).collect();
-        let sum = summary(&list);
-        let loudest = most_urgent(list.iter().map(AgentEntry::look));
-        let tip: SharedString = if sum.is_empty() {
-            "Agents".into()
+        let loudest = most_urgent(items.iter().map(|r| r.look));
+        let news = items
+            .iter()
+            .filter(|r| r.look.is_some_and(Look::is_news))
+            .count();
+        let tip: SharedString = if news == 1 {
+            "Agent Inbox · 1 needs attention".into()
+        } else if news > 1 {
+            format!("Agent Inbox · {news} need attention").into()
         } else {
-            format!("Agents · {sum}").into()
+            format!("Agent Inbox · {} total", items.len()).into()
         };
         // Icon-only, so it keeps its square box and its tooltip as its name; the badge sits beside.
         let trigger = Button::new("terminal-agents")
@@ -217,7 +616,7 @@ impl Render for AgentsButton {
         let t = cx.app_theme();
         let badge = badge_look(loudest).map(|l| corner_badge(l, t.chrome(t.sidebar), px(2.5)));
         let weak = cx.weak_entity();
-        let (selected, focus, scroll) = (self.selected, self.focus.clone(), self.scroll.clone());
+        let (focus, scroll) = (self.focus.clone(), self.scroll.clone());
         let menu = Popover::new("terminal-agents-menu")
             .anchor(Anchor::TopRight)
             .p_0()
@@ -234,235 +633,14 @@ impl Render for AgentsButton {
             }))
             .trigger(trigger)
             .content(move |_, window, cx| {
-                let agents = all_agents(cx);
-                let t = cx.app_theme().clone();
-                let now = super::attention::now_secs();
-                let order = rows(&agents);
-                let panel_of = |pane: PaneId| {
-                    order
-                        .iter()
-                        .find(|(p, _)| *p == pane)
-                        .map(|(_, panel)| panel.clone())
-                };
-                let list: Vec<AgentEntry> = agents.iter().map(|(_, e)| e.clone()).collect();
-                let tabs = by_tab(&list);
-                // Headers say where once for a tab's agents; one agent alone keeps its own line.
-                let headed = tabs.len() > 1 || tabs.first().is_some_and(|t| t.len() > 1);
-                // Below the top bar, the popover's offset and its margin from the window's edge.
-                let room = (window.viewport_size().height - TOP_BAR_HEIGHT - px(16.)).max(px(120.));
-                // Each row's place among the scroller's children: after the title and its header.
-                let mut child = 0;
-                let slots: Vec<usize> = tabs
-                    .iter()
-                    .flat_map(|tab| {
-                        child += 1 + usize::from(headed);
-                        let first = child;
-                        child += tab.len() - 1;
-                        first..first + tab.len()
-                    })
-                    .collect();
-                let keys = {
-                    let (weak, order) = (weak.clone(), order.clone());
-                    move |e: &KeyDownEvent, window: &mut Window, cx: &mut App| {
-                        let panes: Vec<PaneId> = order.iter().map(|(p, _)| *p).collect();
-                        match e.keystroke.key.as_str() {
-                            "up" | "down" | "home" | "end" | "pageup" | "pagedown" => {
-                                let _ = weak.update(cx, |b, cx| {
-                                    let Some(to) = step(&panes, b.selected, &e.keystroke) else {
-                                        return;
-                                    };
-                                    b.selected = Some(to);
-                                    if let Some(&child) = b
-                                        .selected
-                                        .and_then(|s| panes.iter().position(|p| *p == s))
-                                        .and_then(|row| slots.get(row))
-                                    {
-                                        b.scroll.scroll_to_item(child);
-                                    }
-                                    cx.notify();
-                                });
-                            }
-                            "enter" => {
-                                let Some(pane) = weak
-                                    .upgrade()
-                                    .and_then(|b| b.read(cx).selected)
-                                    .filter(|s| panes.contains(s))
-                                else {
-                                    return;
-                                };
-                                let panel = order.iter().find(|(p, _)| *p == pane).map(|(_, w)| w);
-                                pick(&weak, pane, panel, window, cx);
-                            }
-                            _ => return,
-                        }
-                        cx.stop_propagation();
-                    }
-                };
-                let mut col = v_flex()
-                    .id("terminal-agents-rows")
-                    .track_focus(&focus)
-                    .on_key_down(keys)
-                    .track_scroll(&scroll)
-                    .overflow_y_scroll()
-                    .max_h(room)
-                    .w(px(320.))
-                    .p_1()
-                    .gap_0p5()
-                    .child(
-                        div()
-                            .flex_none()
-                            .px_2()
-                            .pt_2()
-                            .pb_1()
-                            .text_size(rems(0.6875))
-                            .font_weight(t.medium())
-                            .text_color(t.subtle)
-                            .child("AGENTS"),
-                    );
-                for tab in tabs {
-                    let first = tab[0].clone();
-                    let place_of = |cwd: &str, cx: &App| {
-                        panel_of(first.pane)
-                            .and_then(|p| p.upgrade())
-                            .map(|p| p.read(cx).place_of(Path::new(cwd), cx))
-                            .unwrap_or_else(|| folder_name(Path::new(cwd)))
-                    };
-                    let head = first
-                        .tab_name
-                        .clone()
-                        .unwrap_or_else(|| place_of(&first.tab_cwd, cx));
-                    if headed {
-                        col = col.child(
-                            h_flex()
-                                .flex_none()
-                                .gap_1p5()
-                                .px_2()
-                                .pt_1p5()
-                                .pb_0p5()
-                                .text_size(rems(0.6875))
-                                .text_color(t.subtle)
-                                .child(Icon::new(IconName::SquareTerminal).size(px(12.)))
-                                .child(div().truncate().child(head.clone())),
-                        );
-                    }
-                    for e in tab {
-                        let look = e.look();
-                        let lit = selected == Some(e.pane);
-                        let place = place_of(&e.cwd, cx);
-                        let mut state = e.state.label().to_string();
-                        if look == Some(Look::Unread) {
-                            state.push_str(", not viewed");
-                        }
-                        if e.since > 0. {
-                            state.push_str(&format!(" · {}", short_duration(now - e.since)));
-                        }
-                        let news = look.is_some_and(Look::is_news);
-                        // A highlighted row is in the primary's ink, its dot and state too.
-                        let ink = lit.then_some(t.primary_foreground);
-                        let soft = ink.map_or(t.muted_foreground, |i| i.opacity(0.7));
-                        let state_color = match (ink, look) {
-                            (Some(i), _) if news => i,
-                            (None, Some(Look::Needs)) => t.destructive,
-                            (None, Some(Look::Unread)) => t.info,
-                            _ => soft,
-                        };
-                        let (pane, panel) = (e.pane, panel_of(e.pane));
-                        let (hover, click) = (weak.clone(), weak.clone());
-                        col = col.child(
-                            h_flex()
-                                .id(("agent-row", e.pane))
-                                .flex_none()
-                                .items_start()
-                                .gap_2()
-                                .px_2()
-                                .py_1p5()
-                                .rounded(px(3.))
-                                .cursor_pointer()
-                                .when(lit, |d| d.bg(t.primary).text_color(t.primary_foreground))
-                                .text_size(rems(0.75))
-                                .on_hover(move |on, _, cx| {
-                                    let _ = hover.update(cx, |b, cx| {
-                                        if *on {
-                                            b.selected = Some(pane);
-                                        } else if b.selected == Some(pane) {
-                                            b.selected = None;
-                                        }
-                                        cx.notify();
-                                    });
-                                })
-                                .child(
-                                    div()
-                                        .h(px(16.))
-                                        .w(px(10.))
-                                        .flex()
-                                        .items_center()
-                                        .children(look.map(|l| menu_dot(l, ink, cx))),
-                                )
-                                .child(
-                                    v_flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .child(
-                                            h_flex()
-                                                .gap_2()
-                                                .min_w_0()
-                                                .child(
-                                                    div()
-                                                        .truncate()
-                                                        .font_weight(t.medium())
-                                                        .child(e.name.clone()),
-                                                )
-                                                // Its pane's number, as the pane's header counts it.
-                                                .when(e.of > 1, |d| {
-                                                    d.child(
-                                                        div()
-                                                            .flex_none()
-                                                            .font_family(t.fonts.code.clone())
-                                                            .text_size(rems(0.625))
-                                                            .text_color(
-                                                                ink.unwrap_or(t.foreground)
-                                                                    .opacity(0.7),
-                                                            )
-                                                            .child(format!("{} / {}", e.at, e.of)),
-                                                    )
-                                                })
-                                                .when_some(e.pane_name.clone(), |d, n| {
-                                                    d.child(
-                                                        div()
-                                                            .min_w_0()
-                                                            .truncate()
-                                                            .text_size(rems(0.65625))
-                                                            .text_color(soft)
-                                                            .child(n),
-                                                    )
-                                                })
-                                                .child(
-                                                    div()
-                                                        .ml_auto()
-                                                        .flex_none()
-                                                        .text_size(rems(0.65625))
-                                                        .text_color(state_color)
-                                                        .child(state),
-                                                ),
-                                        )
-                                        // The header says where, unless this pane opened elsewhere.
-                                        .when(!headed || place != head, |d| {
-                                            d.child(
-                                                div()
-                                                    .truncate()
-                                                    .text_size(rems(0.65625))
-                                                    .text_color(soft)
-                                                    .child(place),
-                                            )
-                                        }),
-                                )
-                                .on_click(move |_, window, cx| {
-                                    pick(&click, pane, panel.as_ref(), window, cx)
-                                }),
-                        );
-                    }
-                }
-                col
+                inbox(
+                    weak.clone(),
+                    focus.clone(),
+                    scroll.clone(),
+                    items.clone(),
+                    window,
+                    cx,
+                )
             });
         div()
             .relative()
@@ -510,118 +688,4 @@ impl TerminalPanel {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::agent::PaneAgent;
-    use gpui::TestAppContext;
-
-    #[test]
-    fn arrows_step_through_the_rows_without_wrapping() {
-        let order = [7, 3, 9];
-        let key = |k: &str| gpui::Keystroke::parse(k).unwrap();
-        assert_eq!(step(&order, None, &key("down")), Some(7));
-        assert_eq!(step(&order, None, &key("up")), Some(9));
-        assert_eq!(step(&order, Some(3), &key("down")), Some(9));
-        assert_eq!(step(&order, Some(9), &key("down")), Some(9));
-        assert_eq!(step(&order, Some(7), &key("up")), Some(7));
-        assert_eq!(step(&order, Some(9), &key("home")), Some(7));
-        assert_eq!(step(&[], None, &key("down")), None);
-    }
-
-    /// Two windows' panels, each with an agent in its first tab: two tabs in the menu, each row
-    /// going to its own panel. Each panel used to count from 1, so both were "tab 1, pane 1".
-    #[gpui::test]
-    fn two_windows_agents_stay_apart(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            gitviber_ui::test_support::install_theme(cx);
-            crate::init(cx);
-        });
-        let core = Arc::new(Core::new(Arc::new(|_| {})));
-        let dir = std::env::temp_dir();
-        let new_panel = |window: &mut Window, cx: &mut Context<TerminalPanel>| {
-            TerminalPanel::new(
-                core.clone(),
-                dir.clone(),
-                TerminalConfig::default(),
-                TerminalTheme::dark(),
-                window,
-                cx,
-            )
-        };
-        let (a, cx) = cx.add_window_view(|window, cx| new_panel(window, cx));
-        let b = cx.update(|window, cx| cx.new(|cx| new_panel(window, cx)));
-        for panel in [&a, &b] {
-            panel.update_in(cx, |p, window, cx| {
-                p.open_terminal(dir.clone(), None, window, cx);
-                p.panes.values_mut().next().expect("a pane").agent = Some(PaneAgent {
-                    name: "Claude Code".into(),
-                    command: None,
-                    session: None,
-                    cwd: None,
-                    state: None,
-                });
-            });
-            let weak = panel.downgrade();
-            cx.update(|window, cx| LivePanels::register(weak, window.window_handle(), false, cx));
-        }
-        let agents = cx.update(|_, cx| all_agents(cx));
-        let list: Vec<AgentEntry> = agents.iter().map(|(_, e)| e.clone()).collect();
-        assert_eq!(by_tab(&list).len(), 2, "{list:?}");
-        let rows = rows(&agents);
-        assert_eq!(rows.len(), 2);
-        assert_ne!(rows[0].0, rows[1].0);
-        for (pane, panel) in &rows {
-            let panel = panel.upgrade().expect("its panel");
-            assert!(panel.read_with(cx, |p, _| p.panes.contains_key(pane)));
-        }
-        for panel in [&a, &b] {
-            panel.update(cx, |p, cx| p.close_all(cx));
-        }
-        cx.update(|window, _| window.remove_window());
-        cx.run_until_parked();
-    }
-
-    /// The button's badge from its agents' states (seen or not): it pulses only while one works,
-    /// and finished agents already looked at leave no badge at all.
-    #[test]
-    fn badge_shows_and_pulses_only_when_it_has_news() {
-        use super::super::attention::pulses;
-        use crate::agent::{Shown, look_of};
-        let badge = |agents: &[(Shown, bool)]| {
-            badge_look(most_urgent(
-                agents.iter().map(|&(s, u)| look_of(Some(s), u)),
-            ))
-        };
-        let pulsing = |agents: &[(Shown, bool)]| badge(agents).is_some_and(pulses);
-        assert_eq!(badge(&[]), None);
-        assert_eq!(badge(&[(Shown::Finished, false)]), None);
-        assert_eq!(badge(&[(Shown::Finished, true)]), Some(Look::Unread));
-        assert!(!pulsing(&[(Shown::Finished, true)]));
-        assert_eq!(badge(&[(Shown::Working, false)]), Some(Look::Working));
-        assert!(pulsing(&[
-            (Shown::Working, false),
-            (Shown::Finished, false)
-        ]));
-        // One asking outranks one at work: the badge says so, still.
-        let both = [(Shown::Working, false), (Shown::Waiting, false)];
-        assert_eq!(badge(&both), Some(Look::Needs));
-        assert!(!pulsing(&both));
-        assert!(
-            Look::ALL
-                .iter()
-                .filter(|l| pulses(**l))
-                .eq([&Look::Working])
-        );
-    }
-
-    #[test]
-    fn durations_at_a_glance() {
-        assert_eq!(short_duration(-5.), "<1m");
-        assert_eq!(short_duration(59.), "<1m");
-        assert_eq!(short_duration(42. * 60. + 30.), "42m");
-        assert_eq!(short_duration(3. * 3600. + 5. * 60.), "3h 5m");
-        assert_eq!(short_duration(23. * 3600. + 59. * 60.), "23h 59m");
-        assert_eq!(short_duration(50. * 3600.), "2d");
-    }
-}
+mod tests;
