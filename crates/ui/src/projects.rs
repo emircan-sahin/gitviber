@@ -55,6 +55,18 @@ pub struct ProjectOrg {
     pub colored: Vec<String>,
     #[serde(deserialize_with = "lenient")]
     pub icons: BTreeMap<String, u64>,
+    /// What a project showed for itself, looked for once a launch; a chosen icon wins.
+    #[serde(deserialize_with = "lenient")]
+    pub found: BTreeMap<String, FoundIcon>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct FoundIcon {
+    /// Its own picture, among the found ones in GitViber's config folder.
+    pub image: Option<u64>,
+    /// A file name whose icon is its language's.
+    pub mark: Option<String>,
 }
 
 /// Where a project sits in the list. A project is in one place: pinning takes it out of its
@@ -111,6 +123,34 @@ pub fn project_name(path: &str) -> &str {
         .rsplit('/')
         .next()
         .unwrap_or(path)
+}
+
+/// The letters a project's tile shows: its name's first two words' initials (`git_viber` GV,
+/// `GitViber` GV), else its first two letters.
+pub fn initials(name: &str) -> String {
+    let mut words: Vec<char> = Vec::new();
+    let mut was: Option<char> = None;
+    for c in name.chars() {
+        let starts = c.is_alphanumeric()
+            && was.is_none_or(|w| !w.is_alphanumeric() || (w.is_lowercase() && c.is_uppercase()));
+        if starts {
+            words.push(c);
+        }
+        was = Some(c);
+    }
+    let letters: String = match words.as_slice() {
+        [a, b, ..] => [*a, *b].iter().collect(),
+        _ => name
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .take(2)
+            .collect(),
+    };
+    if letters.is_empty() {
+        "?".into()
+    } else {
+        letters.to_uppercase()
+    }
 }
 
 /// The home folder, for `home_relative`; unset or empty is none.
@@ -282,6 +322,7 @@ impl ProjectOrg {
         self.colored.retain(|p| p != path);
         self.colors.remove(path);
         self.icons.remove(path);
+        self.found.remove(path);
     }
 
     /// `path`, forgotten, back as `saved` had it: its pin, folder, manual place and color. A
@@ -297,6 +338,9 @@ impl ProjectOrg {
         }
         if let Some(icon) = saved.icons.get(path) {
             self.icons.insert(path.into(), *icon);
+        }
+        if let Some(found) = saved.found.get(path) {
+            self.found.insert(path.into(), found.clone());
         }
         if let Some(color) = saved.colors.get(path) {
             self.colors.insert(path.to_string(), color.clone());
@@ -326,6 +370,9 @@ impl ProjectOrg {
         }
         if let Some(icon) = self.icons.remove(old) {
             self.icons.insert(new.into(), icon);
+        }
+        if let Some(found) = self.found.remove(old) {
+            self.found.insert(new.into(), found);
         }
         if let Some(c) = self.colors.remove(old) {
             self.colors.insert(new.to_string(), c);
@@ -472,6 +519,24 @@ mod tests {
                 Line::Project { path, .. } => path.clone(),
             })
             .collect()
+    }
+
+    #[test]
+    fn tiles_take_two_letters_from_the_names_words() {
+        for (name, letters) in [
+            ("git_viber", "GV"),
+            ("GitViber", "GV"),
+            ("new_dungeon_game", "ND"),
+            ("online-pvp-game", "OP"),
+            ("mir4 collection", "MC"),
+            ("senchabot", "SE"),
+            (".dotfiles", "DO"),
+            ("x", "X"),
+            ("ışık-ev", "IE"),
+            ("__", "?"),
+        ] {
+            assert_eq!(initials(name), letters, "{name}");
+        }
     }
 
     #[test]

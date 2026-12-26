@@ -122,12 +122,21 @@ impl Render for ProjectChip {
         let t = cx.app_theme().clone();
         let main = self.main(cx);
         let name = project_name(&main).to_string();
-        let trigger = if gitviber_ui::Settings::get(cx).sidebar_projects {
+        // With the rail showing the tiles, the name is all the bar needs.
+        let trigger = if gitviber_ui::Settings::get(cx).rail_docked() {
             Button::new("project-chip")
                 .ghost()
                 .small()
-                .icon(IconName::ChevronsUpDown)
                 .tooltip("Switch project")
+                .accessibility_label(format!("Project {name}"))
+                .child(
+                    div()
+                        .max_w(px(200.))
+                        .truncate()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(rems(0.78125))
+                        .child(name),
+                )
         } else {
             Button::new("project-chip").ghost().small().child(
                 div()

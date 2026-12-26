@@ -5,40 +5,66 @@ use gpui_kit::component::{
 };
 use std::hash::{Hash as _, Hasher as _};
 use std::io::{Cursor, Read as _};
+use std::path::Path;
 
 enum Source {
     File(PathBuf),
     Website(String),
 }
 
-fn image_id(source: Source) -> Option<u64> {
-    let bytes = match source {
-        Source::File(path) => {
-            let mut data = Vec::new();
-            let path =
-                gitviber_core::fs::resolve(path.parent()?, path.file_name()?.to_str()?).ok()?;
-            if !path.is_file() {
-                return None;
-            }
-            let file = std::fs::File::open(path).ok()?;
-            if !file.metadata().ok()?.is_file() {
-                return None;
-            }
-            file.take(8 * 1024 * 1024 + 1).read_to_end(&mut data).ok()?;
-            if data.len() > 8 * 1024 * 1024 {
-                return None;
-            }
-            data
-        }
-        Source::Website(url) => api::app::project_favicon(&url)?,
-    };
-    let png = thumbnail(bytes)?;
+/// A file of the project's or the user's, only up to what an icon can be. `rel` can't lead out
+/// of `root` by a link.
+fn read(root: &Path, rel: &str) -> Option<Vec<u8>> {
+    let path = gitviber_core::fs::resolve(root, rel).ok()?;
+    if !path.is_file() {
+        return None;
+    }
+    let file = std::fs::File::open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut data = Vec::new();
+    file.take(8 * 1024 * 1024 + 1).read_to_end(&mut data).ok()?;
+    (data.len() <= 8 * 1024 * 1024).then_some(data)
+}
+
+/// Keeps `png` in `dir` under its own hash, which it gives back.
+fn keep(dir: &Path, png: &[u8]) -> Option<u64> {
     let mut hash = std::hash::DefaultHasher::new();
     png.hash(&mut hash);
     let key = hash.finish();
-    let dir = gitviber_ui::store::config_dir().join("project-icons");
-    gitviber_ui::store::write_atomic_bytes(&dir.join(format!("{key}.png")), &png).ok()?;
+    gitviber_ui::store::write_atomic_bytes(&dir.join(format!("{key}.png")), png).ok()?;
     Some(key)
+}
+
+/// Where the chosen pictures are kept.
+fn chosen_dir() -> PathBuf {
+    gitviber_ui::store::config_dir().join("project-icons")
+}
+
+/// Where the ones found by themselves are, apart so the unused can go.
+pub(super) fn found_dir() -> PathBuf {
+    chosen_dir().join("auto")
+}
+
+/// The picture at `rel` in the project at `root`, kept, if it's near enough square to stand for
+/// it: a wide wordmark is unreadable on a tile.
+pub(super) fn found_id(root: &Path, rel: &Path) -> Option<u64> {
+    let png = thumbnail(read(root, rel.to_str()?)?)?;
+    let (w, h) = image::ImageReader::with_format(Cursor::new(&png), image::ImageFormat::Png)
+        .into_dimensions()
+        .ok()?;
+    (w * 2 <= h * 3 && h * 2 <= w * 3)
+        .then(|| keep(&found_dir(), &png))
+        .flatten()
+}
+
+fn image_id(source: Source) -> Option<u64> {
+    let bytes = match source {
+        Source::File(path) => read(path.parent()?, path.file_name()?.to_str()?)?,
+        Source::Website(url) => api::app::project_favicon(&url)?,
+    };
+    keep(&chosen_dir(), &thumbnail(bytes)?)
 }
 fn thumbnail(bytes: Vec<u8>) -> Option<Vec<u8>> {
     let mut reader = image::ImageReader::new(Cursor::new(bytes))

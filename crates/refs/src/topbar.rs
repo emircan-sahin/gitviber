@@ -34,12 +34,9 @@ pub fn register(cx: &mut App) {
     cx.on_action(|_: &file::SwitchProject, cx| crate::project_picker::switch_project(cx));
     register_bar_item(
         cx,
+        // Always named: Commit and Push act on it, whatever the terminal is showing.
         BarItem::new("project", BarSlot::TopChips, |ctx, w, cx| {
-            if gitviber_ui::Settings::get(cx).sidebar_projects {
-                None
-            } else {
-                crate::project_picker::project_chip(ctx, w, cx)
-            }
+            crate::project_picker::project_chip(ctx, w, cx)
         })
         .order(0),
     );

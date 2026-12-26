@@ -90,6 +90,8 @@ drag_preview!(
 pub struct WorkspaceView {
     workspace: Entity<Workspace>,
     sessions_sidebar: Entity<gitviber_terminal::SessionsSidebar>,
+    /// The project rail at the left edge, while it's on.
+    rail: Entity<crate::projects::ProjectRail>,
     overlay: Entity<ShortcutOverlay>,
     voice: Entity<VoiceOverlay>,
     open_in: Entity<OpenInButton>,
@@ -243,6 +245,7 @@ impl WorkspaceView {
             }),
         );
         let sessions_sidebar = cx.new(|cx| gitviber_terminal::SessionsSidebar::new(window, cx));
+        let rail = cx.new(|cx| crate::projects::ProjectRail::new(window, cx));
         let overlay = cx.new(|_| ShortcutOverlay::new(workspace.clone()));
         let voice = cx.new(|cx| VoiceOverlay::new(window, cx));
         subs.push(cx.observe(&voice, |_, _, cx| cx.notify()));
@@ -273,6 +276,7 @@ impl WorkspaceView {
         let mut this = Self {
             workspace,
             sessions_sidebar,
+            rail,
             overlay,
             voice,
             open_in,
@@ -630,6 +634,57 @@ impl WorkspaceView {
         Settings::update(cx, f);
     }
 
+    #[cfg(feature = "snapshot")]
+    pub fn open_rail_for_snapshot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.rail
+            .update(cx, |r, cx| r.open_for_snapshot(window, cx));
+    }
+
+    /// The project rail: its column, or, hidden until pointed at, a strip over the left edge.
+    fn render_rail(
+        &mut self,
+        project: &Entity<gitviber_ui::Project>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = project.read(cx);
+        let main = p
+            .main_worktree()
+            .unwrap_or(p.root())
+            .to_string_lossy()
+            .into_owned();
+        let root = p.root().to_string_lossy().into_owned();
+        let away = gitviber_refs::RepoState::existing(project, cx)
+            .and_then(|s| crate::projects::away_of(&root, &main, &s.read(cx).worktrees));
+        let docked = Settings::get(cx).rail_docked();
+        self.rail.update(cx, |r, cx| r.sync(main, away, docked, cx));
+        // Drawn again only when it changes, not at every frame a terminal asks for.
+        let view = AnyView::from(self.rail.clone())
+            .cached(StyleRefinement::default().flex_1().min_h_0().w_full());
+        if !docked {
+            return div()
+                .flex()
+                .flex_col()
+                .absolute()
+                .left_0()
+                .top_0()
+                .bottom_0()
+                .w(px(4.))
+                .child(view)
+                .into_any_element();
+        }
+        let t = cx.app_theme().clone();
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(t.scaled(crate::projects::RAIL_WIDTH))
+            .bg(t.chrome(t.sidebar))
+            .border_r_1()
+            .border_color(t.border)
+            .child(view)
+            .into_any_element()
+    }
+
     fn side_header(
         &mut self,
         slot: Slot,
@@ -664,10 +719,10 @@ impl WorkspaceView {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap(px(5.))
+                    .gap(px(3.))
                     .h_full()
-                    // All four tabs fit the narrowest sidebar but for its last letters.
-                    .px(px(5.))
+                    // All four tabs fit the narrowest sidebar, a Changes count included.
+                    .px(px(4.))
                     .whitespace_nowrap()
                     .text_size(gpui_kit::rems(0.75))
                     .font_weight(if is_active { t.semibold() } else { t.medium() })
@@ -686,8 +741,8 @@ impl WorkspaceView {
                             div()
                                 .absolute()
                                 .bottom_0()
-                                .left_1p5()
-                                .right_1p5()
+                                .left_1()
+                                .right_1()
                                 .h(px(2.))
                                 .rounded_full()
                                 .bg(t.primary),
@@ -1529,7 +1584,9 @@ impl Render for WorkspaceView {
         let news = self
             .terminal_news
             .filter(|_| !self.workspace.read(cx).is_open(Slot::Bottom));
-        let top = top_bar(&ctx, self.drawn, news, window, cx);
+        // A rail with its column shows Settings at its foot.
+        let docked = Settings::get(cx).rail_docked() && ctx.project.is_some();
+        let top = top_bar(&ctx, self.drawn, news, docked, window, cx);
         self.drawn = true;
         let status = status_bar(&ctx, &self.open_in, &self.voice, window, cx);
         let viewport = window.viewport_size();
@@ -1567,26 +1624,14 @@ impl Render for WorkspaceView {
             self.save_sizes(cx);
         }
         self.drawn_sides = (None, None);
-        let rail = if Settings::get(cx).sidebar_projects
-            && let Some(project) = ctx.project.as_ref()
-        {
-            let p = project.read(cx);
-            let main = p
-                .main_worktree()
-                .unwrap_or(p.root())
-                .to_string_lossy()
-                .into_owned();
-            let root = p.root().to_string_lossy().into_owned();
-            let away = gitviber_refs::RepoState::existing(project, cx)
-                .and_then(|s| crate::projects::away_of(&root, &main, &s.read(cx).worktrees));
-            let chip = gitviber_refs::project_picker::project_chip(&ctx, window, cx);
-            Some(crate::projects::rail(main, away, chip, window, cx))
-        } else {
-            None
-        };
+        let rail = ctx
+            .project
+            .as_ref()
+            .filter(|_| Settings::get(cx).sidebar_projects)
+            .map(|project| self.render_rail(project, cx));
         let available = f32::from(viewport.width)
-            - if rail.is_some() {
-                f32::from(t.scaled(52.))
+            - if docked {
+                f32::from(t.scaled(crate::projects::RAIL_WIDTH))
             } else {
                 0.
             };
@@ -1875,6 +1920,7 @@ impl Render for WorkspaceView {
             .child(top)
             .child(if let Some(rail) = rail {
                 div()
+                    .relative()
                     .flex()
                     .flex_1()
                     .min_h_0()
@@ -3168,6 +3214,19 @@ mod tests {
                     .collect()
             });
             let last = ids.len() - 1;
+            assert!(
+                shown(0) && shown(last),
+                "all four fit the narrowest sidebar"
+            );
+            // Larger text, and they don't.
+            cx.update(|window, cx| {
+                Settings::update(cx, |s| s.ui_scale = 1.5);
+                gitviber_ui::theme::refresh(cx);
+                window.set_rem_size(px(16. * 1.5));
+                window.refresh();
+            });
+            draw(cx);
+            assert_eq!(drawn(cx)[L], Some(LEFT.min));
             assert!(shown(0) && !shown(last), "the last tab is cut off");
             let ws = workspace(cx);
             for at in [last, 0, last] {
@@ -3175,7 +3234,7 @@ mod tests {
                 draw(cx);
                 assert!(shown(at), "{} scrolled into view", ids[at]);
             }
-            assert!(super::wheel(&tabs, 60., cx) > 0.);
+            assert!(super::wheel(&tabs, 600., cx) > 0.);
             assert!(shown(0));
         }
 
@@ -3457,6 +3516,77 @@ mod tests {
             cx.update(|window, cx| Workspace::ensure_panel(&ws, "issues", window, cx));
             draw(cx);
             assert_eq!(mode(cx), LeftSidebarMode::Sessions);
+        }
+
+        /// Pointed at, the rail names its projects over the content and nothing under it moves;
+        /// passing over it opens nothing. Hidden until pointed at, it takes no room.
+        #[gpui_kit::test]
+        fn the_rail_names_its_projects_over_the_content_when_pointed_at(cx: &mut TestAppContext) {
+            let project = setup("rail", cx);
+            let made = std::process::Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(&project)
+                .status()
+                .is_ok_and(|s| s.success());
+            assert!(made);
+            cx.update(|cx| {
+                gitviber_ui::install_core(cx);
+                Settings::update(cx, |s| s.sidebar_projects = true);
+            });
+            let cx = &mut launch(Some(project), START, cx);
+            let point_at = |x: f32, cx: &mut VisualTestContext| {
+                cx.simulate_mouse_move(point(px(x), px(130.)), None, Modifiers::none());
+                cx.run_until_parked();
+            };
+            let wait = |ms: u64, cx: &mut VisualTestContext| {
+                cx.executor()
+                    .advance_clock(std::time::Duration::from_millis(ms));
+                draw(cx);
+            };
+            let open =
+                |cx: &mut VisualTestContext| cx.debug_bounds("project-rail-overlay").is_some();
+            draw(cx);
+            let tile = cx.debug_bounds("rail-current").expect("the open project");
+            let panel = bounds(cx, L).expect("drawn");
+
+            point_at(20., cx);
+            wait(60, cx);
+            assert!(!open(cx), "not at once");
+            wait(80, cx);
+            assert!(open(cx));
+            assert_eq!(
+                cx.debug_bounds("rail-current"),
+                Some(tile),
+                "tiles stay put"
+            );
+            assert_eq!(bounds(cx, L), Some(panel), "nothing is laid out again");
+
+            point_at(600., cx);
+            wait(100, cx);
+            assert!(open(cx), "a moment to come back");
+            wait(250, cx);
+            assert!(!open(cx));
+
+            point_at(20., cx);
+            wait(60, cx);
+            point_at(600., cx);
+            wait(300, cx);
+            assert!(!open(cx), "passing over");
+
+            cx.update(|window, cx| {
+                Settings::update(cx, |s| s.project_rail_on_hover = true);
+                window.refresh();
+            });
+            draw(cx);
+            assert!(cx.debug_bounds("rail-current").is_none(), "no column");
+            let wider = bounds(cx, L).expect("drawn");
+            assert!(wider.origin.x < panel.origin.x);
+            point_at(20., cx);
+            wait(300, cx);
+            assert!(!open(cx), "only the edge opens it");
+            point_at(1., cx);
+            wait(150, cx);
+            assert!(open(cx));
         }
 
         /// A repo git can't open shows what git said on both sides, not a skeleton for ever.

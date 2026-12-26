@@ -180,6 +180,7 @@ fn snapshot_open(
             view.update(cx, |v, cx| v.preview_voice_for_snapshot(cx));
         }
         "about" | "licenses" | "clone" => open_dialog(what, window, cx),
+        "rail" => view.update(cx, |v, cx| v.open_rail_for_snapshot(window, cx)),
         other => eprintln!("gitviber: nothing to open for GITVIBER_SNAPSHOT_OPEN={other}"),
     }
 }

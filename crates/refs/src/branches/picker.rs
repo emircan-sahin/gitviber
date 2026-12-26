@@ -125,7 +125,8 @@ impl Render for BranchChip {
                 .flex()
                 .items_center()
                 .gap_1p5()
-                .max_w(px(288.))
+                // Gives way before the project's name in a narrow window.
+                .max_w(px(288.).min(window.viewport_size().width * 0.2))
                 .child(
                     Icon::new(IconName::GitBranch)
                         .small()
@@ -169,10 +170,7 @@ impl Render for BranchChip {
             .flex_none()
             .items_center()
             .gap_1()
-            .children(
-                (!gitviber_ui::Settings::get(cx).sidebar_projects)
-                    .then(|| div().text_color(t.subtle).child("/")),
-            )
+            .child(div().text_color(t.subtle).child("/"))
             .child(popover)
             .when(unpublished, |d| {
                 d.child(
