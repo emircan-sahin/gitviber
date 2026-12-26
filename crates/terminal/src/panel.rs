@@ -6877,7 +6877,7 @@ mod tests {
         });
         draw(cx);
 
-        // One pane fills the screen: the one picked fills it, in this tab or another.
+        // A zoomed pane passes its zoom on: to another of its tab's, or of another tab.
         pick(a.1[2], cx);
         assert_eq!(shown(cx), (a.0, a.1[2], true), "another pane of this tab");
         let width = panel.read_with(cx, |p, cx| {
@@ -6886,12 +6886,13 @@ mod tests {
         });
         assert!((width - 1000.).abs() <= 2.0, "zoomed width {width}");
         pick(b.1[0], cx);
-        assert_eq!(shown(cx), (b.0, b.1[0], true), "another split tab");
-        // A tab of one pane fills the screen too.
+        assert_eq!(shown(cx), (b.0, b.1[0], true), "zoomed tab -> split tab");
+
+        // A tab of one pane isn't zoomed: from it a split tab shows as it was left.
         pick(c.1[0], cx);
         assert_eq!(shown(cx), (c.0, c.1[0], false));
         pick(a.1[1], cx);
-        assert_eq!(shown(cx), (a.0, a.1[1], true), "from a lone pane");
+        assert_eq!(shown(cx), (a.0, a.1[1], true), "a tab left zoomed stays so");
 
         // Show All: the header's, then four panes show and a click in them moves the keys alone.
         draw(cx);
@@ -6916,10 +6917,27 @@ mod tests {
             "the tab strip changes no zoom"
         );
 
-        // From a lone pane, a split tab left split fills with the one picked.
+        // A tab of one pane, then a tab of four: all four.
         panel.update_in(cx, |p, window, cx| p.activate_group(c.0, window, cx));
         pick(a.1[2], cx);
-        assert_eq!(shown(cx), (a.0, a.1[2], true), "from a tab of one pane");
+        assert_eq!(
+            shown(cx),
+            (a.0, a.1[2], false),
+            "single pane tab -> split tab"
+        );
+        let width = panel.read_with(cx, |p, cx| {
+            let m = p.panes[&a.1[2]].view.read(cx).metrics.expect("drawn");
+            f32::from(m.bounds.size.width)
+        });
+        assert!(width < 300., "all four show: {width}");
+        // A split tab, then one left zoomed: zoomed, as left.
+        panel.update_in(cx, |p, window, cx| {
+            p.activate_group(b.0, window, cx);
+            p.toggle_zoom(window, cx);
+            p.activate_group(a.0, window, cx);
+        });
+        pick(b.1[0], cx);
+        assert_eq!(shown(cx), (b.0, b.1[0], true), "split tab -> zoomed tab");
 
         assert!(panel.read_with(cx, |p, _| p.maximized));
 
