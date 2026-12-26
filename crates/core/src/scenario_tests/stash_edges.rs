@@ -290,3 +290,46 @@ fn partial_stash_with_a_split_index() {
     assert_eq!(fs::read_to_string(r.join("a.txt")).unwrap(), "1\n2\n3\n");
     assert_eq!(stashes(&r).unwrap().len(), 1);
 }
+
+/// Stash Changes on a staged rename names only the new file. Its old name goes along, or the
+/// stash would leave neither on disk, the deletion staged, and nothing that pops.
+#[test]
+fn stashing_a_rename_by_its_new_name_takes_the_old_one_too() {
+    let (_sb, r) = repo("se-rename");
+    write_commit(&r, "s.txt", "one\ntwo\nthree\nfour\n", "base");
+    write_commit(&r, "other.txt", "o\n", "other");
+    let push = |path: &str| {
+        let what = StashWhat {
+            untracked: false,
+            staged: false,
+            paths: &[path.into()],
+        };
+        stash_push(&r, "moved", what)
+    };
+    let state = || run_text(&r, &["status", "--porcelain"]).unwrap();
+
+    fs::create_dir(r.join("dir")).unwrap();
+    run(&r, &["mv", "s.txt", "dir/s 2.txt"]).unwrap();
+    // Edited since, and another staged change that must stay put.
+    fs::write(r.join("dir/s 2.txt"), "one\ntwo\nthree\nfour\nfive\n").unwrap();
+    fs::write(r.join("other.txt"), "changed\n").unwrap();
+    stage(&r, &["other.txt".into()]).unwrap();
+
+    // One git refuses leaves the rename staged as it was.
+    let before = state();
+    fs::write(r.join(".git/refs/stash.lock"), "").unwrap();
+    assert!(push("dir/s 2.txt").is_err());
+    fs::remove_file(r.join(".git/refs/stash.lock")).unwrap();
+    assert_eq!(state(), before);
+
+    push("dir/s 2.txt").unwrap();
+    assert_eq!(state(), "M  other.txt\n");
+    assert!(r.join("s.txt").exists() && !r.join("dir/s 2.txt").exists());
+
+    let sha = stashes(&r).unwrap()[0].sha.clone();
+    assert!(!stash_apply(&r, &sha, true).unwrap(), "no conflicts");
+    assert!(!r.join("s.txt").exists());
+    let back = fs::read_to_string(r.join("dir/s 2.txt")).unwrap();
+    assert_eq!(back, "one\ntwo\nthree\nfour\nfive\n");
+    assert!(stashes(&r).unwrap().is_empty());
+}

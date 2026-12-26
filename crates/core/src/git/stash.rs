@@ -69,6 +69,30 @@ pub struct StashWhat<'a> {
     pub paths: &'a [String],
 }
 
+/// The old names of the renames in `paths` not in it yet: those deleted in the index, and those
+/// `git add -N` made of a move that isn't staged. A stash of a new name alone leaves the old
+/// one's deletion staged: neither file is there, and the stash then won't pop.
+fn old_names(repo: &Path, paths: &[String]) -> Result<[Vec<String>; 2], String> {
+    let renamed = |staged: bool| -> Result<Vec<String>, String> {
+        if paths.is_empty() {
+            return Ok(vec![]);
+        }
+        let mut args = vec!["diff", "--name-status", "-z", "-M", "--diff-filter=R"];
+        args.extend(staged.then_some("--cached"));
+        let out = run_text(repo, &args)?;
+        // "R100", the old name, the new one.
+        let mut fields = out.split('\0');
+        let mut old = vec![];
+        while let (Some(_), Some(from), Some(to)) = (fields.next(), fields.next(), fields.next()) {
+            if paths.iter().any(|p| p == to) && !paths.iter().any(|p| p == from) {
+                old.push(from.to_string());
+            }
+        }
+        Ok(old)
+    };
+    Ok([renamed(true)?, renamed(false)?])
+}
+
 /// Stashes local changes (see `StashWhat`).
 pub fn stash_push(repo: &Path, message: &str, what: StashWhat) -> Result<(), String> {
     let top = || run_text(repo, &["rev-parse", "-q", "--verify", "refs/stash"]).ok();
@@ -85,14 +109,30 @@ pub fn stash_push(repo: &Path, message: &str, what: StashWhat) -> Result<(), Str
     }
     // Literal pathspecs break the cleanup of stashed untracked files (they would be saved and
     // still left in place), so they're off, and each path says it's literal itself.
+    let [deleted, moved] = old_names(repo, what.paths)?;
     if !what.paths.is_empty() {
         args.push("--".into());
-        args.extend(what.paths.iter().map(|p| format!(":(literal){p}")));
+        let all = what.paths.iter().chain(&deleted).chain(&moved);
+        args.extend(all.map(|p| format!(":(literal){p}")));
     }
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let mut cmd = command(repo, &args);
     cmd.env("GIT_LITERAL_PATHSPECS", "0");
-    exec(cmd, "git stash", &[], None, None)?;
+    // git stash refuses a path the index doesn't have: a rename's old name goes back in for it.
+    let index = |verb: &[&str]| {
+        let paths = deleted.iter().map(String::as_str);
+        let args: Vec<&str> = verb.iter().copied().chain(paths).collect();
+        run(repo, &args)
+    };
+    if !deleted.is_empty() {
+        index(&["reset", "-q", "--"])?;
+    }
+    if let Err(e) = exec(cmd, "git stash", &[], None, None) {
+        if !deleted.is_empty() {
+            index(&["rm", "-q", "--cached", "--"])?;
+        }
+        return Err(e);
+    }
     // With nothing to save git says so on stdout and still succeeds.
     if top() == before {
         return Err("There are no local changes to stash.".into());
