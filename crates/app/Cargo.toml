@@ -13,6 +13,8 @@ name = "gitviber_app"
 [[bin]]
 name = "gitviber"
 path = "src/main.rs"
+# It has no tests of its own; this saves linking an empty test program.
+test = false
 
 [dependencies]
 gpui-kit.workspace = true
