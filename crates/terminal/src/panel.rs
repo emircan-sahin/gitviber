@@ -6646,6 +6646,80 @@ mod tests {
         cx.run_until_parked();
     }
 
+    /// A session picked from the sidebar (or the Agents menu) keeps the layout on screen: from a
+    /// zoomed pane the target shows zoomed too, in its own tab or another split one. With nothing
+    /// zoomed, each tab keeps its own state, and the maximized panel is never touched.
+    #[gpui::test]
+    fn going_to_a_session_keeps_the_zoomed_layout(cx: &mut TestAppContext) {
+        let (panel, _, cx) = beside(cx);
+        cx.simulate_resize(gpui::size(px(1000.), px(500.)));
+        let dir = std::env::temp_dir();
+        panel.update_in(cx, |p, window, cx| {
+            p.open_terminal(dir.clone(), None, window, cx);
+            for _ in 0..3 {
+                p.split(Dir::Row, None, window, cx);
+            }
+            p.open_terminal(dir.clone(), None, window, cx);
+            p.split(Dir::Row, None, window, cx);
+            p.open_terminal(dir.clone(), None, window, cx);
+        });
+        draw(cx);
+        let (a, b, c) = panel.read_with(cx, |p, _| {
+            let of = |i: usize| (p.tabs.groups[i].id, p.tabs.groups[i].panes.clone());
+            (of(0), of(1), of(2))
+        });
+        // What shows: the open tab, its focused pane and whether it alone fills the tab.
+        let shown = |cx: &mut VisualTestContext| {
+            panel.read_with(cx, |p, _| {
+                let g = p.active_group().unwrap();
+                (g.id, g.focused, g.zoomed && g.panes.len() > 1)
+            })
+        };
+        let pick = |id: PaneId, cx: &mut VisualTestContext| {
+            panel.update_in(cx, |p, window, cx| {
+                p.activate_pane_from_sidebar(id, window, cx)
+            });
+            draw(cx);
+        };
+        panel.update_in(cx, |p, window, cx| {
+            p.maximized = true;
+            p.activate_group(a.0, window, cx);
+            p.focus_pane(a.1[0], cx);
+            p.toggle_zoom(window, cx);
+        });
+        draw(cx);
+
+        pick(a.1[2], cx);
+        assert_eq!(shown(cx), (a.0, a.1[2], true), "another pane of this tab");
+        let width = panel.read_with(cx, |p, cx| {
+            let m = p.panes[&a.1[2]].view.read(cx).metrics.expect("drawn");
+            f32::from(m.bounds.size.width)
+        });
+        assert!((width - 1000.).abs() <= 2.0, "zoomed width {width}");
+
+        pick(b.1[0], cx);
+        assert_eq!(shown(cx), (b.0, b.1[0], true), "another split tab");
+
+        // A tab of one pane has nothing to zoom; the zoomed tabs keep their own state.
+        pick(c.1[0], cx);
+        assert_eq!(shown(cx), (c.0, c.1[0], false));
+        pick(a.1[1], cx);
+        assert_eq!(shown(cx), (a.0, a.1[1], true), "back to a zoomed tab");
+
+        // Unzoomed here, a tab still zoomed stays so, and an unzoomed one stays split.
+        panel.update_in(cx, |p, window, cx| p.toggle_zoom(window, cx));
+        pick(c.1[0], cx);
+        pick(a.1[3], cx);
+        assert_eq!(shown(cx), (a.0, a.1[3], false), "own state: split");
+        pick(b.1[1], cx);
+        assert_eq!(shown(cx), (b.0, b.1[1], true), "own state: zoomed");
+        assert!(panel.read_with(cx, |p, _| p.maximized));
+
+        panel.update(cx, |p, cx| p.close_all(cx));
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+    }
+
     /// A divider drag ends if mouse-up is missed (e.g. minimized or switched away), or if a pane
     /// closes mid-drag, so subsequent pointer motion never drags the divider with no button held.
     #[gpui::test]
