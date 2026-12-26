@@ -672,24 +672,6 @@ pub(crate) fn of_source<'a>(source: &'a DiffSource, data: &DiffData) -> &'a str 
 mod tests {
     use super::*;
 
-    #[test]
-    fn by_name_extension_then_shebang() {
-        assert_eq!(language_for("crates/core/src/patch.rs", None), "rust");
-        assert_eq!(language_for("web/App.TSX", None), "tsx");
-        assert_eq!(language_for("Makefile", None), "make");
-        assert_eq!(language_for("x/Cargo.lock", None), "toml");
-        assert_eq!(language_for(".env.local", None), "bash");
-        assert_eq!(
-            language_for("bin/tool", Some("#!/usr/bin/env -S python3 -u\nprint()")),
-            "python"
-        );
-        assert_eq!(language_for("bin/run", Some("#!/bin/zsh\n")), "bash");
-        assert_eq!(language_for("README", Some("hello")), "text");
-        assert_eq!(language_for("notes.unknown", None), "text");
-        assert_eq!(language_label(language_for("a.tsx", None)), "TSX");
-        assert_eq!(language_label("text"), "Plain Text");
-    }
-
     // The old app's cases. Its JSONC is "json" here (one grammar reads comments too), its dotenv
     // and shell scripts "bash".
     #[test]
@@ -729,6 +711,11 @@ mod tests {
             ("x.lock", "json"),
             ("Gemfile.lock", "text"),
             ("C:\\repo\\Dockerfile", "dockerfile"),
+            ("crates/core/src/patch.rs", "rust"),
+            ("web/App.TSX", "tsx"),
+            ("x/Cargo.lock", "toml"),
+            (".env.local", "bash"),
+            ("notes.unknown", "text"),
         ];
         for (path, lang) in cases {
             assert_eq!(language_for(path, None), lang, "{path}");
@@ -739,6 +726,8 @@ mod tests {
         );
         assert_eq!(language_label("ignore"), "Ignore");
         assert_eq!(language_label("bash"), "Shell");
+        assert_eq!(language_label(language_for("a.tsx", None)), "TSX");
+        assert_eq!(language_label("text"), "Plain Text");
     }
 
     #[test]
@@ -775,6 +764,8 @@ mod tests {
             ("#!/usr/bin/env Rscript\n", "r"),
             ("#!/usr/bin/env unknown-thing\n", "text"),
             ("#!/usr/bin/env\n", "text"),
+            ("#!/usr/bin/env -S python3 -u\nprint()", "python"),
+            ("#!/bin/zsh\n", "bash"),
         ];
         for (text, lang) in cases {
             assert_eq!(language_for("bin/tool", Some(text)), lang, "{text}");
@@ -801,6 +792,7 @@ mod tests {
         for (text, lang) in cases {
             assert_eq!(language_for("data", Some(text)), lang, "{text}");
         }
+        assert_eq!(language_for("README", Some("hello")), "text");
         // The name wins over the content.
         assert_eq!(language_for("notes.md", Some("#!/bin/sh\n")), "markdown");
         assert_eq!(language_for("a.yaml", Some("{\"a\": 1}")), "yaml");

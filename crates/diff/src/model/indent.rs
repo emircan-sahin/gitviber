@@ -228,10 +228,7 @@ mod tests {
         // JSDoc alignment.
         assert_eq!(indent_unit(["/**\n * a\n */\n"]), 0);
         assert_eq!(indent_unit(["", "x\n   y\n"]), 3);
-    }
-
-    #[test]
-    fn nothing_indented_nothing_to_widen() {
+        // Nothing indented, nothing to widen.
         assert_eq!(indent_unit(["a\nb\n"]), 0);
         assert_eq!(indent_unit(["", "\n\n"]), 0);
         assert_eq!(indent_unit(std::iter::empty::<&str>()), 0);
