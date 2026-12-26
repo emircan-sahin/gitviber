@@ -1,6 +1,7 @@
 //! Cross-platform microphone capture via `cpal`, software downsampling to 16 kHz mono 16-bit
 //! little-endian PCM, and live RMS amplitude metering. Runs exclusively off the UI thread.
 
+use std::f64::consts::PI;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc;
@@ -136,6 +137,65 @@ pub fn list_input_devices() -> Vec<String> {
     names
 }
 
+/// Above this, sound would fold down into the speech range when resampled to 16 kHz.
+const CUTOFF_HZ: f64 = 7_200.0;
+/// How fast the filter rolls off, from pass to stop.
+const TRANSITION_HZ: f64 = 1_800.0;
+
+/// A windowed-sinc low-pass run before downsampling, so that cymbals and other high sounds don't
+/// land on top of speech.
+struct LowPass {
+    taps: Vec<f32>,
+    /// The end of the last buffer, which the next one's first outputs still need.
+    held: Vec<f32>,
+}
+
+impl LowPass {
+    fn new(rate: f64) -> Self {
+        // A Hamming window's length for this transition width; odd, to have a middle.
+        let len = ((3.3 * rate / TRANSITION_HZ).ceil() as usize) | 1;
+        let middle = (len / 2) as f64;
+        let cutoff = CUTOFF_HZ / rate;
+        let taps: Vec<f64> = (0..len)
+            .map(|i| {
+                let x = i as f64 - middle;
+                let sinc = if x == 0.0 {
+                    2.0 * cutoff
+                } else {
+                    (2.0 * PI * cutoff * x).sin() / (PI * x)
+                };
+                sinc * (0.54 - 0.46 * (2.0 * PI * i as f64 / (len - 1) as f64).cos())
+            })
+            .collect();
+        let gain: f64 = taps.iter().sum();
+        Self {
+            taps: taps.into_iter().map(|t| (t / gain) as f32).collect(),
+            held: vec![0.0; len - 1],
+        }
+    }
+
+    /// As many samples out as in, late by half the filter (about a millisecond).
+    fn run(&mut self, input: &[f32]) -> Vec<f32> {
+        self.held.extend_from_slice(input);
+        let out = self
+            .held
+            .windows(self.taps.len())
+            .map(|w| w.iter().zip(&self.taps).map(|(a, b)| a * b).sum())
+            .collect();
+        self.held.drain(..self.held.len() + 1 - self.taps.len());
+        out
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+impl Resampler {
+    /// How it resampled before the low-pass, for the live check to compare.
+    pub(crate) fn without_low_pass(mut self) -> Self {
+        self.low_pass = None;
+        self
+    }
+}
+
 /// Stateful linear downsampler converting arbitrary native input rates & channels to 16 kHz mono
 /// 16-bit signed PCM chunks.
 pub struct Resampler {
@@ -145,6 +205,7 @@ pub struct Resampler {
     prev_mono: f32,
     has_prev: bool,
     pending: Vec<i16>,
+    low_pass: Option<LowPass>,
 }
 
 impl Resampler {
@@ -156,6 +217,7 @@ impl Resampler {
             prev_mono: 0.0,
             has_prev: false,
             pending: Vec::with_capacity(CHUNK_SAMPLES * 2),
+            low_pass: (in_rate > TARGET_SAMPLE_RATE).then(|| LowPass::new(f64::from(in_rate))),
         }
     }
 
@@ -181,6 +243,14 @@ impl Resampler {
         if mono.is_empty() {
             return Vec::new();
         }
+        let filtered;
+        let mono = match &mut self.low_pass {
+            Some(low_pass) => {
+                filtered = low_pass.run(mono);
+                &filtered[..]
+            }
+            None => mono,
+        };
         let step = self.in_rate / f64::from(TARGET_SAMPLE_RATE);
         if (step - 1.0).abs() < 1e-6 {
             for &s in mono {
@@ -424,6 +494,33 @@ mod tests {
         feed.samples(vec![0.0]);
         feed.samples(vec![0.0]);
         assert_eq!(feed.stats.dropped.load(Ordering::Relaxed), 1);
+    }
+
+    /// The loudness of a second of `hz` at 48 kHz once resampled, against the input's.
+    fn survives(hz: f64) -> f64 {
+        let mut r = Resampler::new(48_000, 1);
+        let tone: Vec<f32> = (0..48_000)
+            .map(|i| (0.5 * (2.0 * PI * hz * i as f64 / 48_000.0).sin()) as f32)
+            .collect();
+        // In the capture's own small buffers: the filter carries over between them.
+        let chunks: Vec<AudioChunk> = tone.chunks(512).flat_map(|b| r.push_f32(b)).collect();
+        let out: Vec<f64> = chunks[1..]
+            .iter()
+            .flat_map(|c| c.pcm_le.as_chunks::<2>().0)
+            .map(|b| f64::from(i16::from_le_bytes(*b)) / 32767.0)
+            .collect();
+        let rms = (out.iter().map(|s| s * s).sum::<f64>() / out.len() as f64).sqrt();
+        rms / (0.5 / 2.0_f64.sqrt())
+    }
+
+    #[test]
+    fn sound_above_8_khz_does_not_fold_into_speech() {
+        for hz in [9_000.0, 10_000.0, 12_000.0, 15_000.0, 20_000.0] {
+            assert!(survives(hz) < 0.01, "{hz}: {}", survives(hz));
+        }
+        for hz in [200.0, 1_000.0, 3_000.0, 6_000.0] {
+            assert!((survives(hz) - 1.0).abs() < 0.05, "{hz}: {}", survives(hz));
+        }
     }
 
     #[test]
