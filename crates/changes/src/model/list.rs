@@ -377,41 +377,6 @@ pub fn viewed_key(kind: &str, path: &str) -> String {
     format!("{kind}:{path}")
 }
 
-/// The status bar's "N changed · +a −d · r/N reviewed".
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct Totals {
-    pub files: usize,
-    pub add: u32,
-    pub del: u32,
-    pub reviewed: usize,
-}
-
-/// The uncommitted files' totals, nested repositories left out; `marked(key, sig)`: a viewed mark
-/// at that signature. Staged files count as reviewed, as everywhere.
-pub fn totals(
-    conflicted: &[FileChange],
-    staged: &[FileChange],
-    unstaged: &[FileChange],
-    marked: impl Fn(&str, &str) -> bool,
-) -> Totals {
-    let mut t = Totals::default();
-    for (kind, list) in [
-        (Kind::Conflict, conflicted),
-        (Kind::Staged, staged),
-        (Kind::Unstaged, unstaged),
-    ] {
-        for f in list.iter().filter(|f| f.nested.is_none()) {
-            t.files += 1;
-            t.add += f.additions.unwrap_or(0);
-            t.del += f.deletions.unwrap_or(0);
-            if kind == Kind::Staged || marked(&viewed_key(kind.name(), &f.path), &file_sig(f)) {
-                t.reviewed += 1;
-            }
-        }
-    }
-    t
-}
-
 /// The row now in the place of `from`, which left a list whose keys were `before`: the next
 /// one still there, else the one before it. None when the list has nothing left.
 pub fn row_in_place(before: &[String], after: impl Fn(&str) -> bool, from: &str) -> Option<String> {
@@ -678,37 +643,6 @@ mod tests {
         assert_eq!(
             stageable(&lists.unstaged),
             (vec!["u".to_string(), "s".to_string()], 0)
-        );
-    }
-
-    #[test]
-    fn totals_count_lines_and_reviewed_files() {
-        let with = |path: &str, add: u32, del: u32| FileChange {
-            additions: Some(add),
-            deletions: Some(del),
-            ..(*file(path)).clone()
-        };
-        let a = with("a.ts", 3, 1);
-        let seen = viewed_key("unstaged", "a.ts");
-        let sig = file_sig(&a);
-        let mut nested = with("sub", 9, 9);
-        nested.nested = Some(gitviber_core::git::Nested {
-            path: "/x/sub".into(),
-        });
-        let t = totals(
-            &[with("c.ts", 0, 2)],
-            &[with("s.ts", 1, 0)],
-            &[a, with("b.ts", 2, 2), nested],
-            |key, s| key == seen && s == sig,
-        );
-        assert_eq!(
-            t,
-            Totals {
-                files: 4,
-                add: 6,
-                del: 5,
-                reviewed: 2
-            }
         );
     }
 

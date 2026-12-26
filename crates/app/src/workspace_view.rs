@@ -3853,17 +3853,30 @@ mod tests {
             assert_eq!(folders, [dir.to_string_lossy()]);
         }
 
-        /// The status bar's syntax theme opens Settings → Editor, where it's set.
+        /// A click on a project in the status bar's recent ones opens it in this window.
         #[gpui_kit::test]
-        fn the_syntax_item_opens_its_settings(cx: &mut TestAppContext) {
+        fn a_recent_project_in_the_status_bar_opens_it(cx: &mut TestAppContext) {
             let project = gitviber_ui::test_support::temp_dir("app-status");
+            let other = gitviber_ui::test_support::temp_dir("app-status-other")
+                .canonicalize()
+                .unwrap();
+            cx.update(gitviber_ui::install_core);
             let cx = &mut launch("status", Some(project), cx);
-            let item = cx
-                .debug_bounds("status-syntax")
-                .expect("drawn with a project");
+            cx.run_until_parked();
+            let recent = vec![other.to_string_lossy().into_owned()];
+            cx.update(|window, cx| {
+                gitviber_ui::UiState::update(cx, |s| s.recent_projects = recent);
+                window.refresh();
+            });
+            cx.run_until_parked();
+            let item = cx.debug_bounds("recent-project-0").expect("drawn");
             cx.simulate_click(item.center(), Modifiers::none());
             cx.run_until_parked();
-            assert_eq!(cx.update(|_, cx| cx.windows().len()), 2);
+            cx.update(|window, cx| {
+                let ws = Workspace::for_window(window, cx).unwrap();
+                let shown = ws.read(cx).project().expect("a project").read(cx);
+                assert_eq!(shown.root(), other.as_path());
+            });
         }
 
         /// Trackpad pinch over the workspace steps app zoom past the deadzone without reacting
