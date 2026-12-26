@@ -20,3 +20,8 @@ filter = '''
   | test(a_large_image_opened_and_closed_again_and_again_keeps_nothing)
 '''
 priority = 100
+
+# These wall-clock measurements need an idle machine to distinguish regressions from contention.
+[[profile.default.overrides]]
+filter = 'test(a_long_line_costs_in_proportion_to_its_length) | test(a_20000_note_vault_indexes_and_resolves_every_link_quickly)'
+threads-required = "num-test-threads"
