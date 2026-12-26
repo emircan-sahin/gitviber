@@ -12,7 +12,7 @@ network, your disk and your logins.
   GitViber's download mirror first (a Cloudflare Worker that hands out GitHub Releases' files) and
   GitHub Releases second. Nothing downloads until you choose to update. Turn the checks off in
   Settings → Updates.
-- **Custom agents.** Drafts sent for rewriting, tests, manual tasks and scheduled requests use your selected CLI and may incur charges. Scheduled task text is stored in the skill file, which global installation also makes available to other tools. Avoid secrets. GitViber keeps the latest answer in memory. CLI providers can have their own history policies.
+- **Custom agents.** Drafts sent for rewriting, tests, manual tasks and scheduled requests use your selected CLI and may incur charges. Global installation shares the role folder with other tools. GitViber stores scheduled tasks and a copy of the role separately as plain text under `agent-schedules` in its configuration directory. Avoid secrets. Older preview skills may still contain a task in their metadata until you save them again. GitViber keeps the latest answer in memory. CLI providers can have their own history policies.
 - **Website icons.** Choosing a website icon makes HTTPS requests to that site for standard icon files. GitViber drops the URL path, query and fragment and stores a resized PNG locally.
 - Commit messages, guided reviews and Ask Agent go wherever the agent CLI you picked (`claude`,
   `codex`, …) sends them.

@@ -19,6 +19,9 @@ on GitHub are its section below.
 
 ### Fixed
 
+- **Custom agents.** Scheduled tasks stay outside shared skills and execute at most once per time slot across restarts. Reconfigure schedules from earlier previews. Stop a running request without losing the last answer. Saving role edits keeps the current task draft.
+- **Session status and project icons.** Early file updates no longer block later status reports. A late image download can no longer undo a newer icon choice or reset.
+
 - **Accidental tab switching during vertical terminal scroll.** Draining post-lift macOS momentum after vertical scroll locks prevents trailing lateral inertia from triggering phaseless immediate-commit tab/pane swipes; swipe capture now also steps aside for fullscreen/mouse-mode TUI apps and uses stricter lateral thresholds.
 - **Terminal tab and pane renaming (`⌘R`, `F2`, tab click + `↵`, `Esc`, persistence).** `⌘R` (and `F2` on Linux/Windows) now renames single-pane tabs and zoomed splits in addition to split panes, works from the focused tab strip and Sessions sidebar, clicking an already-active tab + pressing `↵` starts rename, `Esc` cancels cleanly, and custom names now persist to `terminals.json`.
 - **Pop-out terminal dock-back freeze and Linux horizontal mouse scroll.** Rebinding a docked-back terminal pane now respawns its PTY wake loop on the target window, pop-out detaches clean up find/rename/divider state, `TerminalPanel` joins leak tracking, `close_pane` purges removed group state, and zero-`dy` horizontal pixel scrolls no longer emit fake `WheelUp` reports on Linux/Windows.

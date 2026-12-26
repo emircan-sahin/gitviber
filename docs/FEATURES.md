@@ -227,10 +227,15 @@ reading.
   **Test it** sends a live request using the current draft. With a scheduled task it runs that task once.
   It checks the CLI response, not permission for every possible tool or repository operation.
   Schedules repeat every 15 minutes, hour, 6 hours or 24 hours from save while a workspace is open.
-  Overlapping runs are skipped. The latest result stays in memory until the next run or quit.
+  A running task blocks another run of the same agent in the app. Each time slot is reserved
+  before launch so restarting or opening another window won't repeat it. Missed slots aren't replayed.
+  **Stop** cancels a pending request and keeps the previous answer in memory until quit.
+  Schedule details live in GitViber's configuration folder, outside the shared role. Editing the
+  role file externally suspends its schedule. Review and reconfigure schedules saved by earlier
+  previews in the role file before saving again.
   Drag an agent into a pane to paste the skill path without submitting.
   **Global skill** links the folder into `~/.agents/skills` and `~/.claude/skills` on save.
-  Existing skills are never replaced. Turn it off and save to unlink it. In recognized sessions,
+  Temporary profiles cannot install global links. Existing skills are never replaced. Turn it off and save to unlink it. In recognized sessions,
   global skills drop as `/translator` (Claude Code or Antigravity) or `$translator` (Codex).
   Start a fresh session if the CLI has not picked up the change.
 - **Sessions sidebar (`Git | Sessions`).** Switch the left sidebar to **Sessions** (`⌃5` in
