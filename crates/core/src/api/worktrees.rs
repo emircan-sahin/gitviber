@@ -64,11 +64,16 @@ pub fn worktree_state(core: &Core, path: String, upstream: bool) -> Res<git::Wor
     core.in_repo(move |r| git::worktree_state(r, &path, upstream))
 }
 
-pub fn remove_worktree(core: &Core, path: String, force: bool) -> Res<()> {
+/// What deleting a worktree would lose, for the question asked first.
+pub fn removal_check(core: &Core, path: String) -> Res<git::RemovalCheck> {
+    core.in_repo(move |r| git::removal_check(r, &path))
+}
+
+pub fn remove_worktree(core: &Core, path: String, agreed: git::Agreed) -> Res<()> {
     let root = core.in_repo(move |r| {
         // Named as its browser pages were, while the folder is still there to resolve.
         let root = root_key(&path);
-        git::remove_worktree(r, &path, force).map(|()| root)
+        git::remove_worktree_agreed(r, &path, &agreed).map(|()| root)
     })?;
     core.emit(Event::WorktreesRemoved(vec![root]));
     Ok(())

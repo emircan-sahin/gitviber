@@ -834,3 +834,135 @@ fn new_worktrees_get_the_submodules_their_source_has() {
     submodule_update(bare, &Net::default()).unwrap();
     assert!(bare.join("sub/l.txt").exists());
 }
+
+/// Deleting a worktree from its row: git removes an ignored worktree inside it without a word,
+/// uncommitted work and all, even without force. Refused here, forced or not.
+#[test]
+fn a_worktree_with_another_inside_is_not_removed() {
+    let sb = Sandbox::new("wtinside");
+    let r = sb.path("r");
+    init(&r);
+    write_commit(&r, ".gitignore", ".claude/worktrees/\n", "ignore");
+    let add = |at: &Path, args: &[&str]| {
+        run(at, &[&["worktree", "add", "-q"], args].concat()).unwrap();
+    };
+    let outer = sb.path("outer");
+    add(&r, &["-b", "outer", outer.to_str().unwrap()]);
+    let inner = outer.join(".claude/worktrees/agent-1");
+    add(&outer, &["-b", "agent-1", inner.to_str().unwrap()]);
+    fs::write(inner.join("work.txt"), "not committed yet\n").unwrap();
+
+    let path = |name: &str| {
+        let all = worktrees(&r).unwrap();
+        all.iter()
+            .find(|w| w.branch.as_deref() == Some(name))
+            .map(|w| w.path.clone())
+    };
+    let (o, i) = (path("outer").unwrap(), path("agent-1").unwrap());
+    for force in [false, true] {
+        let err = remove_worktree(&r, &o, force).unwrap_err();
+        assert!(err.contains("agent-1"), "{err}");
+        assert!(inner.join("work.txt").exists());
+    }
+
+    // With the inner one gone, folder and all, the outer one goes: its leftover entry in git's
+    // list is no work to lose.
+    fs::remove_dir_all(&inner).unwrap();
+    assert_eq!(path("agent-1"), Some(i));
+    remove_worktree(&r, &o, false).unwrap();
+    assert!(!outer.exists());
+}
+
+fn detached(r: &Path) -> Worktree {
+    let all = worktrees(r).unwrap();
+    all.into_iter().find(|w| w.detached).unwrap()
+}
+
+/// A detached worktree's commits live only in its HEAD: removing it keeps them on a new branch.
+/// Uncommitted files go only as far as the user was told of them.
+#[test]
+fn removing_a_worktree_keeps_its_commits_and_loses_only_what_was_agreed_to() {
+    let sb = Sandbox::new("wtagreed");
+    let r = repo_with_worktrees(&sb);
+    let det = detached(&r);
+    let dir = sb.path("det");
+    let check = || removal_check(&r, &det.path).unwrap();
+    let c = check();
+    assert_eq!((c.commits, c.kept_on, c.uncommitted), (0, None, Ok(0)));
+
+    write_commit(&dir, ".gitignore", ".env\ncache/\n", "detached work");
+    fs::create_dir(dir.join("cache")).unwrap();
+    fs::write(dir.join("cache/x"), "x").unwrap();
+    fs::write(dir.join(".env"), "KEY=1").unwrap();
+    let c = check();
+    assert_eq!((c.commits, c.kept_on.as_deref()), (1, Some("det")));
+    assert_eq!(c.ignored.unwrap(), [".env", "cache/"]);
+    let head = rev(&dir, "HEAD");
+
+    let remove = |uncommitted: u32, force| {
+        let agreed = Agreed {
+            uncommitted: Some(uncommitted),
+            force,
+        };
+        remove_worktree_agreed(&r, &det.path, &agreed)
+    };
+    // Changes made since the question are no part of the answer, a lock overridden or not.
+    fs::write(dir.join("one.txt"), "1").unwrap();
+    run(&r, &["worktree", "lock", &det.path]).unwrap();
+    let err = remove(0, true).unwrap_err();
+    assert!(err.contains("1 uncommitted change now"), "{err}");
+    assert!(dir.join("one.txt").exists());
+    // One git refuses leaves no branch behind.
+    assert!(remove_worktree(&r, &det.path, false).is_err());
+    assert!(!exists(&r, "det"));
+
+    // Held by another worktree, or on a branch, the commits need no new one.
+    let copy = sb.path("copy");
+    let args = [
+        "worktree",
+        "add",
+        "-q",
+        "--detach",
+        copy.to_str().unwrap(),
+        &head,
+    ];
+    run(&r, &args).unwrap();
+    assert_eq!(check().commits, 0);
+    remove_worktree(&r, copy.canonicalize().unwrap().to_str().unwrap(), false).unwrap();
+    assert!(!exists(&r, "copy"));
+
+    create_branch(&r, "Det", "HEAD", false).unwrap();
+    remove(1, true).unwrap();
+    assert!(!dir.exists());
+    assert_eq!(rev(&r, "refs/heads/det-2"), head, "det was taken");
+}
+
+/// Pruning a detached worktree whose folder is gone drops its HEAD the same way.
+#[test]
+fn pruning_a_detached_worktree_keeps_its_commits() {
+    let sb = Sandbox::new("wtprunekeep");
+    let r = repo_with_worktrees(&sb);
+    let det = detached(&r);
+    write_commit(&sb.path("det"), "w.txt", "w\n", "work");
+    let head = rev(&sb.path("det"), "HEAD");
+    fs::remove_dir_all(sb.path("det")).unwrap();
+    assert_eq!(removal_check(&r, &det.path).unwrap().commits, 1);
+    remove_worktree(&r, &det.path, false).unwrap();
+    assert_eq!(rev(&r, "refs/heads/det"), head);
+}
+
+/// A status git can't give is an error in the check, never "no changes", and git's own check
+/// still stands in the way of removing it.
+#[test]
+fn a_failed_check_is_not_a_clean_worktree() {
+    let sb = Sandbox::new("wtunread");
+    let r = repo_with_worktrees(&sb);
+    let det = detached(&r);
+    fs::write(sb.path("det").join("work.txt"), "w").unwrap();
+    let index = run_text(&sb.path("det"), &["rev-parse", "--git-path", "index"]).unwrap();
+    fs::write(sb.path("det").join(index.trim()), "broken").unwrap();
+    let c = removal_check(&r, &det.path).unwrap();
+    assert!(c.uncommitted.is_err() && c.ignored.is_err(), "{c:?}");
+    assert!(remove_worktree_agreed(&r, &det.path, &Agreed::default()).is_err());
+    assert!(sb.path("det").join("work.txt").exists());
+}

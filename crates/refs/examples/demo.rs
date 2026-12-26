@@ -199,7 +199,8 @@ fn main() {
         if cycles == 0 {
             first.update(cx, |d, cx| d.open(window, cx));
         }
-        // A dialog, opened before the first frame: `--dialog new-worktree|new-branch|rename|lock`.
+        // A dialog, opened before the first frame: `--dialog new-worktree|new-branch|rename|lock|
+        // delete`, the last for the first linked worktree.
         if let Some(which) = dialog.clone() {
             let handle = window.window_handle();
             let state = project.as_ref().map(|p| RepoState::get(p, cx));
@@ -224,6 +225,14 @@ fn main() {
                             cx,
                         ),
                         "rename" => gitviber_refs::branches::open_rename_branch(branch, window, cx),
+                        "delete" => {
+                            let linked = gitviber_refs::worktrees::list(&state.read(cx).worktrees)
+                                .into_iter()
+                                .find(|w| !w.main && !w.current);
+                            if let Some(w) = linked {
+                                gitviber_refs::ops::remove_worktree(&state, w, None, window, cx)
+                            }
+                        }
                         "lock" => gitviber_refs::worktrees::open_lock(wt, window, cx),
                         _ => gitviber_refs::worktrees::open_new_worktree(None, window, cx),
                     }
