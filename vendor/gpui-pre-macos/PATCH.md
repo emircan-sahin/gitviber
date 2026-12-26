@@ -125,3 +125,20 @@ The change: map `NSEventPhase::NSEventPhaseCancelled => TouchPhase::Cancelled` i
 `NSEventPhaseNone` (momentum packets) mapped to `TouchPhase::Moved` so vertical smooth scrolling
 and scroll bounce continue uninterrupted. Test: `events::gitviber_tests`
 (`cargo nextest run -p gpui-pre-macos gitviber`).
+
+## 9. The app answers a termination AppKit asks for (`src/termination.rs`, `src/platform.rs`)
+
+Why: the delegate had no `applicationShouldTerminate:`, so Dock → Quit, a log out, a restart, a
+shutdown and another app's quit event ended the app at once. Its own quit (⌘Q) asks about unsaved
+text and running commands first; these never did, and the text was gone.
+
+The change: `applicationShouldTerminate:` answers `NSTerminateLater` and runs the callback set with
+`termination::on_should_terminate`. The app then either quits (`Platform::quit`, which replies yes
+to the waiting termination instead of calling `terminate:` again) or calls `termination::stay`,
+which replies no. The app's own quit, and an app that sets no callback, terminate at once as
+before. AppKit waits in a nested run loop, so the app must answer soon: GitViber says no as soon as
+it has something to ask, asks outside of that loop, and gives up after a few seconds
+(`crates/app/src/quit.rs`). That loop still drains the main queue, GPUI's executor included, as long
+as `terminate:` itself wasn't sent from a main-queue block; only `Platform::quit` does that, and it
+is answered at once. Tests: `termination::gitviber_tests`; checked with a bare AppKit program that
+was sent quit events (`NSRunningApplication.terminate`) and answered no, then yes.

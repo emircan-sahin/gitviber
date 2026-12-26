@@ -29,17 +29,17 @@ pub fn install(cx: &mut App) {
                     ws.update(cx, |ws, cx| ws.force_close_tabs(&close, cx));
                 }
             });
-            ask(keys, ws, false, then, cx)
+            ask(keys, ws, Popouts::None, then, cx)
         }),
     );
     set_settle_edits(
         cx,
-        Rc::new(|keys, ws, then, cx| ask(keys, ws, true, then, cx)),
+        Rc::new(|keys, ws, then, cx| ask(keys, ws, Popouts::OfProject, then, cx)),
     );
     // A switch asks about the tabs popped out of the project it leaves, too.
     set_popout_edits(
         cx,
-        Rc::new(|root, cx| !popout_tab::unkept_of(root, cx).is_empty()),
+        Rc::new(|root, cx| !popout_tab::unkept_of(Some(root), cx).is_empty()),
     );
 }
 
@@ -75,6 +75,29 @@ pub fn wording(names: &[SharedString], savable: usize) -> (String, bool) {
     }
 }
 
+/// Which popped-out tabs an ask takes in with the workspace's.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Popouts {
+    None,
+    /// Those of the project the workspace has open: a switch leaves it.
+    OfProject,
+    All,
+}
+
+/// Asks once about every tab's unsaved edits a quit would lose, popped-out ones of any project
+/// included; false, and nothing asked, when there are none.
+pub(crate) fn ask_to_quit(then: fn(bool, &mut App), cx: &mut App) -> bool {
+    let Some(ws) = crate::workspace_view::main_workspace(cx) else {
+        return false;
+    };
+    let keys = ws.read(cx).unkept_dirty_tabs(cx);
+    if keys.is_empty() && popout_tab::unkept_of(None, cx).is_empty() {
+        return false;
+    }
+    ask(keys, ws.downgrade(), Popouts::All, Box::new(then), cx);
+    true
+}
+
 /// Asks about `keys`' unsaved edits in the main window, then `then(true)` once they're saved or
 /// dropped (and the tabs closed), or `then(false)` when the user keeps them. After the update
 /// that asked: a quit's own dialog button may be what's running. `popouts`: the tabs popped out
@@ -82,7 +105,7 @@ pub fn wording(names: &[SharedString], savable: usize) -> (String, bool) {
 fn ask(
     keys: Vec<SharedString>,
     ws: WeakEntity<Workspace>,
-    popouts: bool,
+    popouts: Popouts,
     then: Then,
     cx: &mut App,
 ) {
@@ -92,7 +115,7 @@ fn ask(
 fn ask_now(
     keys: Vec<SharedString>,
     ws: WeakEntity<Workspace>,
-    popouts: bool,
+    popouts: Popouts,
     then: Then,
     cx: &mut App,
 ) {
@@ -120,11 +143,15 @@ fn ask_now(
         .read(cx)
         .project()
         .map(|p| p.read(cx).root().to_path_buf());
-    if let Some(root) = root.filter(|_| popouts) {
-        for (handle, popout) in popout_tab::unkept_of(&root, cx) {
-            handles.push(handle);
-            owner.popouts.push(popout);
-        }
+    let popped = match popouts {
+        Popouts::None => vec![],
+        Popouts::OfProject if root.is_none() => vec![],
+        Popouts::OfProject => popout_tab::unkept_of(root.as_deref(), cx),
+        Popouts::All => popout_tab::unkept_of(None, cx),
+    };
+    for (handle, popout) in popped {
+        handles.push(handle);
+        owner.popouts.push(popout);
     }
     if handles.is_empty() {
         return then(true, cx);

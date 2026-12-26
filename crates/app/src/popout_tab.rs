@@ -5,7 +5,7 @@ use gitviber_ui::actions::{tab as tab_act, view};
 use gitviber_ui::keymap;
 use gitviber_ui::memory::Live;
 use gitviber_ui::settings::PinchZoom;
-use gitviber_ui::state::SplitAxis;
+use gitviber_ui::state::{SplitAxis, TabSnapshot, UiState};
 use gitviber_ui::widgets::{DragOutsideMode, drag_chip, is_outside_viewport, set_drag_outside};
 use gitviber_ui::workspace::{Tab, TabIcon, Workspace};
 use gitviber_ui::{ActiveAppTheme, Settings, theme, windows};
@@ -27,73 +27,44 @@ struct OpenPopouts(Vec<(AnyWindowHandle, WeakEntity<PopoutTabWindow>)>);
 
 impl Global for OpenPopouts {}
 
-/// Docks back any popped-out tab carrying unsaved edits that aren't self-kept when the main
-/// window still shows its project, so the standard quit Save/Discard/Cancel prompt covers it.
-/// Dirty tabs that cannot dock back (e.g. main window switched project) stay open for
-/// [`settle_undockable_dirty_for_quit`].
-pub fn dock_dirty_for_quit(cx: &mut App) {
+/// Docks every popped-out tab back whose project the main window shows, so it's saved with the
+/// project's tabs and there on the next launch. One of another project goes with that one's.
+pub fn dock_for_quit(cx: &mut App) {
     let Some(entries) = cx.try_global::<OpenPopouts>().map(|g| g.0.clone()) else {
         return;
     };
+    // Docking shows each tab: the one that was active is what the next launch starts on.
+    let main = entries
+        .first()
+        .and_then(|(_, w)| w.upgrade())
+        .and_then(|p| Some((p.read(cx).main_window, p.read(cx).workspace.upgrade()?)));
+    let active = main
+        .as_ref()
+        .and_then(|(_, ws)| ws.read(cx).tabs().active_key().cloned());
     for (win, weak) in entries {
         let Some(entity) = weak.upgrade() else {
             continue;
         };
-        let should_dock = {
-            let pop = entity.read(cx);
-            pop.is_dirty_unkept(cx) && pop.can_dock_to_workspace(cx)
-        };
-        if should_dock {
+        if entity.read(cx).can_dock_to_workspace(cx) {
             let _ = win.update(cx, |_, window, cx| {
                 entity.update(cx, |this, cx| this.dock_back_and_close(None, window, cx));
             });
-        }
-    }
-}
-
-/// If any popped-out tab still holds unsaved unkept edits and cannot dock back to the main
-/// workspace, asks Save / Don't Save / Cancel on its own pop-out window and returns `true`.
-/// Calls `then(true, cx)` once settled (after closing that pop-out) or `then(false, cx)` on Cancel.
-pub fn settle_undockable_dirty_for_quit(
-    then: impl FnOnce(bool, &mut App) + 'static,
-    cx: &mut App,
-) -> bool {
-    let Some(entries) = cx.try_global::<OpenPopouts>().map(|g| g.0.clone()) else {
-        return false;
-    };
-    for (win, weak) in entries {
-        let Some(entity) = weak.upgrade() else {
-            continue;
-        };
-        let handles = {
-            let pop = entity.read(cx);
-            if !pop.is_dirty_unkept(cx) {
-                continue;
-            }
-            pop.dirty_handles(cx)
-        };
-        if handles.is_empty() {
-            continue;
-        }
-        let weak_close = weak.clone();
-        crate::dialogs::unsaved::ask_in_window(
-            handles,
-            win,
-            move |go, cx| {
-                if go {
-                    let _ = win.update(cx, |_, window, cx| {
-                        let _ = weak_close.update(cx, |this, cx| {
-                            this.finish_close_without_dock(window, cx);
-                        });
-                    });
+        } else if let Some((root, tab)) = entity.read(cx).snapshot() {
+            UiState::update(cx, |s| {
+                let mut saved = s.workspace(&root).cloned().unwrap_or_default();
+                let known = saved.tabs.iter().chain(&saved.secondary_tabs);
+                if !known.into_iter().any(|t| t.key == tab.key) {
+                    saved.tabs.push(tab);
+                    s.save_workspace(&root, saved);
                 }
-                then(go, cx);
-            },
-            cx,
-        );
-        return true;
+            });
+        }
     }
-    false
+    if let (Some((window, ws)), Some(active)) = (main, active) {
+        let _ = window.update(cx, |_, window, cx| {
+            ws.update(cx, |ws, cx| ws.activate_tab(&active, window, cx))
+        });
+    }
 }
 
 /// A popped-out tab and its window, for the ask before its edits would be lost.
@@ -114,9 +85,10 @@ impl Popout {
     }
 }
 
-/// The tabs popped out of the project at `root` whose unsaved edits nothing else keeps.
+/// The tabs popped out of the project at `root` (None: of any) whose unsaved edits nothing else
+/// keeps.
 pub(crate) fn unkept_of(
-    root: &std::path::Path,
+    root: Option<&std::path::Path>,
     cx: &App,
 ) -> Vec<(
     (
@@ -134,7 +106,8 @@ pub(crate) fn unkept_of(
         .filter_map(|(window, view)| {
             let pop = view.upgrade()?;
             let pop = pop.read(cx);
-            if pop.origin_project.as_deref() != Some(root) || !pop.is_dirty_unkept(cx) {
+            let of = root.is_none() || pop.origin_project.as_deref() == root;
+            if !of || !pop.is_dirty_unkept(cx) {
                 return None;
             }
             let handle = pop.dirty_handles(cx).into_iter().next()?;
@@ -243,6 +216,20 @@ impl PopoutTabWindow {
             _live: Live::new("PopoutTabWindow"),
             _subs: subs,
         }
+    }
+
+    /// The tab as its own project's workspace saves it, and that project.
+    fn snapshot(&self) -> Option<(String, TabSnapshot)> {
+        let (key, tab) = self.tab.as_ref()?;
+        let sel = serde_json::to_value(tab.selection()?).ok()?;
+        let root = self.origin_project.as_ref()?.to_string_lossy().into_owned();
+        let key = key.to_string();
+        let tab = TabSnapshot {
+            key,
+            sel,
+            preview: false,
+        };
+        Some((root, tab))
     }
 
     fn is_dirty(&self, cx: &App) -> bool {
@@ -867,7 +854,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn dock_dirty_for_quit_returns_unsaved_popout_tab_to_main_workspace(cx: &mut TestAppContext) {
+    fn dock_for_quit_returns_a_popout_tab_to_main_workspace(cx: &mut TestAppContext) {
         gitviber_ui::test_support::config_dir("popout-dirty-quit-test");
         cx.update(gitviber_ui::init);
         let (host, main_cx) = cx.add_window_view(|_, cx| Host(cx.new(Workspace::new)));
@@ -889,7 +876,7 @@ mod tests {
         });
         cx.run_until_parked();
 
-        cx.update(dock_dirty_for_quit);
+        cx.update(dock_for_quit);
         cx.run_until_parked();
 
         let dirty = cx.update(|cx| ws.read(cx).unkept_dirty_tabs(cx));
@@ -947,21 +934,13 @@ mod tests {
         });
         assert!(!cx.update(|cx| pop_view.read(cx).can_dock_to_workspace(cx)));
 
-        // dock_dirty_for_quit leaves an undockable dirty pop-out intact rather than dropping it;
-        // settle_undockable_dirty_for_quit opens the dialog on the pop-out window.
-        cx.update(dock_dirty_for_quit);
+        // A quit's docking leaves an undockable dirty pop-out intact rather than dropping it.
+        cx.update(dock_for_quit);
         cx.run_until_parked();
         assert!(
             cx.update(|cx| pop_view.read(cx).tab.is_some()),
-            "dock_dirty_for_quit must not drop an undockable dirty tab"
+            "dock_for_quit must not drop an undockable dirty tab"
         );
-        let prompted = cx.update(|cx| settle_undockable_dirty_for_quit(|_, _| {}, cx));
-        cx.run_until_parked();
-        assert!(prompted);
-        let asking_quit = pop_handle
-            .update(cx, |_, window, cx| window.has_active_dialog(cx))
-            .unwrap();
-        assert!(asking_quit, "undockable dirty pop-out must prompt on quit");
         assert!(cx.update(|cx| pop_view.read(cx).tab.is_some()));
     }
 

@@ -11,6 +11,7 @@ mod keyboard;
 mod metal_frames;
 mod pasteboard;
 mod system_notifications;
+pub mod termination;
 
 #[cfg(feature = "screen-capture")]
 mod screen_capture;
