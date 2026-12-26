@@ -20,6 +20,10 @@ use std::time::{Duration, Instant};
 /// Enough for a focused change; past it the model gets the file list and the start of the diff.
 pub const MAX_DIFF: usize = 100 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(90);
+/// An agent's task can think for minutes, and has a Stop button.
+const TASK_TIMEOUT: Duration = Duration::from_secs(600);
+/// Rewriting an agent's instructions: longer than a commit message, and also stoppable.
+const DRAFT_TIMEOUT: Duration = Duration::from_secs(300);
 /// A guide is a much longer answer than a commit message: a section per part of the change.
 /// An agent reading a big change's patch file takes longer: a second more per 4 KB of it, up to
 /// MAX_GUIDE_TIMEOUT.
@@ -822,7 +826,7 @@ pub fn run_skill(
     cancel: &AtomicBool,
 ) -> Result<String, String> {
     let prompt=format!("Follow the following role for this single request. Respond directly with the result. Do not use tools or modify files.\n\n{instructions}\n\nUser request:");
-    skill_request(command, &prompt, task, cancel)
+    skill_request(command, &prompt, task, cancel, TASK_TIMEOUT)
 }
 
 pub fn draft_skill(command: &str, brief: &str, cancel: &AtomicBool) -> Result<String, String> {
@@ -830,7 +834,20 @@ pub fn draft_skill(command: &str, brief: &str, cancel: &AtomicBool) -> Result<St
  "Address the agent directly. Include purpose, concrete steps, constraints, clarification rules and expected output. ",
  "Preserve the user's intent. No front matter, wrapping fences or commentary. ",
  "Do not execute the task or use tools. Brief:");
-    skill_request(command, prompt, brief, cancel)
+    skill_request(command, prompt, brief, cancel, DRAFT_TIMEOUT)
+}
+
+/// What `agy models` prints: the ids it takes and their names.
+pub fn agy_models() -> Result<String, String> {
+    let dir = ScratchDir::new("models")?;
+    ask(
+        dir.path(),
+        "agy models",
+        "",
+        "",
+        &AtomicBool::new(false),
+        &Options::new(Duration::from_secs(30), None),
+    )
 }
 
 fn skill_request(
@@ -838,6 +855,7 @@ fn skill_request(
     prompt: &str,
     text: &str,
     cancel: &AtomicBool,
+    timeout: Duration,
 ) -> Result<String, String> {
     if cancel.load(Ordering::Relaxed) {
         return Err(CANCELLED.into());
@@ -849,7 +867,7 @@ fn skill_request(
         prompt,
         text,
         cancel,
-        &Options::new(TIMEOUT, None),
+        &Options::new(timeout, None),
     )?;
     if answer.trim().is_empty() {
         return Err("The model returned an empty response.".into());
