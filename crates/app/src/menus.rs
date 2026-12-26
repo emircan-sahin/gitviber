@@ -38,7 +38,11 @@ fn sep() -> MenuItem {
 }
 
 /// Two folders of the same name show their paths instead.
+/// How many File → Open Recent lists; the project list itself keeps far more.
+const MENU_RECENT: usize = 20;
+
 fn recent_menu(recent: &[String]) -> Menu {
+    let recent = &recent[..recent.len().min(MENU_RECENT)];
     let name = |p: &str| p.rsplit('/').next().unwrap_or(p).to_string();
     let names: Vec<String> = recent.iter().map(|p| name(p)).collect();
     let mut items: Vec<MenuItem> = recent

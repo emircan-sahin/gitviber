@@ -50,6 +50,9 @@ pub struct ProjectOrg {
     /// a project keeps its color as others come and go.
     #[serde(deserialize_with = "lenient")]
     pub colors: BTreeMap<String, String>,
+    /// Projects whose color the user picked, not one given them.
+    #[serde(deserialize_with = "lenient_list")]
+    pub colored: Vec<String>,
     #[serde(deserialize_with = "lenient")]
     pub icons: BTreeMap<String, u64>,
 }
@@ -141,6 +144,15 @@ impl ProjectOrg {
     /// projects are opened after it.
     pub fn organized(&self, path: &str) -> bool {
         self.place_of(path) != Place::Loose
+    }
+
+    /// The user arranged it or gave it a look, so it never falls off the recent list. Gray is
+    /// never handed out, so it counts as picked in files older than `colored`.
+    pub fn kept(&self, path: &str) -> bool {
+        self.organized(path)
+            || self.icons.contains_key(path)
+            || self.colored.iter().any(|p| p == path)
+            || self.colors.get(path).is_some_and(|c| c == "gray")
     }
 
     /// `recent` (latest opened first) in the order chosen.
@@ -249,6 +261,10 @@ impl ProjectOrg {
     }
 
     pub fn set_color(&mut self, path: &str, key: Option<&str>) {
+        self.colored.retain(|p| p != path);
+        if key.is_some() {
+            self.colored.push(path.to_string());
+        }
         match key {
             Some(k) => {
                 self.colors.insert(path.to_string(), k.to_string());
@@ -263,6 +279,7 @@ impl ProjectOrg {
     pub fn forget(&mut self, path: &str) {
         self.move_to(path, Place::Loose);
         self.manual.retain(|p| p != path);
+        self.colored.retain(|p| p != path);
         self.colors.remove(path);
         self.icons.remove(path);
     }
@@ -272,6 +289,7 @@ impl ProjectOrg {
     pub fn restore(&mut self, path: &str, saved: &ProjectOrg) {
         put_back(&mut self.manual, path, &saved.manual);
         put_back(&mut self.pinned, path, &saved.pinned);
+        put_back(&mut self.colored, path, &saved.colored);
         for was in &saved.folders {
             if let Some(f) = self.folders.iter_mut().find(|f| f.id == was.id) {
                 put_back(&mut f.projects, path, &was.projects);
@@ -301,6 +319,7 @@ impl ProjectOrg {
             }
         };
         self.manual.iter_mut().for_each(swap);
+        self.colored.iter_mut().for_each(swap);
         self.pinned.iter_mut().for_each(swap);
         for f in &mut self.folders {
             f.projects.iter_mut().for_each(swap);
