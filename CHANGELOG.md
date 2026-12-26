@@ -6,34 +6,32 @@ on GitHub are its section below.
 
 ## [Unreleased]
 
+## [0.1.40] - 2026-12-26
+
 ### Added
 
-- **Agent Inbox** groups terminal agents and custom tasks across windows by status. Jump to a waiting pane, stop a running task or read and copy its latest answer or error. In #146.
-- **Custom agents.** Write a task before running it, inherit or override model and effort settings, test a role and schedule repeat requests. Drag local or global skills into terminal panes.
-- **Project shortcuts.** The optional left project switcher supports custom pictures, website icons and colored initials.
-- **Cross-platform Gemini Voice Dictation (macOS & Linux).** Opt-in in `Settings → Voice`: enter your own Gemini API key (always masked, stored encrypted locally with AES-256-GCM, or via `GEMINI_API_KEY`), stream real-time speech-to-text with `gemini-transcribe-live-1` (or batch cleanup via Gemini 2.5 Flash / Pro), trigger in-app with a single Left `⌘` tap on macOS (without Accessibility permissions) or `Ctrl+Alt+V` / single modifier tap on Linux, watch a live floating bottom pill with timer, waveform, and interim preview, and insert sanitized text straight into the active terminal without clobbering your clipboard or auto-running commands.
-- **Sessions left sidebar (`Git | Sessions`).** Switch the left sidebar between Git views and a calm, Grokbot-inspired live `Sessions` list showing every active terminal and coding agent with live status dots, search, timestamps, and bidirectional inline rename synced with terminal tabs. Plain non-git folders open straight to `Sessions`.
+- **Agent Inbox** groups agents and tasks across windows by status. Recognize agents by their Sessions portraits, jump to a pane that needs input, stop a task or copy its latest answer or error. In #146.
+- **Sessions** lists your terminals and coding agents in the left sidebar. Expand a group of split panes, filter by name and press Enter to open a match. Folders without a Git repository open directly in Sessions.
+- **Custom agents** let you test a role, choose a model and effort level, and run a task once or on a schedule. Drag a personal or shared skill into a terminal to use it there.
+- **Voice dictation** turns speech into terminal text with your own Gemini key. Enable Voice in Settings, then tap left Command on macOS or press Ctrl+Alt+V on Linux. Preview live text or transcribe after recording. You decide when to press Enter. In #178.
+- **Project shortcuts** let you switch projects from an optional side rail with custom pictures, website icons or colored initials.
 
 ### Changed
 
-- **Agent tasks** keep the last eight nonempty drafts in memory per sidebar when you go back. Reopen an agent to continue writing.
-- **Session search** opens the first match with Enter and clears the filter with Escape.
-- **Sessions sidebar.** Split terminals now share a collapsible frame, terminal numbers follow tab and pane order, and **+** sits beside the search icon. Only unread sessions and those needing input get an extra attention dot.
+- **Task drafts** stay in memory when you leave the editor. Each sidebar remembers up to eight recent drafts.
+- **History, diffs and file search** are more responsive in large repositories.
 
 ### Fixed
 
-- **Terminal links** now recognize Unicode filenames and local addresses like `localhost:3000`, and keep query parameters when a web address wraps onto an indented line. In #166.
-- **Terminal recovery** keeps answering color notification queries after the emulator resets. In #166.
-- **Session search** resets the scroll position and keyboard selection when you change the filter.
-- **Live dictation** now applies spoken corrections without repeating earlier sentences in the preview or the terminal.
-- **Voice dictation** offers the transcript for copying if the original terminal is no longer active, so a late response cannot go to another session.
-- **Sessions** keeps keyboard selection in view across grouped splits and shows the correct scheduling label while an agent runs.
-- **Custom agents.** Scheduled tasks stay outside shared skills and execute at most once per time slot across restarts. Reconfigure schedules from earlier previews. Stop a running request without losing the last answer. Saving role edits keeps the current task draft.
-- **Session status and project icons.** Early file updates no longer block later status reports. A late image download can no longer undo a newer icon choice or reset.
-
-- **Accidental tab switching during vertical terminal scroll.** Draining post-lift macOS momentum after vertical scroll locks prevents trailing lateral inertia from triggering phaseless immediate-commit tab/pane swipes; swipe capture now also steps aside for fullscreen/mouse-mode TUI apps and uses stricter lateral thresholds.
-- **Terminal tab and pane renaming (`⌘R`, `F2`, tab click + `↵`, `Esc`, persistence).** `⌘R` (and `F2` on Linux/Windows) now renames single-pane tabs and zoomed splits in addition to split panes, works from the focused tab strip and Sessions sidebar, clicking an already-active tab + pressing `↵` starts rename, `Esc` cancels cleanly, and custom names now persist to `terminals.json`.
-- **Pop-out terminal dock-back freeze and Linux horizontal mouse scroll.** Rebinding a docked-back terminal pane now respawns its PTY wake loop on the target window, pop-out detaches clean up find/rename/divider state, `TerminalPanel` joins leak tracking, `close_pane` purges removed group state, and zero-`dy` horizontal pixel scrolls no longer emit fake `WheelUp` reports on Linux/Windows.
+- **Live dictation** applies spoken corrections without repeating earlier sentences. If you switch terminals while waiting, you can copy the result without sending it to the wrong pane.
+- **Scheduled tasks** stay separate from shared skills and run at most once per time slot across restarts. If you used a preview build, set your schedules again.
+- **Agent tasks** keep the previous answer when stopped and preserve your draft when you edit a role.
+- **Session search** resets the selection when you change the filter. Escape clears the filter and keyboard navigation keeps the selected split in view.
+- **Terminal names** stay in sync between tabs and Sessions and survive restarts. Use Command+R on macOS or F2 on Linux to rename a tab or zoomed pane.
+- **Terminal links** recognize Unicode filenames and local servers such as `localhost:3000`, and preserve queries across wrapped lines. In #166.
+- **Terminal apps** receive mode and color replies again after a terminal reset. In #166.
+- **Pop-out terminals** keep updating when docked back into a window. Vertical scrolling on macOS is less likely to switch tabs, and horizontal scrolling on Linux no longer scrolls up.
+- **Session status and project icons** stay current when updates arrive out of order.
 
 ## [0.1.39] - 2026-12-18
 
@@ -1100,7 +1098,8 @@ with `.deb`, `.rpm` and AppImage builds for Linux.
   repository from the welcome screen.
 - Help → Show Logs and Copy Diagnostics for bug reports. No telemetry.
 
-[Unreleased]: https://github.com/emircan-sahin/gitviber/compare/v0.1.39...HEAD
+[Unreleased]: https://github.com/emircan-sahin/gitviber/compare/v0.1.40...HEAD
+[0.1.40]: https://github.com/emircan-sahin/gitviber/compare/v0.1.39...v0.1.40
 [0.1.39]: https://github.com/emircan-sahin/gitviber/compare/v0.1.38...v0.1.39
 [0.1.38]: https://github.com/emircan-sahin/gitviber/compare/v0.1.37...v0.1.38
 [0.1.37]: https://github.com/emircan-sahin/gitviber/compare/v0.1.36...v0.1.37
