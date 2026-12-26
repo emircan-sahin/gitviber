@@ -1612,8 +1612,8 @@ fn request_options(cx: &App) -> Result<(TranscribeOptions, Option<String>), (Str
         api_key,
         model: match s.voice_model {
             VoiceModelSetting::GeminiLive => VoiceModel::GeminiLiveTranscribe,
-            VoiceModelSetting::Gemini25Flash => VoiceModel::Gemini25Flash,
-            VoiceModelSetting::Gemini25Pro => VoiceModel::Gemini25Pro,
+            VoiceModelSetting::Flash => VoiceModel::Flash,
+            VoiceModelSetting::Pro => VoiceModel::Pro,
         },
         style: match s.voice_style {
             VoiceStyleSetting::Smart => TranscriptionStyle::Smart,

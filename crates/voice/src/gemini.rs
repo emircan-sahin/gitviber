@@ -2,7 +2,7 @@
 //! 1. **Gemini Live Transcribe (`gemini-transcribe-live-1`)** over WebSocket (`tungstenite` +
 //!    `rustls-tls-webpki-roots`), streaming 16 kHz mono PCM frames for low-latency live preview
 //!    and finalized transcripts.
-//! 2. **Gemini 2.5 Flash / Gemini 2.5 Pro** REST `generateContent` via `ureq` for batch cleanup
+//! 2. **Gemini Flash-Lite / Flash** REST `generateContent` via `ureq` for batch transcription
 //!    or automatic fallback if the live WebSocket cannot connect.
 
 use std::io::ErrorKind;
@@ -31,16 +31,17 @@ const REST_BASE: &str = "https://generativelanguage.googleapis.com/v1beta/models
 pub enum VoiceModel {
     #[default]
     GeminiLiveTranscribe,
-    Gemini25Flash,
-    Gemini25Pro,
+    Flash,
+    Pro,
 }
 
 impl VoiceModel {
     pub fn api_id(self) -> &'static str {
         match self {
             Self::GeminiLiveTranscribe => "gemini-transcribe-live-1",
-            Self::Gemini25Flash => "gemini-2.5-flash",
-            Self::Gemini25Pro => "gemini-2.5-pro",
+            // Google's named successors of the 2.5 pair, shut down on 2026-12-01.
+            Self::Flash => "gemini-3.5-flash-lite",
+            Self::Pro => "gemini-3.8-flash",
         }
     }
 
@@ -236,7 +237,7 @@ pub fn test_api_key(api_key: &str) -> Result<String, String> {
     }
 }
 
-/// Transcribes a complete 16 kHz mono PCM recording using Gemini 2.5 Flash or Pro REST API.
+/// Transcribes a complete 16 kHz mono PCM recording with a `generateContent` request.
 pub fn transcribe_batch_pcm(
     opts: &TranscribeOptions,
     pcm_le: &[u8],
@@ -246,7 +247,7 @@ pub fn transcribe_batch_pcm(
         return Ok(String::new());
     }
     let model = model_override.unwrap_or(match opts.model {
-        VoiceModel::GeminiLiveTranscribe => VoiceModel::Gemini25Flash,
+        VoiceModel::GeminiLiveTranscribe => VoiceModel::Flash,
         other => other,
     });
     let wav = encode_wav_16k_mono(pcm_le);
@@ -285,14 +286,8 @@ pub fn transcribe_batch_pcm(
         }
     }
 
-    let gen_config = if matches!(model, VoiceModel::Gemini25Flash) {
-        json!({
-            "temperature": 0.0,
-            "thinkingConfig": { "thinkingBudget": 0 }
-        })
-    } else {
-        json!({ "temperature": 0.0 })
-    };
+    // No `generationConfig`: thinking options differ by model and one it doesn't take is a
+    // refused request, and Gemini 3 wants the default temperature.
     let body = json!({
         "contents": [{
             "parts": [
@@ -304,12 +299,13 @@ pub fn transcribe_batch_pcm(
                     }
                 }
             ]
-        }],
-        "generationConfig": gen_config
+        }]
     });
 
     let agent = ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(45)))
+        // The body says why a request was refused.
+        .http_status_as_error(false)
         .build()
         .new_agent();
     let url = format!("{REST_BASE}/{}:generateContent", model.api_id());
@@ -317,21 +313,35 @@ pub fn transcribe_batch_pcm(
         .post(&url)
         .header("x-goog-api-key", opts.api_key.trim())
         .send_json(&body)
-        .map_err(|e| match e {
-            ureq::Error::StatusCode(401 | 403) => {
-                "Gemini API key was rejected (HTTP 401/403).".to_string()
-            }
-            ureq::Error::StatusCode(429) => {
-                "Gemini rate limit reached. Wait a moment and try again.".to_string()
-            }
-            ureq::Error::StatusCode(code) => format!("Gemini transcription failed (HTTP {code})."),
-            other => format!("Network error contacting Gemini: {other}"),
+        .map_err(|e| {
+            eprintln!("gitviber: voice: couldn't reach Gemini: {e}");
+            "Couldn't reach Gemini. Check your connection.".to_string()
         })?;
-    let val: Value = resp
-        .body_mut()
-        .read_json()
-        .map_err(|e| format!("Invalid JSON from Gemini: {e}"))?;
+    let status = resp.status().as_u16();
+    if status >= 400 {
+        let body = resp.body_mut().read_to_string().unwrap_or_default();
+        let detail: String = body.chars().take(500).collect();
+        eprintln!("gitviber: voice: Gemini answered {status}: {detail}");
+        return Err(batch_error(status, &body));
+    }
+    let val: Value = resp.body_mut().read_json().map_err(|e| {
+        eprintln!("gitviber: voice: unreadable Gemini answer: {e}");
+        "Gemini's answer couldn't be read.".to_string()
+    })?;
     Ok(extract_rest_transcript(&val))
+}
+
+/// What a refused batch request means to the user.
+fn batch_error(status: u16, body: &str) -> String {
+    match status {
+        // A malformed or unknown key is a 400, not a 401.
+        400 if body.contains("API_KEY") || body.contains("API key") => {
+            "Gemini rejected your API key.".into()
+        }
+        401 | 403 => "Gemini rejected your API key.".into(),
+        429 => "Gemini rate limit reached. Wait a moment and try again.".into(),
+        _ => format!("Gemini couldn't transcribe this (HTTP {status})."),
+    }
 }
 
 /// Extracts plain text from a Gemini `generateContent` JSON response.
@@ -932,6 +942,27 @@ mod tests {
             parse_live_message("not valid json {{{"),
             ParsedLiveMessage::default()
         );
+    }
+
+    #[test]
+    fn wav_header_is_valid_16khz_mono_pcm() {
+        let pcm = vec![0_u8; 3_200];
+        let wav = encode_wav_16k_mono(&pcm);
+        assert_eq!(&wav[0..4], b"RIFF");
+        assert_eq!(&wav[8..12], b"WAVE");
+        assert_eq!(wav.len(), 44 + 3_200);
+        assert_eq!(wav[24..28], 16_000_u32.to_le_bytes());
+        assert_eq!(wav[40..44], 3_200_u32.to_le_bytes());
+    }
+
+    #[test]
+    fn batch_requests_use_current_models_and_say_when_the_key_is_the_problem() {
+        assert_eq!(VoiceModel::Flash.api_id(), "gemini-3.5-flash-lite");
+        assert_eq!(VoiceModel::Pro.api_id(), "gemini-3.8-flash");
+        let bad_key = r#"{"error":{"code":400,"message":"API key not valid."}}"#;
+        assert!(batch_error(400, bad_key).contains("API key"));
+        assert!(batch_error(403, "").contains("API key"));
+        assert!(!batch_error(400, "bad audio").contains("API key"));
     }
 
     #[test]

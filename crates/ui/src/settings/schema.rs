@@ -161,8 +161,10 @@ string_enum!(
     /// Which Gemini model handles voice dictation.
     VoiceModelSetting {
         GeminiLive = "gemini-live",
-        Gemini25Flash = "gemini-2.5-flash",
-        Gemini25Pro = "gemini-2.5-pro",
+        // Stored as the models these choices began with; what they call now is the voice
+        // crate's to say.
+        Flash = "gemini-2.5-flash",
+        Pro = "gemini-2.5-pro",
     }
 );
 string_enum!(
@@ -1154,6 +1156,19 @@ mod voice_tests {
     use super::VoiceModifierSetting::{self as Key, *};
     use crate::Settings;
     use crate::keymap::IS_MAC;
+
+    #[test]
+    fn a_saved_model_choice_keeps_loading() {
+        use super::VoiceModelSetting;
+        for (stored, model) in [
+            ("gemini-live", VoiceModelSetting::GeminiLive),
+            ("gemini-2.5-flash", VoiceModelSetting::Flash),
+            ("gemini-2.5-pro", VoiceModelSetting::Pro),
+        ] {
+            assert_eq!(VoiceModelSetting::parse(stored), Some(model));
+            assert_eq!(model.as_str(), stored);
+        }
+    }
 
     #[test]
     fn trigger_and_cancel_are_never_the_same_after_loading() {

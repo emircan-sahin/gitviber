@@ -2,7 +2,7 @@
 //!
 //! - [`secret`]: AES-256-GCM encrypted API key storage + `GEMINI_API_KEY` env var fallback.
 //! - [`audio`]: `cpal` microphone capture with 16 kHz mono PCM software resampling & RMS metering.
-//! - [`gemini`]: Gemini Live streaming (`gemini-transcribe-live-1`) and Gemini 2.5 Flash/Pro REST.
+//! - [`gemini`]: Gemini Live streaming (`gemini-transcribe-live-1`) and batch `generateContent` REST.
 //! - [`hotkey`]: Debounced modifier-tap / hold state machine + macOS local `NSEvent` monitor.
 //! - [`session`]: Orchestrated [`VoiceSession`] with fallback and text sanitization.
 

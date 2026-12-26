@@ -250,12 +250,12 @@ fn run_session_worker(
             return;
         }
         choose_transcript(live, ws_dropped, &recording, |pcm| {
-            transcribe_batch_pcm(&opts, pcm, Some(VoiceModel::Gemini25Flash))
+            transcribe_batch_pcm(&opts, pcm, Some(VoiceModel::Flash))
         })
     } else if !recording.has_words() {
         Ok((String::new(), None))
     } else {
-        // Batch mode (Gemini 2.5 Flash or Gemini 2.5 Pro): transcribe once.
+        // Batch mode: transcribe once.
         let _ = ui_tx.send(VoiceEvent::Finalizing);
         transcribe_batch_pcm(&opts, &recording.pcm, None).map(|text| (text, None))
     };

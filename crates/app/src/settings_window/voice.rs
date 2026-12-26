@@ -42,13 +42,13 @@ pub fn page(win: &SettingsWindow, cx: &gpui_kit::App) -> Page {
                 t.modified,
                 "Key needed",
                 "Add a Gemini API key to start",
-                "Paste your key below — it stays encrypted locally and is always masked.",
+                "Paste your key below. It is saved on this computer and always masked.",
             )
         } else {
             let model = match s.voice_model {
                 VoiceModelSetting::GeminiLive => "Gemini Live streaming",
-                VoiceModelSetting::Gemini25Flash => "Gemini 2.5 Flash",
-                VoiceModelSetting::Gemini25Pro => "Gemini 2.5 Pro",
+                VoiceModelSetting::Flash => "Gemini 3.5 Flash-Lite",
+                VoiceModelSetting::Pro => "Gemini 3.8 Flash",
             };
             (
                 t.added,
@@ -291,8 +291,8 @@ pub fn page(win: &SettingsWindow, cx: &gpui_kit::App) -> Page {
             .into_any_element()
     })
     .description(
-        "Stored encrypted in GitViber's app data folder (never in settings.json, git repos, or \
-         logs). Always masked with dots.",
+        "Saved in GitViber's app data folder, not in settings.json, repositories or logs. It is \
+         encrypted, but what opens it sits beside it: anyone who can read your files can read it.",
     );
 
     let mut device_options = vec![(String::new(), "System Default".to_string())];
@@ -389,20 +389,20 @@ pub fn page(win: &SettingsWindow, cx: &gpui_kit::App) -> Page {
             key_row,
             choice(
                 "Gemini model",
-                "Gemini Live streams real-time preview while you speak. Flash and Pro transcribe \
-                 the whole recording once you stop.",
+                "Gemini Live shows the words while you speak. The other two transcribe the whole \
+                 recording once you stop.",
                 vec![
                     (
                         VoiceModelSetting::GeminiLive.as_str().into(),
                         "Gemini Live (Streaming)".into(),
                     ),
                     (
-                        VoiceModelSetting::Gemini25Flash.as_str().into(),
-                        "Gemini 2.5 Flash".into(),
+                        VoiceModelSetting::Flash.as_str().into(),
+                        "Gemini 3.5 Flash-Lite".into(),
                     ),
                     (
-                        VoiceModelSetting::Gemini25Pro.as_str().into(),
-                        "Gemini 2.5 Pro".into(),
+                        VoiceModelSetting::Pro.as_str().into(),
+                        "Gemini 3.8 Flash".into(),
                     ),
                 ],
                 |s| s.voice_model.as_str().to_string(),
