@@ -11,11 +11,16 @@ pub(super) struct Composer {
 #[derive(Default)]
 struct Job {
     slot: Option<(u64, u64)>,
-    worker: Option<Task<()>>,
+    worker: Option<RunningTask>,
     cancel: Arc<AtomicBool>,
     result: Option<Result<String, String>>,
     unread: bool,
     ended: f64,
+    scheduled: bool,
+}
+
+struct RunningTask {
+    _task: Task<()>,
     scheduled: bool,
 }
 
@@ -37,6 +42,12 @@ impl Schedule {
 }
 
 impl Job {
+    fn is_scheduled(&self) -> bool {
+        self.worker
+            .as_ref()
+            .map_or(self.scheduled, |run| run.scheduled)
+    }
+
     fn status(&self) -> String {
         if self.worker.is_some() {
             return if self.cancel.load(Ordering::Relaxed) {
@@ -107,7 +118,10 @@ fn run(skill: &Skill, task: String, slot: Option<(u64, u64)>, cx: &mut App) {
         .0
         .get_mut(&skill.name)
         .unwrap()
-        .worker = Some(worker);
+        .worker = Some(RunningTask {
+        _task: worker,
+        scheduled: slot.is_some(),
+    });
 }
 
 impl SessionsSidebar {
@@ -167,7 +181,7 @@ impl SessionsSidebar {
         let busy = job.is_some_and(|j| j.worker.is_some());
         let cancel = job.filter(|_| busy).map(|j| j.cancel.clone());
         let result = job.filter(|_| !busy).and_then(|j| j.result.clone());
-        let scheduled = job.is_some_and(|j| j.scheduled);
+        let scheduled = job.is_some_and(Job::is_scheduled);
         let status = job.map(Job::status).unwrap_or_default();
         let config = a.config(Settings::get(cx));
         let terminal = config
@@ -358,6 +372,23 @@ mod tests {
         assert_eq!(s.slot(1900), Some((100, 2)));
         assert_eq!(Schedule::default().slot(1000), None);
     }
+    #[test]
+    fn active_task_origin_overrides_the_previous_result_until_cancelled() {
+        for scheduled in [true, false] {
+            let mut job = Job {
+                scheduled: !scheduled,
+                worker: Some(RunningTask {
+                    _task: Task::ready(()),
+                    scheduled,
+                }),
+                ..Default::default()
+            };
+            assert_eq!(job.is_scheduled(), scheduled);
+            job.worker = None;
+            assert_eq!(job.is_scheduled(), !scheduled);
+        }
+    }
+
     #[test]
     fn reading_a_failure_does_not_turn_it_into_success() {
         let mut job = Job {

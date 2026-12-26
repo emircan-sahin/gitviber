@@ -184,10 +184,14 @@ impl SessionsSidebar {
 
     fn visible_sessions(&self, cx: &App) -> Vec<SessionEntry> {
         let mut rows = self.all_sessions(cx);
+        self.retain_visible(&mut rows, cx);
+        rows
+    }
+
+    fn retain_visible(&self, rows: &mut Vec<SessionEntry>, cx: &App) {
         if self.search.read(cx).value().trim().is_empty() {
             rows.retain(|r| r.group_len < 2 || !self.folded.contains(&r.group_id));
         }
-        rows
     }
     fn avatar_index(entry: &SessionEntry) -> usize {
         entry
@@ -302,7 +306,11 @@ impl SessionsSidebar {
         if !self.focus.is_focused(window) || e.keystroke.modifiers.modified() {
             return;
         }
-        let entries = self.visible_sessions(cx);
+        let mut entries = self.all_sessions(cx);
+        // The scroll container has one child per group, including folded groups.
+        let mut groups = entries.iter().map(|row| row.group_id).collect::<Vec<_>>();
+        groups.dedup();
+        self.retain_visible(&mut entries, cx);
         if entries.is_empty() {
             return;
         }
@@ -314,7 +322,9 @@ impl SessionsSidebar {
             gitviber_ui::widgets::list_step(&e.keystroke, at, entries.len(), Ends::Stop, false)
         {
             self.selected = Some(entries[to].pane_id);
-            self.scroll.scroll_to_item(to);
+            if let Some(index) = groups.iter().position(|id| *id == entries[to].group_id) {
+                self.scroll.scroll_to_item(index);
+            }
             cx.notify();
             cx.stop_propagation();
             return;
