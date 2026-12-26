@@ -46,7 +46,7 @@ pub struct Backup {
     pub version: String,
 }
 
-/// The backups as this launch left them, newest first.
+/// The backups that have settings to restore, as this launch left them, newest first.
 #[derive(Clone, Debug, Default)]
 pub struct Backups(pub Vec<Backup>);
 
@@ -64,7 +64,9 @@ pub fn on_launch(version: &str) -> Backups {
             eprintln!("gitviber: couldn't back up the settings: {err}");
         }
     }
-    Backups(list(&store::config_dir()))
+    let mut backups = list(&store::config_dir());
+    backups.retain(|b| b.dir.join("settings.json").is_file());
+    Backups(backups)
 }
 
 /// Backs up `config`'s files if `version` never ran on it; what was made, or None when there was

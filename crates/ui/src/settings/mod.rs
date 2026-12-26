@@ -101,6 +101,27 @@ impl Settings {
         }
     }
 
+    /// These with what `text`, a settings.json from an earlier version, says over them. A setting
+    /// the file lacks stays as it is, and so does what `reset` keeps.
+    pub fn restored(&self, text: &str) -> Result<Settings, String> {
+        let Ok(Value::Object(mut file)) = serde_json::from_str(text) else {
+            return Err("it isn't a settings file".into());
+        };
+        migrate::run(&mut file);
+        let mut map = self.to_map();
+        for (key, value) in file {
+            if let Some(now) = map.get_mut(&key) {
+                *now = value;
+            }
+        }
+        let mut out = Settings::read(&map);
+        out.normalize();
+        out.sign_off_repos = self.sign_off_repos.clone();
+        out.open_in_custom = self.open_in_custom.clone();
+        out.clone_parent = self.clone_parent.clone();
+        Ok(out)
+    }
+
     /// Moves the interface scale one step along UI_SCALES; 0 resets it.
     pub fn step_ui_scale(cx: &mut App, dir: i32) {
         Settings::update(cx, |s| s.ui_scale = step(UI_SCALES, s.ui_scale, dir, 1.0));

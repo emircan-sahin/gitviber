@@ -108,3 +108,25 @@ fn each_step_runs_once_and_keeps_what_is_there() {
     assert_eq!(file["keymapPreset"], was["keymapPreset"]);
     assert_eq!(file[migrate::KEY], migrate::VERSION);
 }
+
+#[test]
+fn a_backup_restores_what_it_says_and_leaves_the_rest() {
+    let now = Settings {
+        terminal_line_height: 1.0,
+        voice_enabled: true,
+        sign_off_repos: vec!["/r".into()],
+        reading_font_size: 18.,
+        ..Settings::default()
+    };
+    let old = now
+        .restored(
+            r#"{"terminalLineHeight": 1.2, "readingFontOffset": 3.0, "signOffRepos": [],
+            "theirs": 1}"#,
+        )
+        .unwrap();
+    assert_eq!(old.terminal_line_height, 1.2);
+    assert_eq!(old.reading_font_size, 22., "converted as a load would");
+    assert!(old.voice_enabled, "newer than the backup");
+    assert_eq!(old.sign_off_repos, ["/r"]);
+    assert!(now.restored("[]").is_err());
+}
