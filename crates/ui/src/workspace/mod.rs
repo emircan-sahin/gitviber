@@ -107,18 +107,21 @@ pub fn settle_edits(cx: &App) -> Option<SettleEdits> {
 pub struct Popouts {
     /// Whether one popped out of the project at this root has edits that closing it would lose;
     /// `SettleEdits` asks about them with the tabs.
-    pub edits: Rc<dyn Fn(&Path, &App) -> bool>,
+    pub edits: PopoutEdits,
     pub find: PopoutFind,
     /// The one under this key stands for another selection now (a page moved on, a file was
     /// renamed), as `Workspace::set_selection` and `rename_tab` do for a tab.
-    pub select: Rc<dyn Fn(&str, Option<&Path>, Selection, &mut App)>,
+    pub select: PopoutSelect,
     /// The workspace and the project's root a pop-out window came from; None for any other window.
     pub origin: PopoutOrigin,
 }
 
-pub type PopoutFind = Rc<dyn Fn(&str, Option<&Path>, &App) -> Option<(AnyWindowHandle, TabHandle)>>;
-pub type PopoutOrigin =
-    Rc<dyn Fn(AnyWindowHandle, &App) -> Option<(WeakEntity<Workspace>, Option<PathBuf>)>>;
+pub type PopoutEdits = Rc<dyn Fn(&Path, &App) -> bool>;
+pub type PopoutSelect = Rc<dyn Fn(&str, Option<&Path>, Selection, &mut App)>;
+pub type PoppedOut = (AnyWindowHandle, TabHandle);
+pub type PopoutFind = Rc<dyn Fn(&str, Option<&Path>, &App) -> Option<PoppedOut>>;
+pub type PoppedFrom = (WeakEntity<Workspace>, Option<PathBuf>);
+pub type PopoutOrigin = Rc<dyn Fn(AnyWindowHandle, &App) -> Option<PoppedFrom>>;
 
 #[derive(Default)]
 struct PopoutsGlobal(Option<Popouts>);
