@@ -170,8 +170,13 @@ fn snapshot_open(
                 v.spawn_session_for_snapshot(window, cx);
             });
             if let Some(panel) = gitviber_terminal::window_panel(window, cx, false) {
+                // Then one in a few other saved projects, for the list's project sections.
+                let saved = gitviber_ui::UiState::get(cx).recent_projects.clone();
                 panel.update(cx, |p, cx| {
-                    p.split(gitviber_terminal::layout::Dir::Row, None, window, cx)
+                    p.split(gitviber_terminal::layout::Dir::Row, None, window, cx);
+                    for path in saved.iter().skip(1).take(4) {
+                        p.open_terminal(path.into(), None, window, cx);
+                    }
                 });
             }
         }

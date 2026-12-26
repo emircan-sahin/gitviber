@@ -668,7 +668,8 @@ impl TerminalPanel {
                     .map(|s| s.view.read(cx).cwd().to_path_buf())
                     .unwrap_or_default();
                 let outside = self.outside.get(&gid);
-                let hue = self.tab_hue(&cwd, !outside.is_some_and(|o| o.linked), cx);
+                let colors = self.strip_look(Vec::new(), cx);
+                let hue = self.tab_hue(&cwd, !outside.is_some_and(|o| o.linked), &colors, cx);
                 let look =
                     crate::agent::most_urgent(g.panes.iter().map(|id| self.look_of_pane(*id)));
                 let look_text = look.map(|l| self.look_label(&g.panes, l));

@@ -853,6 +853,16 @@ impl TerminalPanel {
         }
     }
 
+    /// This panel's window in front, its terminals shown.
+    pub(super) fn show_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        window.activate_window();
+        if self.source_window.is_none()
+            && let Some(ws) = self.workspace()
+        {
+            ws.update(cx, |ws, cx| ws.set_open(Slot::Bottom, true, cx));
+        }
+    }
+
     /// A pane in view with the keys (a notification's, a session's, or one picked in the Agents
     /// menu): its tab, the panel open. The project stays: the tab shows whatever is open. So does
     /// the layout: from a zoomed pane this one shows zoomed too, and a tab's own zoom is never
@@ -861,12 +871,7 @@ impl TerminalPanel {
         if !self.panes.contains_key(&id) {
             return;
         }
-        window.activate_window();
-        if self.source_window.is_none()
-            && let Some(ws) = self.workspace()
-        {
-            ws.update(cx, |ws, cx| ws.set_open(Slot::Bottom, true, cx));
-        }
+        self.show_here(window, cx);
         let zoomed = self
             .active_group()
             .is_some_and(|g| g.zoomed && g.panes.len() > 1);

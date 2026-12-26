@@ -93,6 +93,14 @@ struct DetachedTerminal {
     core: Arc<Core>,
 }
 
+/// What the tab strip's labels and colors come from.
+struct StripLook {
+    listed: Vec<WorktreeInfo>,
+    /// The open project's worktrees' colors, and those the user picked.
+    hues: HashMap<String, Option<usize>>,
+    picked: std::collections::BTreeMap<String, String>,
+}
+
 /// A tab: one or more panes, split right and down.
 struct Group {
     id: u64,
@@ -482,6 +490,21 @@ pub fn inject_dictated_text(
         }
     });
     true
+}
+
+/// A new terminal in `dir`, another project's say, the window staying on its own.
+pub(super) fn open_session_in(dir: PathBuf, window: &mut Window, cx: &mut App) {
+    let Some(ws) = Workspace::for_window(window, cx) else {
+        return;
+    };
+    // Built before it's shown, so showing it doesn't open a terminal of its own too.
+    let Some(panel) = Workspace::ensure_panel(&ws, "terminal", window, cx)
+        .and_then(|p| p.view().downcast::<TerminalPanel>().ok())
+    else {
+        return;
+    };
+    ws.update(cx, |ws, cx| ws.set_open(Slot::Bottom, true, cx));
+    panel.update(cx, |p, cx| p.open_terminal(dir, None, window, cx));
 }
 
 /// Opens a fresh terminal session in `window`'s terminal panel without double-spawning when
@@ -1745,10 +1768,9 @@ impl TerminalPanel {
             .collect()
     }
 
-    /// A tab's color: its worktree's, as the picker shows it (picked, else its name's); a tab
-    /// in another repo's `main` worktree or outside any only one picked for its folder.
-    fn tab_hue(&self, cwd: &Path, main: bool, cx: &mut App) -> Option<gpui::Hsla> {
-        use gitviber_refs::worktrees::{hue_color, worktree_hue, worktree_hues};
+    /// What the tabs' labels and colors come from, read once for the whole strip.
+    fn strip_look(&self, listed: Vec<WorktreeInfo>, cx: &mut App) -> StripLook {
+        use gitviber_refs::worktrees::worktree_hues;
         let picked = gitviber_refs::store::colors(cx);
         let list: Vec<(String, bool)> = self
             .workspace()
@@ -1761,10 +1783,21 @@ impl TerminalPanel {
                     .collect()
             })
             .unwrap_or_default();
+        StripLook {
+            listed,
+            hues: worktree_hues(&list, &picked),
+            picked,
+        }
+    }
+
+    /// A tab's color: its worktree's, as the picker shows it (picked, else its name's); a tab
+    /// in another repo's `main` worktree or outside any only one picked for its folder.
+    fn tab_hue(&self, cwd: &Path, main: bool, look: &StripLook, cx: &App) -> Option<gpui::Hsla> {
+        use gitviber_refs::worktrees::{hue_color, worktree_hue};
         let key = cwd.to_string_lossy().into_owned();
-        let hue = match worktree_hues(&list, &picked).get(&key) {
+        let hue = match look.hues.get(&key) {
             Some(h) => *h,
-            None => worktree_hue(&key, main, &picked),
+            None => worktree_hue(&key, main, &look.picked),
         };
         let t = cx.try_global::<AppTheme>()?;
         hue.map(|h| hue_color(h, t.tint_l, t.tint_c, 1.))
@@ -2669,6 +2702,12 @@ impl TerminalPanel {
         for (tab, g) in self.tabs.groups.iter().enumerate() {
             let group_len = g.panes.len();
             let active_group = self.tabs.active == Some(g.id);
+            // A tab is one card: its first pane says which project it's listed under.
+            let tab_dir: Arc<Path> = g
+                .panes
+                .first()
+                .and_then(|id| self.panes.get(id))
+                .map_or_else(|| Path::new("").into(), |s| s.view.read(cx).cwd().into());
             for (pane, &pane_id) in g.panes.iter().enumerate() {
                 let Some(slot) = self.panes.get(&pane_id) else {
                     continue;
@@ -2748,6 +2787,8 @@ impl TerminalPanel {
                     look,
                     since: slot.since,
                     is_active: active_group && g.focused == pane_id,
+                    zoomed: group_len > 1 && g.zoomed && g.focused == pane_id,
+                    tab_dir: tab_dir.clone(),
                 });
             }
         }
@@ -2815,6 +2856,80 @@ impl TerminalPanel {
         cx: &mut Context<Self>,
     ) {
         self.kill(vec![pane_id], "this terminal", window, cx);
+    }
+
+    /// Splits the pane of a sidebar row, whichever tab it's in.
+    pub(super) fn split_from_sidebar(
+        &mut self,
+        pane_id: PaneId,
+        dir: Dir,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.reveal_pane(pane_id, window, cx);
+        self.split_running(dir, Some(pane_id), None, window, cx);
+    }
+
+    /// The row's pane alone in its tab, or, when it is already, all of them again.
+    pub(super) fn zoom_from_sidebar(
+        &mut self,
+        pane_id: PaneId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let on = !self
+            .tabs
+            .groups
+            .iter()
+            .any(|g| g.zoomed && g.focused == pane_id);
+        self.reveal_pane(pane_id, window, cx);
+        self.divider = None;
+        self.swipe.reset();
+        if let Some(g) = self
+            .tabs
+            .groups
+            .iter_mut()
+            .find(|g| g.panes.contains(&pane_id))
+        {
+            g.zoomed = on && g.panes.len() > 1;
+        }
+        cx.notify();
+    }
+
+    /// The row's pane out of its split, into a tab of its own.
+    pub(super) fn own_tab_from_sidebar(
+        &mut self,
+        pane_id: PaneId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_here(window, cx);
+        self.detach_pane_to_new_group(pane_id, window, cx);
+    }
+
+    /// A sidebar row dropped on another: its pane goes beside that one, in that one's tab. A row
+    /// of another window's panel stays where it is.
+    pub(super) fn drop_from_sidebar(
+        &mut self,
+        pane_id: PaneId,
+        onto: PaneId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let of = |id: PaneId| self.tabs.groups.iter().find(|g| g.panes.contains(&id));
+        let (Some(from), Some(to)) = (of(pane_id).map(|g| g.id), of(onto).map(|g| g.id)) else {
+            return;
+        };
+        if pane_id == onto {
+            return;
+        }
+        self.show_here(window, cx);
+        let target = reorder::PaneDropTarget::Pane(onto, layout::DropSide::Right);
+        if from == to {
+            self.move_pane_within_group_target(to, pane_id, target, window, cx);
+        } else {
+            self.move_pane_to_group_target(pane_id, to, Some(target), window, cx);
+        }
     }
 
     /// Opens a fresh terminal session from [`sessions_sidebar::SessionsSidebar`].
@@ -3038,6 +3153,7 @@ impl TerminalPanel {
         let active = self.tabs.active;
         let listed = self.repo_worktrees(cx);
         self.read_outside(&listed, cx);
+        let look = self.strip_look(listed, cx);
         let strip_focused = self.strip_focus.is_focused(window);
         if active != self.strip_shown {
             if let Some(at) = set_groups.iter().position(|(g, _)| Some(*g) == active) {
@@ -3103,7 +3219,7 @@ impl TerminalPanel {
             let active = Some(*gid) == active;
             let ring = active && strip_focused;
             let place = (at, set_groups.len());
-            tabs = tabs.child(self.render_tab(*gid, place, active, ring, &listed, cx));
+            tabs = tabs.child(self.render_tab(*gid, place, active, ring, &look, cx));
         }
         let group = self.active_group().map(|g| {
             (
@@ -3397,7 +3513,7 @@ impl TerminalPanel {
         (at, count): (usize, usize),
         active: bool,
         ring: bool,
-        listed: &[WorktreeInfo],
+        look: &StripLook,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = &self.theme;
@@ -3416,7 +3532,7 @@ impl TerminalPanel {
             .map(|s| s.view.read(cx).cwd().to_path_buf())
             .unwrap_or_default();
         let outside = self.outside.get(&gid);
-        let aside = match listed.iter().find(|w| w.path == cwd) {
+        let aside = match look.listed.iter().find(|w| w.path == cwd) {
             Some(w) => w.branch.clone(),
             None => {
                 let open = self.project_main(cx);
@@ -3429,7 +3545,7 @@ impl TerminalPanel {
             }
         };
         let here = cwd == self.root;
-        let hue = self.tab_hue(&cwd, !outside.is_some_and(|o| o.linked), cx);
+        let hue = self.tab_hue(&cwd, !outside.is_some_and(|o| o.linked), look, cx);
         let order = layout::pane_order(&g.layout);
         let look = crate::agent::most_urgent(g.panes.iter().map(|id| self.look_of_pane(*id)));
         let look_tip = look.map(|l| self.look_label(&g.panes, l));
