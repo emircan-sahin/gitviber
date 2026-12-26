@@ -180,6 +180,11 @@ pub struct Workspace {
 
 impl EventEmitter<WorkspaceEvent> for Workspace {}
 
+/// A left (Git) panel was asked for by a command, a link or a button: the view brings its
+/// sidebar to the Git side. A panel that only reads again doesn't say this.
+pub struct LeftPanelAsked;
+impl EventEmitter<LeftPanelAsked> for Workspace {}
+
 impl Workspace {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let state = UiState::get(cx);
@@ -1809,6 +1814,9 @@ impl Workspace {
             let side = self.side_mut(spec.slot);
             side.open = true;
             side.active = Some(spec.id);
+        }
+        if spec.slot == Slot::Left {
+            cx.emit(LeftPanelAsked);
         }
         self.changed(WorkspaceEvent::LayoutChanged, cx);
     }
