@@ -1,0 +1,6 @@
+# With debug info, macOS links debug builds against every object file, so rustc keeps them all and each
+# incremental build adds a new set: over 1 GB for one test binary. Panics keep their file and line.
+# In here too, because a debug setting in ~/.cargo/config.toml wins over Cargo.toml.
+# Line numbers in a backtrace when you need them: CARGO_PROFILE_DEV_DEBUG=line-tables-only cargo ...
+[profile.dev]
+debug = false
