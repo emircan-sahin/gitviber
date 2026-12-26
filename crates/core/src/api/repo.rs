@@ -183,27 +183,9 @@ pub fn set_repo_identity(core: &Core, name: Option<String>, email: Option<String
     })
 }
 
-#[derive(serde::Serialize)]
-pub struct ProjectInfo {
-    /// False once the folder was moved or deleted.
-    pub exists: bool,
-    /// owner/name of its GitHub origin
-    pub github: Option<String>,
-}
-
-/// For the projects list: which saved folders are still there, and where each lives on GitHub.
-pub fn project_info(_core: &Core, paths: Vec<String>) -> Res<Vec<ProjectInfo>> {
-    Ok(paths
-        .iter()
-        .map(|p| {
-            let path = Path::new(p);
-            let exists = path.is_dir();
-            ProjectInfo {
-                exists,
-                github: exists.then(|| github::origin_repo(path)).flatten(),
-            }
-        })
-        .collect())
+/// owner/name of a saved project's GitHub origin, for the projects list.
+pub fn project_github(_core: &Core, path: String) -> Option<String> {
+    github::origin_repo(Path::new(&path))
 }
 
 /// A folder outside the open repo, as a terminal tab there shows it.

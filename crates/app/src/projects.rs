@@ -8,6 +8,7 @@ mod icons;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gitviber_core::api;
 use gitviber_ui::actions::{project as project_cmds, terminal as term_cmds};
@@ -22,10 +23,10 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Global,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, PathPromptOptions,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div,
-    prelude::FluentBuilder as _, px, rems,
+    AnyElement, App, AppContext as _, AsyncApp, ClipboardItem, Context, Entity, FocusHandle,
+    Global, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
+    PathPromptOptions, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Task, Window, div, prelude::FluentBuilder as _, px, rems,
 };
 
 use crate::help::{open_url, toast};
@@ -38,17 +39,46 @@ struct Info {
 
 /// What each saved folder is now, asked when a list of them is drawn: the first time, after the
 /// list changed, and after a window came forward, so a moved folder shows up soon. Never while
-/// no list shows: each folder is a git call.
+/// no list shows.
+///
+/// Whether a folder is there is a `stat`; where it lives on GitHub is a git call, so that answer
+/// is kept and asked again only when old, however often the app comes forward.
 #[derive(Default)]
 struct Infos {
     by_path: HashMap<String, Info>,
     asked: Vec<String>,
+    /// When each folder's remote was last read.
+    remote_at: HashMap<String, Instant>,
     /// A window came forward since the last ask.
     stale: bool,
     _task: Option<Task<()>>,
 }
 
 impl Global for Infos {}
+
+/// How many folders are looked at at once: a dead network mount holds up its own lane only.
+const LANES: usize = 4;
+const REMOTE_AGE: Duration = Duration::from_secs(30 * 60);
+
+/// `paths` dealt into `LANES` lanes.
+fn lanes(paths: &[String]) -> Vec<Vec<String>> {
+    (0..LANES)
+        .map(|i| paths.iter().skip(i).step_by(LANES).cloned().collect())
+        .filter(|l: &Vec<String>| !l.is_empty())
+        .collect()
+}
+
+/// The folders whose remote hasn't been read, or was read long ago.
+fn remotes_due(paths: &[String], read: &HashMap<String, Instant>, now: Instant) -> Vec<String> {
+    paths
+        .iter()
+        .filter(|p| {
+            read.get(*p)
+                .is_none_or(|at| now.duration_since(*at) >= REMOTE_AGE)
+        })
+        .cloned()
+        .collect()
+}
 
 /// A window came forward: a folder moved meanwhile is asked about when a list is drawn next.
 pub fn mark_stale(cx: &mut App) {
@@ -60,40 +90,77 @@ fn refresh(force: bool, cx: &mut App) {
     if !gitviber_ui::has_core(cx) {
         return;
     }
-    let list = UiState::get(cx).recent_projects.clone();
-    let infos = cx.default_global::<Infos>();
-    if !force && !infos.stale && infos.asked == list {
+    // Compared before it's copied: this runs on every draw of a list.
+    let infos = cx.try_global::<Infos>();
+    let list = &UiState::get(cx).recent_projects;
+    if !force && infos.is_some_and(|i| !i.stale && i.asked == *list) {
         return;
     }
+    let list = list.clone();
+    let now = Instant::now();
+    let infos = cx.default_global::<Infos>();
     infos.stale = false;
     infos.asked = list.clone();
+    let due = remotes_due(&list, &infos.remote_at, now);
+    infos.remote_at.extend(due.iter().map(|p| (p.clone(), now)));
     let core = gitviber_ui::core(cx);
-    let asked = cx.background_spawn(async move {
-        let info = api::repo::project_info(&core, list.clone()).unwrap_or_default();
-        list.into_iter()
-            .zip(info)
-            .map(|(p, i)| {
-                (
-                    p,
-                    Info {
-                        exists: i.exists,
-                        github: i.github,
-                    },
-                )
-            })
-            .collect::<HashMap<_, _>>()
-    });
     let task = cx.spawn(async move |cx| {
-        let found = asked.await;
-        cx.update(|cx| {
-            let infos = cx.default_global::<Infos>();
-            if infos.by_path != found {
-                infos.by_path = found;
-                cx.refresh_windows();
+        let cx: &AsyncApp = cx;
+        let there = lanes(&list).into_iter().map(|lane| async move {
+            let found = cx
+                .background_spawn(async move {
+                    lane.into_iter()
+                        .map(|p| {
+                            let exists = std::path::Path::new(&p).is_dir();
+                            (p, exists)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            cx.update(|cx| {
+                note(cx, found, |info, exists| {
+                    info.exists = exists;
+                    if !exists {
+                        info.github = None;
+                    }
+                })
+            });
+        });
+        futures::future::join_all(there).await;
+        let remotes = lanes(&due).into_iter().map(|lane| {
+            let core = core.clone();
+            async move {
+                for path in lane {
+                    let (core, asked) = (core.clone(), path.clone());
+                    let github = cx
+                        .background_spawn(async move { api::repo::project_github(&core, asked) })
+                        .await;
+                    cx.update(|cx| note(cx, vec![(path, github)], |info, g| info.github = g));
+                }
             }
         });
+        futures::future::join_all(remotes).await;
     });
     cx.default_global::<Infos>()._task = Some(task);
+}
+
+/// Takes what was found into each folder's info, drawing again only if it changed.
+fn note<T>(cx: &mut App, found: Vec<(String, T)>, set: impl Fn(&mut Info, T)) {
+    let infos = cx.default_global::<Infos>();
+    let mut changed = false;
+    for (path, value) in found {
+        let was = infos.by_path.get(&path).cloned();
+        let mut info = was.clone().unwrap_or(Info {
+            exists: true,
+            github: None,
+        });
+        set(&mut info, value);
+        changed |= was.as_ref() != Some(&info);
+        infos.by_path.insert(path, info);
+    }
+    if changed {
+        cx.refresh_windows();
+    }
 }
 
 fn info(path: &str, cx: &App) -> Option<Info> {
@@ -710,6 +777,32 @@ mod tests {
     use gpui_kit::BorrowAppContext as _;
 
     use super::*;
+
+    #[test]
+    fn remotes_are_read_once_and_again_only_when_old() {
+        let list: Vec<String> = ["/a", "/b", "/c"].map(String::from).into();
+        let now = Instant::now();
+        let mut read = HashMap::new();
+        assert_eq!(remotes_due(&list, &read, now), list);
+        read.insert("/a".to_string(), now);
+        read.insert("/b".to_string(), now);
+        // Coming back to the app a minute later asks only about the new one.
+        let later = now + Duration::from_secs(60);
+        assert_eq!(remotes_due(&list, &read, later), ["/c"]);
+        assert_eq!(remotes_due(&list, &read, now + REMOTE_AGE), list);
+    }
+
+    #[test]
+    fn folders_are_dealt_into_a_few_lanes() {
+        let many: Vec<String> = (0..10).map(|i| format!("/p{i}")).collect();
+        let dealt = lanes(&many);
+        assert_eq!(dealt.len(), LANES);
+        let mut all: Vec<String> = dealt.concat();
+        all.sort();
+        assert_eq!(all, many);
+        assert_eq!(lanes(&many[..2]).len(), 2);
+        assert!(lanes(&[]).is_empty());
+    }
 
     #[test]
     fn gone_folders_sink() {
