@@ -23,6 +23,7 @@ on GitHub are its section below.
 
 ### Fixed
 
+- **Folders without Git** now list files reliably on first launch, even when several views open together.
 - **Live dictation** applies spoken corrections without repeating earlier sentences. If you switch terminals while waiting, you can copy the result without sending it to the wrong pane.
 - **Scheduled tasks** stay separate from shared skills and run at most once per time slot across restarts. If you used a preview build, set your schedules again.
 - **Agent tasks** keep the previous answer when stopped and preserve your draft when you edit a role.

@@ -446,6 +446,24 @@ fn two_files_of_the_working_tree_diff_against_each_other() {
 /// A plain folder has no HEAD: an image's before is the file itself, as its text diff's is, so
 /// it doesn't show as added.
 #[test]
+fn concurrent_plain_folder_reads_share_a_cold_cache() {
+    let sb = Sandbox::new("plaincache");
+    let dir = sb.path("empty.git");
+    let start = std::sync::Barrier::new(3);
+    std::thread::scope(|scope| {
+        for _ in 0..3 {
+            scope.spawn(|| {
+                start.wait();
+                crate::git::ensure_empty_repo(&dir).unwrap();
+                let bare =
+                    crate::git::run_text(&dir, &["rev-parse", "--is-bare-repository"]).unwrap();
+                assert_eq!(bare.trim(), "true");
+            });
+        }
+    });
+}
+
+#[test]
 fn a_plain_folders_image_is_its_own_before() {
     use std::sync::Arc;
     let sb = Sandbox::new("plainmedia");

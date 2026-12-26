@@ -137,11 +137,29 @@ fn empty_repo() -> Option<std::path::PathBuf> {
     let dir = crate::paths::cache_dir()
         .unwrap_or_else(std::env::temp_dir)
         .join("empty.git");
-    if !dir.join("HEAD").is_file() {
-        std::fs::create_dir_all(&dir).ok()?;
-        run(&dir, &["init", "--bare", "-q"]).ok()?;
-    }
+    ensure_empty_repo(&dir)?;
     Some(dir)
+}
+
+pub(crate) fn ensure_empty_repo(dir: &Path) -> Option<()> {
+    let head = dir.join("HEAD");
+    if head.is_file() {
+        return Some(());
+    }
+    // The first file listing starts three Git reads together. Other windows and
+    // processes share the same cache, so only one reader may initialize it.
+    std::fs::create_dir_all(dir).ok()?;
+    let guard = std::fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("init.lock"))
+        .ok()?;
+    guard.lock().ok()?;
+    if !head.is_file() {
+        run(dir, &["init", "--bare", "-q"]).ok()?;
+    }
+    Some(())
 }
 
 /// Generous: a cold cache on a big repo is slow. But one wedged read (fsmonitor, a network

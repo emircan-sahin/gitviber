@@ -250,6 +250,7 @@ reading.
   classic, or click **Sessions** at the top of the left sidebar; plain non-git folders default to
   it) to see every live terminal and running agent across windows with search, live status dots,
   timestamps, and bidirectional inline rename synced with terminal tabs.
+  File listing and search respect `.gitignore` even on the first launch in a plain folder.
   In search, Enter opens the first match. Escape clears the filter and returns keyboard focus
   to the session list. Changing the filter resets the selection and scroll position.
   Use **+** beside the search icon to start a session. Terminal 2.1 is the first pane of

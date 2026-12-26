@@ -60,7 +60,7 @@ Working with coding agents turns your workflow into orchestrating parallel runs,
 - **Instant worktree switching.** Every worktree in the top bar shows its change count, pull request, and CI check status. Spin one up from any branch, commit, issue, or PR — with `.env` copied via `.worktreeinclude` and your agent started automatically.
 - **Build your own agents.** Click an agent in Sessions to write a task, read the answer or start a separate terminal. Go back and reopen the agent to resume a recent draft. Follow your global model and effort settings or override them per agent. Test a task before scheduling it, stop a running request and keep scheduled task text separate from the shared skill.
 - **Switch projects from the left.** Turn on Projects in the sidebar under Appearance. Right-click a project to choose a picture or fetch its website icon. Missing images fall back to the project initial.
-- **Know who needs you.** Open **Agent Inbox** in the top bar to see terminal agents and custom tasks across windows. Jump to a waiting pane or read a scheduled task's latest result. Use **Sessions** to search, rename and navigate grouped terminal panes.
+- **Know who needs you.** Open **Agent Inbox** in the top bar to see terminal agents and custom tasks across windows. Jump to a waiting pane or read a scheduled task's latest result. Use **Sessions** to search, rename and navigate grouped terminal panes. Folders without Git open in Sessions with file browsing and search available from the first launch.
 - **Voice dictation (opt-in, macOS & Linux).** Add your own Gemini API key (masked and encrypted locally) in `Settings → Voice`, then tap Left `⌘` (or `Ctrl+Alt+V` on Linux) to dictate. Gemini Live detects your language by default. Smart mode lets you correct earlier words by voice. If you switch terminals, the transcript stays available to copy.
 - **Seamless session resume.** Quit with agents running and restored terminals bring back splits, scrollback, and the resume command for Claude Code, Codex, Antigravity CLI (`agy`), Gemini CLI, or opencode ready to go.
 - **Read long agent replies.** The terminal opens with JetBrains Mono Light at 14 pt, bold headings, Gruber Darker colors and smooth trackpad scrolling. Customize these in Settings → Terminal.
@@ -204,7 +204,7 @@ scripts/macos.sh build --host && scripts/macos.sh app && scripts/macos.sh sign
 
 ## Privacy
 
-No telemetry, no analytics, no account, and no API keys. GitViber talks only to your git remotes and GitHub (borrowing your existing `gh` or git credential in memory only — never written to disk or logs). Browser tabs keep isolated cookies, saved sessions are encrypted at rest with AES-256-GCM, and agent browser control is off until you turn it on. [Privacy details →](docs/PRIVACY.md)
+No telemetry, analytics or GitViber account. Git operations use your existing credentials. Optional voice dictation sends audio to Google using your own Gemini key. Agent tasks use your selected provider. Browser tabs keep isolated cookies, saved sessions are encrypted at rest with AES-256-GCM, and agent browser control is off until you turn it on. [Privacy details →](docs/PRIVACY.md)
 
 ## FAQ
 
