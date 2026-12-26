@@ -391,7 +391,6 @@ pub(crate) fn import_legacy(cx: &mut App) {
     let tabs = gitviber_ui::legacy::value("gitviber.terminals").map(|v| {
         let dir = history_dir();
         from_legacy(&v, &mut |name, text| {
-            let _ = std::fs::create_dir_all(&dir);
             let _ = write_atomic(&dir.join(name), text);
         })
     });
@@ -555,7 +554,6 @@ impl TerminalPanel {
             // The alt screen shows: what was saved before it stands.
             let Some(text) = text else { continue };
             let name = slot.history_file.get_or_insert_with(new_file_name).clone();
-            let _ = std::fs::create_dir_all(&dir);
             if all {
                 let _ = write_atomic(&dir.join(&name), &text);
             } else {
