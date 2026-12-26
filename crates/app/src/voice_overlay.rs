@@ -3,22 +3,20 @@
 //! putting the text where the caret was: a text field, else the terminal.
 
 #[cfg(target_os = "macos")]
-use std::sync::{Arc, mpsc};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use gitviber_ui::keymap::IS_MAC;
 use gitviber_ui::memory::Live;
-use gitviber_ui::settings::{
-    VoiceModelSetting, VoiceModifierSetting, VoiceStyleSetting, VoiceTriggerSetting,
-};
+use gitviber_ui::settings::{VoiceModifierSetting, VoiceStyleSetting, VoiceTriggerSetting};
 use gitviber_ui::widgets::{Keycaps, Pressable as _, field_name, single_line};
 use gitviber_ui::{ActiveAppTheme as _, Settings, store};
 #[cfg(target_os = "macos")]
 use gitviber_voice::LocalKeyEvent;
 use gitviber_voice::{
     DEFAULT_MAX_DURATION, HotkeyAction, MicPermission, ModifierKey, ModifierTapMachine,
-    TranscribeOptions, TranscriptionStyle, TriggerMode, VoiceEvent, VoiceModel, VoiceSession,
-    load_api_key, mic_permission, sanitize_for_field, sanitize_for_terminal,
+    TranscribeOptions, TranscriptionStyle, TriggerMode, VoiceEvent, VoiceSession, load_api_key,
+    mic_permission, sanitize_for_field, sanitize_for_terminal,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -51,8 +49,10 @@ const PREVIEW_LINE_REMS: f32 = PREVIEW_TEXT_REMS * 1.45;
 const PREVIEW_FILLS_AT: usize = 80;
 /// The pill keeps this width while dictating, so it never moves as its words change.
 const PILL_WIDTH: f32 = 460.;
-/// How long a cancel can be taken back.
-const UNDO_FOR: Duration = Duration::from_secs(4);
+/// Cancelling more speech than this can be taken back, for `UNDO_FOR`: the cancel key sits
+/// beside the talk key, and one wrong tap must not lose minutes of it.
+const UNDO_AFTER: Duration = Duration::from_secs(5);
+const UNDO_FOR: Duration = Duration::from_secs(6);
 
 /// Where a dictation's text goes, chosen as it starts.
 enum Target {
@@ -100,17 +100,23 @@ enum Phase {
         interim: String,
         transcript: String,
     },
+    /// Stopped, the words still on their way: the preview keeps its draft until the final
+    /// text takes its place.
     Finalizing {
         started: Instant,
-        preview: String,
+        /// How long was recorded.
+        recorded: Duration,
+        transcript: String,
+        interim: String,
     },
     Inserted {
         preview: String,
         until: Instant,
     },
-    /// Just cancelled: what had been heard, kept for one Undo and then dropped.
+    /// A long dictation just cancelled: its session is held, to be finished by Undo.
     Cancelled {
-        heard: String,
+        transcript: String,
+        interim: String,
     },
     /// The dictation had no words: said briefly, so it doesn't just vanish.
     Silent {
@@ -124,18 +130,7 @@ enum Phase {
     Error {
         message: String,
         open_settings: bool,
-        retry: Retry,
     },
-}
-
-/// What Try Again does on an error.
-#[derive(Clone)]
-enum Retry {
-    No,
-    /// Record anew.
-    Record,
-    /// Send a recording that didn't go through once more.
-    Send(Arc<Vec<u8>>),
 }
 
 /// Manages active voice dictation, in-app modifier-tap recognition, and the floating bottom pill.
@@ -146,8 +141,6 @@ pub struct VoiceOverlay {
     /// What had focus at the start, until the first poll looks for its text field again: one
     /// focused again just before (the command palette closing) hasn't been drawn yet.
     unsettled: Option<FocusHandle>,
-    /// The recording being sent again: a cancel then must not lose it.
-    sending: Option<Arc<Vec<u8>>>,
     tap: ModifierTapMachine,
     cancel_tap: ModifierTapMachine,
     /// Polls active recording events at ~30 Hz (None while idle).
@@ -176,7 +169,6 @@ impl VoiceOverlay {
             session: None,
             target: Target::Copy,
             unsettled: None,
-            sending: None,
             tap: ModifierTapMachine::new(),
             cancel_tap: ModifierTapMachine::new(),
             poll_task: None,
@@ -199,9 +191,7 @@ impl VoiceOverlay {
         #[cfg(target_os = "macos")]
         {
             let s = Settings::get(cx);
-            let want = s.voice_enabled
-                && (modifier_from_setting(s.voice_modifier).is_some()
-                    || modifier_from_setting(s.voice_cancel_modifier).is_some());
+            let want = s.voice_enabled;
             // Tests feed `handle_local_events` themselves: AppKit monitors are main-thread only.
             if want && self._monitor.is_none() && !cfg!(test) {
                 let (tx, rx) = mpsc::sync_channel::<LocalKeyEvent>(64);
@@ -257,8 +247,8 @@ impl VoiceOverlay {
     }
 
     /// True while Escape should cancel or dismiss the overlay. Intentionally `false` during the
-    /// brief `Inserted` and `Cancelled` notes, so Vim/shell Escape keys are never swallowed right
-    /// after dictation.
+    /// brief `Inserted`, `Cancelled` and "No speech heard" notes, so Vim/shell Escape keys are
+    /// never swallowed right after dictation.
     pub fn is_cancellable(&self) -> bool {
         !matches!(
             self.phase,
@@ -305,7 +295,9 @@ impl VoiceOverlay {
             "finishing" => {
                 self.phase = Phase::Finalizing {
                     started,
-                    preview: format!("{SETTLED} {INTERIM}"),
+                    recorded: Duration::from_secs(14),
+                    transcript: SETTLED.into(),
+                    interim: INTERIM.into(),
                 };
             }
             "error" => {
@@ -314,7 +306,6 @@ impl VoiceOverlay {
                         connection."
                         .into(),
                     open_settings: false,
-                    retry: Retry::Send(Arc::new(Vec::new())),
                 };
             }
             _ => {
@@ -483,7 +474,7 @@ impl VoiceOverlay {
             return;
         }
         let trigger = modifier_from_setting(s.voice_modifier);
-        let cancel = modifier_from_setting(s.voice_cancel_modifier);
+        let cancel = cancel_modifier(s.voice_modifier).and_then(modifier_from_setting);
         let mode = trigger_from_setting(s.voice_trigger);
         let now = Instant::now();
         if let Some(cancel) = cancel {
@@ -554,7 +545,7 @@ impl VoiceOverlay {
             return;
         }
         let trigger = modifier_from_setting(s.voice_modifier);
-        let cancel = modifier_from_setting(s.voice_cancel_modifier);
+        let cancel = cancel_modifier(s.voice_modifier).and_then(modifier_from_setting);
         let mode = trigger_from_setting(s.voice_trigger);
         for ev in events {
             match ev {
@@ -627,14 +618,15 @@ impl VoiceOverlay {
 
     /// Starts a new dictation session after checking API key and microphone permission.
     pub fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sending = None;
+        // A cancelled dictation still waiting for Undo ends here.
+        self.session = None;
+        self.poll_task = None;
         let (opts, preferred_device) = match request_options(cx) {
             Ok(request) => request,
             Err((message, open_settings)) => {
                 self.phase = Phase::Error {
                     message,
                     open_settings,
-                    retry: Retry::No,
                 };
                 cx.notify();
                 return;
@@ -654,107 +646,145 @@ impl VoiceOverlay {
         cx.notify();
     }
 
-    /// Sends a recording that failed to go through again, to the same target.
-    fn send_again(&mut self, pcm: Arc<Vec<u8>>, window: &mut Window, cx: &mut Context<Self>) {
-        let opts = match request_options(cx) {
-            Ok((opts, _)) => opts,
-            Err((message, open_settings)) => {
-                self.phase = Phase::Error {
-                    message,
-                    open_settings,
-                    retry: Retry::Send(pcm),
-                };
-                cx.notify();
-                return;
-            }
-        };
-        self.sending = Some(pcm.clone());
-        self.session = Some(VoiceSession::retry(opts, pcm));
-        self.phase = Phase::Finalizing {
-            started: Instant::now(),
-            preview: String::new(),
-        };
-        self.start_polling(window, cx);
-        cx.notify();
-    }
-
     pub fn stop_and_commit(&mut self, cx: &mut Context<Self>) {
         if let Some(session) = &self.session {
             session.stop_and_commit();
         }
-        let (started, preview) = match &self.phase {
-            Phase::Connecting { started } => (*started, String::new()),
+        if self.finalize() {
+            cx.notify();
+        }
+    }
+
+    /// The preview as it is, under "Polishing…". False when nothing was being recorded.
+    fn finalize(&mut self) -> bool {
+        self.phase = match &mut self.phase {
+            Phase::Connecting { started } => Phase::Finalizing {
+                started: *started,
+                recorded: started.elapsed(),
+                transcript: String::new(),
+                interim: String::new(),
+            },
             Phase::Listening {
                 started,
                 interim,
                 transcript,
                 ..
-            } => {
-                let mut combined = transcript.clone();
-                if !interim.is_empty() {
-                    if !combined.is_empty() {
-                        combined.push(' ');
-                    }
-                    combined.push_str(interim);
-                }
-                (*started, combined)
-            }
-            _ => return,
+            } => Phase::Finalizing {
+                started: *started,
+                recorded: started.elapsed(),
+                transcript: std::mem::take(transcript),
+                interim: std::mem::take(interim),
+            },
+            _ => return false,
         };
-        self.phase = Phase::Finalizing { started, preview };
+        true
+    }
+
+    /// A newer guess at the words not yet final.
+    fn show_interim(&mut self, text: String) {
+        if let Phase::Listening { interim, .. } | Phase::Finalizing { interim, .. } =
+            &mut self.phase
+        {
+            *interim = text;
+        }
+    }
+
+    /// The final text so far, in the draft's place.
+    fn show_final(&mut self, text: String) {
+        if let Phase::Listening {
+            interim,
+            transcript,
+            ..
+        }
+        | Phase::Finalizing {
+            interim,
+            transcript,
+            ..
+        } = &mut self.phase
+            && !text.is_empty()
+        {
+            *transcript = text;
+            interim.clear();
+        }
+    }
+
+    /// Cancels an active dictation, or dismisses what is shown. A long one is held for Undo.
+    pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        let long = match &self.phase {
+            Phase::Listening { started, .. } => started.elapsed() > UNDO_AFTER,
+            Phase::Finalizing { recorded, .. } => *recorded > UNDO_AFTER,
+            _ => false,
+        };
+        if long {
+            self.hold(cx);
+        } else {
+            self.discard(cx);
+        }
+    }
+
+    /// Stops the microphone and keeps the dictation for `UNDO_FOR`.
+    fn hold(&mut self, cx: &mut Context<Self>) {
+        self.finalize();
+        let Phase::Finalizing {
+            transcript,
+            interim,
+            ..
+        } = &mut self.phase
+        else {
+            return;
+        };
+        let (transcript, interim) = (std::mem::take(transcript), std::mem::take(interim));
+        if let Some(session) = &self.session {
+            session.hold();
+        }
+        self.phase = Phase::Cancelled {
+            transcript,
+            interim,
+        };
+        // In the polling's place: what the session says waits for Undo.
+        self.poll_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(UNDO_FOR).await;
+            let _ = this.update(cx, |this, cx| {
+                if matches!(this.phase, Phase::Cancelled { .. }) {
+                    this.discard(cx);
+                }
+            });
+        }));
         cx.notify();
     }
 
-    /// Drops an active dictation, with `UNDO_FOR` to get the words back; else dismisses.
-    pub fn cancel(&mut self, cx: &mut Context<Self>) {
+    /// Drops the dictation and its audio.
+    fn discard(&mut self, cx: &mut Context<Self>) {
         if let Some(session) = self.session.take() {
             session.cancel();
         }
         self.poll_task = None;
-        if let Some(pcm) = self.sending.take() {
-            self.phase = Phase::Error {
-                message: "Stopped. Your recording is still here.".into(),
-                open_settings: false,
-                retry: Retry::Send(pcm),
-            };
-            cx.notify();
-            return;
-        }
-        let heard = match &self.phase {
-            Phase::Connecting { .. } => Some(String::new()),
-            Phase::Listening {
-                interim,
-                transcript,
-                ..
-            } => Some(format!("{transcript} {interim}").trim().to_string()),
-            Phase::Finalizing { preview, .. } => Some(preview.clone()),
-            _ => None,
-        };
-        self.phase = match heard {
-            Some(heard) => {
-                self.poll_task = Some(cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(UNDO_FOR).await;
-                    let _ = this.update(cx, |this, cx| {
-                        if matches!(this.phase, Phase::Cancelled { .. }) {
-                            this.phase = Phase::Idle;
-                            cx.notify();
-                        }
-                    });
-                }));
-                Phase::Cancelled { heard }
-            }
-            None => Phase::Idle,
-        };
+        self.phase = Phase::Idle;
         cx.notify();
     }
 
-    fn undo_cancel(&mut self, cx: &mut Context<Self>) {
-        if let Phase::Cancelled { heard } = &self.phase {
-            let heard = heard.clone();
-            self.poll_task = None;
-            self.offer(&heard, None);
-            cx.notify();
+    /// Finishes a cancelled dictation as if Stop had been pressed, into the same target.
+    fn undo_cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Phase::Cancelled {
+            transcript,
+            interim,
+        } = &mut self.phase
+        else {
+            return;
+        };
+        let (transcript, interim) = (std::mem::take(transcript), std::mem::take(interim));
+        if let Some(session) = &self.session {
+            session.resume();
         }
+        self.phase = Phase::Finalizing {
+            started: Instant::now(),
+            // Long enough that cancelling it again can be undone too.
+            recorded: UNDO_AFTER * 2,
+            transcript,
+            interim,
+        };
+        self.start_polling(window, cx);
+        cx.notify();
     }
 
     fn start_polling(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -805,46 +835,16 @@ impl VoiceOverlay {
                         levels[BAR_COUNT - 1] = rms.clamp(0.08, 1.0);
                     }
                 }
-                VoiceEvent::Interim(text) => {
-                    if let Phase::Listening { interim, .. } = &mut self.phase {
-                        *interim = text;
-                    }
-                }
-                VoiceEvent::Transcript(text) => {
-                    if let Phase::Listening {
-                        interim,
-                        transcript,
-                        ..
-                    } = &mut self.phase
-                    {
-                        *transcript = text;
-                        interim.clear();
-                    }
-                }
+                VoiceEvent::Interim(text) => self.show_interim(text),
+                VoiceEvent::Transcript(text) => self.show_final(text),
                 VoiceEvent::Finalizing => {
-                    if let Phase::Listening {
-                        started,
-                        interim,
-                        transcript,
-                        ..
-                    } = &self.phase
-                    {
-                        let mut preview = transcript.clone();
-                        if !interim.is_empty() {
-                            if !preview.is_empty() {
-                                preview.push(' ');
-                            }
-                            preview.push_str(interim);
-                        }
-                        self.phase = Phase::Finalizing {
-                            started: *started,
-                            preview,
-                        };
+                    // Stopped by the recorder itself: the length cap or a lost microphone.
+                    if matches!(self.phase, Phase::Listening { .. }) {
+                        self.finalize();
                     }
                 }
                 VoiceEvent::Finished(raw_text) => {
                     self.session = None;
-                    self.sending = None;
                     if !self.deliver(&raw_text, window, cx) {
                         cx.notify();
                         return false;
@@ -852,7 +852,6 @@ impl VoiceOverlay {
                 }
                 VoiceEvent::Salvaged { text, warning } => {
                     self.session = None;
-                    self.sending = None;
                     self.offer(&text, Some(warning));
                     cx.notify();
                     return false;
@@ -865,27 +864,10 @@ impl VoiceOverlay {
                 }
                 VoiceEvent::Error(message) => {
                     self.session = None;
-                    self.sending = None;
-                    let open_settings = message.contains("API key");
+                    let open_settings = message.contains("API key") || message.contains("401");
                     self.phase = Phase::Error {
                         message,
                         open_settings,
-                        retry: if open_settings {
-                            Retry::No
-                        } else {
-                            Retry::Record
-                        },
-                    };
-                    cx.notify();
-                    return false;
-                }
-                VoiceEvent::Untranscribed { message, pcm } => {
-                    self.session = None;
-                    self.sending = None;
-                    self.phase = Phase::Error {
-                        open_settings: message.contains("API key"),
-                        message,
-                        retry: Retry::Send(pcm),
                     };
                     cx.notify();
                     return false;
@@ -988,7 +970,7 @@ impl Render for VoiceOverlay {
         let reduce_motion = cx.reduce_motion();
         let room = window.viewport_size().width - t.scaled(48.);
         let width = t.scaled(PREVIEW_WIDTH).min(room);
-        let cancel_key = Settings::get(cx).voice_cancel_modifier;
+        let cancel_key = cancel_modifier(Settings::get(cx).voice_modifier);
         // Where the text will go matters only while it is on its way.
         let target = self.is_active().then(|| self.destination(window, cx));
 
@@ -1021,11 +1003,17 @@ impl Render for VoiceOverlay {
                     .child(cancel_button(cancel_key, cx))
                     .into_any_element(),
             ),
-            Phase::Finalizing { started, preview } => (
-                (!preview.is_empty()).then(|| live_preview(preview, "", false, width, cx)),
+            Phase::Finalizing {
+                started,
+                transcript,
+                interim,
+                ..
+            } => (
+                (!transcript.is_empty() || !interim.is_empty())
+                    .then(|| live_preview(transcript, interim, false, width, cx)),
                 active_row()
                     .child(glow_dot(t.muted_foreground, cx))
-                    .child(status_word("Finishing…", cx))
+                    .child(status_word("Polishing…", cx))
                     .child(timer_label(*started, cx))
                     .children(target.map(|to| destination_label(to, cx)))
                     .child(cancel_button(cancel_key, cx))
@@ -1069,26 +1057,25 @@ impl Render for VoiceOverlay {
                     .child("No speech heard")
                     .into_any_element(),
             ),
-            Phase::Cancelled { heard } => (
+            Phase::Cancelled { .. } => (
                 None,
                 h_flex()
                     .items_center()
                     .gap_2()
                     .text_size(rems(BODY_REMS))
                     .text_color(t.muted_foreground)
-                    .child("Dictation cancelled")
-                    .when(!heard.is_empty(), |d| {
-                        d.child("·").child(
-                            Button::new("voice-undo")
-                                .ghost()
-                                .xsmall()
-                                .label("Undo")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.undo_cancel(cx);
-                                })),
-                        )
-                    })
+                    .child("Cancelled")
+                    .child("·")
+                    .child(
+                        Button::new("voice-undo")
+                            .ghost()
+                            .xsmall()
+                            .label("Undo")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.undo_cancel(window, cx);
+                            })),
+                    )
                     .into_any_element(),
             ),
             Phase::TranscriptReady { text, warning } => {
@@ -1136,10 +1123,8 @@ impl Render for VoiceOverlay {
             Phase::Error {
                 message,
                 open_settings,
-                retry,
             } => {
                 let show_settings = *open_settings;
-                let retry = retry.clone();
                 (
                     None,
                     h_flex()
@@ -1180,21 +1165,6 @@ impl Render for VoiceOverlay {
                                         this.phase = Phase::Idle;
                                         settings_window::open(Some(Section::Voice), cx);
                                         cx.notify();
-                                    })),
-                            )
-                        })
-                        .when(!matches!(retry, Retry::No), |d| {
-                            d.child(
-                                Button::new("voice-try-again")
-                                    .primary()
-                                    .xsmall()
-                                    .label("Try Again")
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        cx.stop_propagation();
-                                        match retry.clone() {
-                                            Retry::Send(pcm) => this.send_again(pcm, window, cx),
-                                            _ => this.start(window, cx),
-                                        }
                                     })),
                             )
                         })
@@ -1514,9 +1484,9 @@ fn stop_button(cx: &mut Context<VoiceOverlay>) -> AnyElement {
 }
 
 /// "Cancel", with the key that does the same on its cap.
-fn cancel_button(key: VoiceModifierSetting, cx: &mut Context<VoiceOverlay>) -> AnyElement {
+fn cancel_button(key: Option<VoiceModifierSetting>, cx: &mut Context<VoiceOverlay>) -> AnyElement {
     let t = cx.app_theme().clone();
-    let (cap, hint): (&str, SharedString) = match modifier_label(key) {
+    let (cap, hint): (&str, SharedString) = match key.and_then(modifier_label) {
         Some(name) => (
             // The symbol alone on the cap; the side is in the tooltip.
             name.rsplit(' ').next().unwrap_or(name),
@@ -1610,11 +1580,6 @@ fn request_options(cx: &App) -> Result<(TranscribeOptions, Option<String>), (Str
         .collect();
     let opts = TranscribeOptions {
         api_key,
-        model: match s.voice_model {
-            VoiceModelSetting::GeminiLive => VoiceModel::GeminiLiveTranscribe,
-            VoiceModelSetting::Flash => VoiceModel::Flash,
-            VoiceModelSetting::Pro => VoiceModel::Pro,
-        },
         style: match s.voice_style {
             VoiceStyleSetting::Smart => TranscriptionStyle::Smart,
             VoiceStyleSetting::Verbatim => TranscriptionStyle::Verbatim,
@@ -1638,6 +1603,17 @@ pub(crate) fn modifier_label(setting: VoiceModifierSetting) -> Option<&'static s
         (false, Key::LeftOption | Key::RightOption) => "Alt",
         (false, Key::LeftCommand | Key::RightCommand) => "Super",
     })
+}
+
+/// The key a clean tap of cancels with: right Option, or the left one when the right one talks.
+/// Linux can't tell the two apart, so it has none when Alt talks.
+pub(crate) fn cancel_modifier(trigger: VoiceModifierSetting) -> Option<VoiceModifierSetting> {
+    use VoiceModifierSetting as Key;
+    match trigger {
+        Key::LeftOption | Key::RightOption if !IS_MAC => None,
+        Key::RightOption => Some(Key::LeftOption),
+        _ => Some(Key::RightOption),
+    }
 }
 
 fn capture_target(window: &mut Window, cx: &mut App) -> Target {
@@ -2048,31 +2024,91 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn a_cancel_can_be_undone_for_four_seconds(cx: &mut TestAppContext) {
+    fn a_short_cancel_vanishes_and_a_long_one_can_be_undone(cx: &mut TestAppContext) {
         let (host, cx) = open(cx);
         let v = voice(&host, cx);
-        let cancel = |cx: &mut VisualTestContext| {
+        let idle =
+            |cx: &mut VisualTestContext| v.read_with(cx, |v, _| matches!(v.phase, Phase::Idle));
+        listen(&v, "Bir.", "iki", cx);
+        v.update(cx, |v, cx| v.cancel(cx));
+        cx.run_until_parked();
+        assert!(idle(cx));
+        assert!(cx.debug_bounds("voice-pill").is_none());
+
+        let cancel_long = |cx: &mut VisualTestContext| {
             listen(&v, "Bir.", "iki", cx);
-            v.update(cx, |v, cx| v.cancel(cx));
+            v.update(cx, |v, cx| {
+                if let Phase::Listening { started, .. } = &mut v.phase {
+                    *started -= UNDO_AFTER;
+                }
+                v.cancel(cx);
+            });
             cx.run_until_parked();
+            // Nothing is being recorded, and Esc is the terminal's again.
+            assert!(v.read_with(cx, |v, _| !v.is_active() && !v.is_cancellable()));
         };
-        let heard = |cx: &mut VisualTestContext| {
+        cancel_long(cx);
+        v.update_in(cx, |v, window, cx| v.undo_cancel(window, cx));
+        v.read_with(cx, |v, _| {
+            assert!(matches!(
+                &v.phase,
+                Phase::Finalizing { transcript, interim, .. }
+                    if transcript == "Bir." && interim == "iki"
+            ));
+        });
+        // Cancelled once more while polishing: still not lost, for six seconds.
+        v.update(cx, |v, cx| v.cancel(cx));
+        cx.executor()
+            .advance_clock(UNDO_FOR - Duration::from_millis(100));
+        cx.run_until_parked();
+        assert!(!idle(cx));
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.run_until_parked();
+        assert!(idle(cx));
+    }
+
+    #[test]
+    fn the_cancel_key_is_never_the_one_that_talks() {
+        use VoiceModifierSetting as Key;
+        for trigger in [
+            Key::Off,
+            Key::LeftCommand,
+            Key::RightCommand,
+            Key::LeftOption,
+            Key::RightOption,
+        ] {
+            assert_ne!(cancel_modifier(trigger), Some(trigger), "{trigger:?}");
+        }
+        if IS_MAC {
+            assert_eq!(cancel_modifier(Key::RightCommand), Some(Key::RightOption));
+            assert_eq!(cancel_modifier(Key::RightOption), Some(Key::LeftOption));
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_draft_stays_until_the_final_text_takes_its_place(cx: &mut TestAppContext) {
+        let (host, cx) = open(cx);
+        let v = voice(&host, cx);
+        let shown = |cx: &mut VisualTestContext| {
             v.read_with(cx, |v, _| match &v.phase {
-                Phase::Cancelled { heard } => Some(heard.clone()),
-                _ => None,
+                Phase::Finalizing {
+                    transcript,
+                    interim,
+                    ..
+                } => (transcript.clone(), interim.clone()),
+                _ => panic!("not finalizing"),
             })
         };
-        cancel(cx);
-        assert_eq!(heard(cx).as_deref(), Some("Bir. iki"));
-        // Esc is the terminal's again at once.
-        assert!(v.read_with(cx, |v, _| !v.is_active() && !v.is_cancellable()));
-        v.update(cx, |v, cx| v.undo_cancel(cx));
-        assert_eq!(offered(&v, cx).as_deref(), Some("Bir. iki"));
-
-        cancel(cx);
-        cx.executor().advance_clock(UNDO_FOR);
-        cx.run_until_parked();
-        assert!(v.read_with(cx, |v, _| matches!(v.phase, Phase::Idle)));
+        listen(&v, "", "bir WhatsApp puan", cx);
+        v.update(cx, |v, cx| v.stop_and_commit(cx));
+        assert_eq!(shown(cx), (String::new(), "bir WhatsApp puan".into()));
+        v.update(cx, |v, _| v.show_interim("bir sub agent".into()));
+        assert_eq!(shown(cx).1, "bir sub agent");
+        v.update(cx, |v, _| {
+            v.show_final("Bir subagent.".into());
+            v.show_final(String::new());
+        });
+        assert_eq!(shown(cx), ("Bir subagent.".into(), String::new()));
     }
 
     #[gpui_kit::test]
@@ -2086,30 +2122,6 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn a_recording_that_did_not_go_through_survives_a_stopped_retry(cx: &mut TestAppContext) {
-        let (host, cx) = open(cx);
-        let v = voice(&host, cx);
-        let pcm = Arc::new(vec![1u8; 6_400]);
-        v.update(cx, |v, cx| {
-            v.sending = Some(pcm.clone());
-            v.phase = Phase::Finalizing {
-                started: Instant::now(),
-                preview: String::new(),
-            };
-            v.cancel(cx);
-        });
-        v.read_with(cx, |v, _| {
-            assert!(matches!(
-                &v.phase,
-                Phase::Error { retry: Retry::Send(kept), .. } if kept.len() == 6_400
-            ));
-        });
-        // Dismissing it lets the audio go.
-        v.update(cx, |v, cx| v.cancel(cx));
-        assert_eq!(Arc::strong_count(&pcm), 1);
-    }
-
-    #[gpui_kit::test]
     fn a_long_error_wraps_instead_of_being_cut(cx: &mut TestAppContext) {
         let (host, cx) = open(cx);
         let v = voice(&host, cx);
@@ -2118,7 +2130,6 @@ mod tests {
                 v.phase = Phase::Error {
                     message: message.into(),
                     open_settings: false,
-                    retry: Retry::Record,
                 };
                 cx.notify();
             });

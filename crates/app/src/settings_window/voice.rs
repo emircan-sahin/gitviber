@@ -1,5 +1,5 @@
 //! Settings → Voice: live readiness card, single-row masked Gemini API key (always hidden,
-//! never readable back as plaintext), model/style/language selection, microphone picker, in-app
+//! never readable back as plaintext), style/language selection, microphone picker, in-app
 //! modifier hotkey, and shell safety.
 
 use gitviber_ui::keymap::IS_MAC;
@@ -10,12 +10,12 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    Entity, IntoElement, ParentElement as _, SharedString, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px, rems,
+    Entity, IntoElement, ParentElement as _, Styled as _, Window, div, prelude::FluentBuilder as _,
+    px, rems,
 };
 
 use super::SettingsWindow;
-use super::fields::{choice, pick, segmented, switch, text};
+use super::fields::{choice, segmented, switch, text};
 use super::shell::{Group, Page, Row};
 use crate::voice_overlay::modifier_label;
 
@@ -45,21 +45,12 @@ pub fn page(win: &SettingsWindow, cx: &gpui_kit::App) -> Page {
                 "Paste your key below. It is saved on this computer and always masked.",
             )
         } else {
-            let model = match s.voice_model {
-                VoiceModelSetting::GeminiLive => "Gemini Live streaming",
-                VoiceModelSetting::Flash => "Gemini 3.5 Flash-Lite",
-                VoiceModelSetting::Pro => "Gemini 3.8 Flash",
-            };
             (
                 t.added,
                 "Ready",
                 "Ready to dictate",
                 if s.voice_trigger == VoiceTriggerSetting::TapToToggle {
-                    if model.starts_with("Gemini Live") {
-                        "Gemini Live streaming · Tap once to start, tap again to insert."
-                    } else {
-                        "Tap once to record, tap again to transcribe and insert."
-                    }
+                    "Tap once to start, tap again to insert."
                 } else {
                     "Hold your shortcut while speaking, release to insert."
                 },
@@ -337,30 +328,6 @@ pub fn page(win: &SettingsWindow, cx: &gpui_kit::App) -> Page {
         ]
     };
 
-    // The cancel key can't be the trigger's, so that one isn't offered.
-    let trigger = Settings::get(cx).voice_modifier;
-    let cancel_options: Vec<(SharedString, SharedString)> = modifier_options
-        .iter()
-        .map(|(value, _)| {
-            let key = VoiceModifierSetting::parse(value).unwrap_or(VoiceModifierSetting::Off);
-            (value, key)
-        })
-        .filter(|(_, key)| *key == VoiceModifierSetting::Off || *key != trigger)
-        .map(|(value, key)| {
-            let label = modifier_label(key).map_or_else(
-                || "Off (Esc only)".to_string(),
-                |name| {
-                    if IS_MAC {
-                        name.to_string()
-                    } else {
-                        format!("{name} tap")
-                    }
-                },
-            );
-            (value.clone().into(), label.into())
-        })
-        .collect();
-
     let lang_options: Vec<(String, String)> = vec![
         ("auto".into(), "Auto-detect (88 languages)".into()),
         ("tr-TR".into(), "Türkçe (tr-TR)".into()),
@@ -387,36 +354,11 @@ pub fn page(win: &SettingsWindow, cx: &gpui_kit::App) -> Page {
                 |s, v| s.voice_enabled = v,
             ),
             key_row,
-            choice(
-                "Gemini model",
-                "Gemini Live shows the words while you speak. The other two transcribe the whole \
-                 recording once you stop.",
-                vec![
-                    (
-                        VoiceModelSetting::GeminiLive.as_str().into(),
-                        "Gemini Live (Streaming)".into(),
-                    ),
-                    (
-                        VoiceModelSetting::Flash.as_str().into(),
-                        "Gemini 3.5 Flash-Lite".into(),
-                    ),
-                    (
-                        VoiceModelSetting::Pro.as_str().into(),
-                        "Gemini 3.8 Flash".into(),
-                    ),
-                ],
-                |s| s.voice_model.as_str().to_string(),
-                |s, v| {
-                    if let Some(m) = VoiceModelSetting::parse(v) {
-                        s.voice_model = m;
-                    }
-                },
-            ),
             segmented(
                 "voice-style",
                 "Transcription style",
-                "Smart cleans up speech and punctuation. In Live mode, you can correct earlier \
-                 words by voice. Verbatim keeps the words as spoken.",
+                "Smart removes filler words, fixes punctuation and follows a correction made in \
+                 the same breath (“Tuesday, no, Wednesday”). Verbatim keeps the words as spoken.",
                 vec![
                     (VoiceStyleSetting::Smart.as_str().into(), "Smart".into()),
                     (
@@ -486,7 +428,6 @@ pub fn page(win: &SettingsWindow, cx: &gpui_kit::App) -> Page {
                     }
                 },
             ),
-            cancel_key(cancel_options),
             switch(
                 "Press Enter automatically after dictation",
                 "Terminals only; text fields are never submitted. Off by default so voice input \
@@ -506,36 +447,6 @@ pub fn page(win: &SettingsWindow, cx: &gpui_kit::App) -> Page {
             ),
         ]),
     ])
-}
-
-fn cancel_key(options: Vec<(SharedString, SharedString)>) -> Row {
-    // The default beside the trigger in use: resetting mustn't ask for the trigger's own key.
-    fn fallback(cx: &gpui_kit::App) -> VoiceModifierSetting {
-        Settings::default()
-            .voice_cancel_modifier
-            .cancel_beside(Settings::get(cx).voice_modifier, IS_MAC)
-    }
-    pick(
-        "Cancel key",
-        options,
-        |cx| Settings::get(cx).voice_cancel_modifier.as_str().into(),
-        |v, cx| {
-            if let Some(key) = VoiceModifierSetting::parse(&v) {
-                Settings::update(cx, |s| s.voice_cancel_modifier = key);
-            }
-        },
-    )
-    .description(
-        "Tap it alone while dictating to throw the recording away. Typing with it (⌥ characters) \
-         doesn't cancel, and Esc always does.",
-    )
-    .on_reset(
-        |cx| Settings::get(cx).voice_cancel_modifier != fallback(cx),
-        |cx| {
-            let key = fallback(cx);
-            Settings::update(cx, |s| s.voice_cancel_modifier = key);
-        },
-    )
 }
 
 fn key_placeholder(has_saved: bool) -> &'static str {
