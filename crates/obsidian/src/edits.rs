@@ -75,6 +75,12 @@ pub fn set(vault: &str, note: &str, edit: Option<Edit>, cx: &mut App) {
     write_in_background(cx, path(), text);
 }
 
+/// Waits for what was kept to be on the disk; off the UI thread, before a save writes over the
+/// note.
+pub(crate) fn settle() {
+    store::settle(&path());
+}
+
 /// The old app's vault edits: kept per store `obsidian:<vault>`, under `vault:<vault>:<path>`.
 fn from_legacy(value: impl Fn(&str) -> Option<Value>) -> Edits {
     let mut out = Edits::default();

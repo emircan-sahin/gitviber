@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 
 use gitviber_core::Event;
 use gitviber_core::obsidian::VaultChanged;
+use gitviber_files::code::OnDisk;
 use gitviber_ui::workspace::{PanelContext, TabItem, Workspace};
 use gitviber_ui::{CoreEvents, memory};
 use gpui_kit::component::WindowExt as _;
@@ -501,8 +502,8 @@ fn typing_undone_is_clean_and_a_second_save_waits_for_the_first(cx: &mut TestApp
     assert!(dirty(&view, cx));
     cx.simulate_keystrokes("backspace");
     assert!(!dirty(&view, cx), "back to the file's text is no edit");
-    // ⌘S, typing and ⌘S again before the first write lands: the second waits, so the older text
-    // can't be written last.
+    // ⌘S, typing and ⌘S again before the first write lands: the second waits for it and then goes,
+    // so the older text can't be written last and the newer isn't left out.
     let editor = cx.update(|_, cx| view.read(cx).editor().unwrap());
     cx.update(|window, cx| {
         editor.update(cx, |e, cx| {
@@ -512,13 +513,6 @@ fn typing_undone_is_clean_and_a_second_save_waits_for_the_first(cx: &mut TestApp
             e.save(window, cx);
         })
     });
-    cx.run_until_parked();
-    assert_eq!(std::fs::read_to_string(&file).unwrap(), "first\n");
-    assert!(
-        dirty(&view, cx),
-        "what was typed during the write is still unsaved"
-    );
-    save(&view, cx);
     cx.run_until_parked();
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "second\n");
     assert!(!dirty(&view, cx));
@@ -1101,4 +1095,111 @@ fn short_files_leave_their_room_to_the_vault(cx: &mut TestAppContext) {
     cx.update(|_, cx| Vaults::global(cx).update(cx, |m, cx| m.set_collapsed(true, cx)));
     let [files, header, _] = stack(&explorer, 700., cx);
     assert_eq!((files.1, header), (672., (672., 700.)));
+}
+
+/// The vault's news, as core's watcher sends it once files came, went or moved.
+fn moved(vault: &str, paths: &[&str], cx: &mut VisualTestContext) {
+    let change = VaultChanged {
+        vault: vault.to_string(),
+        files: true,
+        paths: paths.iter().map(|p| p.to_string()).collect(),
+    };
+    cx.update(|_, cx| {
+        CoreEvents::global(cx).update(cx, |_, cx| cx.emit(Event::VaultChanged(change)));
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| window.draw(cx).clear(cx));
+    cx.run_until_parked();
+}
+
+/// A pause in the typing, long enough for it to be kept.
+fn pause(cx: &mut VisualTestContext) {
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+}
+
+fn state(view: &Entity<VaultTab>, cx: &mut VisualTestContext) -> (String, bool, OnDisk, String) {
+    cx.update(|_, cx| {
+        let tab = view.read(cx);
+        let editor = tab.editor().expect("the code view stays");
+        let e = editor.read(cx);
+        (tab.path().into(), e.is_dirty(), e.on_disk(), e.content(cx))
+    })
+}
+
+#[gpui_kit::test]
+fn typing_follows_a_note_moved_elsewhere(cx: &mut TestAppContext) {
+    let vault = setup("moved", cx);
+    let at = |rel: &str| Path::new(&vault).join(rel);
+    let (view, cx) = code_view(&vault, "Plan.md", cx);
+    type_all(&view, "mine\n", cx);
+    // Renamed in Obsidian: its news names both paths.
+    std::fs::rename(at("Plan.md"), at("Ideas.md")).unwrap();
+    moved(&vault, &["Plan.md", "Ideas.md"], cx);
+    let typed = |path: &str| (path.to_string(), true, OnDisk::Same, "mine\n".to_string());
+    assert_eq!(state(&view, cx), typed("Ideas.md"));
+    // Moved while no watcher tells: the save finds it, rather than make a second note.
+    std::fs::rename(at("Ideas.md"), at("Folder/Ideas.md")).unwrap();
+    save(&view, cx);
+    cx.run_until_parked();
+    assert!(!cx.update(|window, cx| window.has_active_dialog(cx)));
+    assert_eq!(
+        std::fs::read_to_string(at("Folder/Ideas.md")).unwrap(),
+        "mine\n"
+    );
+    assert!(!at("Ideas.md").exists() && !at("Plan.md").exists());
+    assert!(!dirty(&view, cx));
+    // Nothing is left behind to come back under a name it had.
+    cx.update(|_, cx| gitviber_ui::store::flush(cx));
+    let kept = gitviber_ui::store::config_dir().join("vault-edits.json");
+    assert!(!std::fs::read_to_string(kept).unwrap().contains("mine"));
+}
+
+#[gpui_kit::test]
+fn typing_stays_when_its_note_is_deleted(cx: &mut TestAppContext) {
+    let vault = setup("deleted", cx);
+    let file = Path::new(&vault).join("Folder/Deep.md");
+    let (view, cx) = code_view(&vault, "Folder/Deep.md", cx);
+    type_all(&view, "mine\n", cx);
+    std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    moved(&vault, &["Folder/Deep.md"], cx);
+    let now = state(&view, cx);
+    assert_eq!(
+        (now.1, now.2, now.3.as_str()),
+        (true, OnDisk::Deleted, "mine\n")
+    );
+    pause(cx);
+    // The same after its tab was closed and opened again, in the rendered note too.
+    let again = cx.update(|window, cx| tab(&vault, "Folder/Deep.md", window, cx));
+    cx.run_until_parked();
+    assert_eq!(state(&again, cx).2, OnDisk::Deleted);
+    drop(again);
+    cx.run_until_parked();
+    // A save writes it back, its folder too, with nothing asked.
+    save(&view, cx);
+    cx.run_until_parked();
+    assert!(!cx.update(|window, cx| window.has_active_dialog(cx)));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "mine\n");
+    assert_eq!(state(&view, cx).2, OnDisk::Same);
+}
+
+#[gpui_kit::test]
+fn typing_says_when_its_note_changed_meanwhile(cx: &mut TestAppContext) {
+    let vault = setup("stale", cx);
+    let (view, cx) = code_view(&vault, "Plan.md", cx);
+    type_all(&view, "mine\n", cx);
+    change(&vault, "Plan.md", "theirs\n", cx);
+    assert_eq!(state(&view, cx).2, OnDisk::Changed);
+    pause(cx);
+    // Typing from an earlier day over a newer note says so as it comes back.
+    let again = cx.update(|window, cx| tab(&vault, "Plan.md", window, cx));
+    cx.run_until_parked();
+    assert_eq!(state(&again, cx).2, OnDisk::Changed);
+    drop(again);
+    cx.run_until_parked();
+    // The note comes to hold what's typed: nothing is unsaved any more.
+    change(&vault, "Plan.md", "mine\n", cx);
+    let now = state(&view, cx);
+    assert_eq!((now.1, now.2), (false, OnDisk::Same));
 }
