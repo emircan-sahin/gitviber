@@ -4,7 +4,7 @@
 //! folder: Obsidian shows none, and .obsidian/plugins holds code Obsidian runs.
 
 use crate::events::{Event, EventSink};
-use crate::fs::{confine, read_media_at, read_text_at};
+use crate::fs::{confine, read_media_at, read_text_at, save};
 use crate::git::FileText;
 use crate::watch::{debounce, only_read, Watching};
 use notify::{recommended_watcher, EventKind, RecursiveMode, Watcher};
@@ -233,7 +233,46 @@ pub fn write_file(root: &Path, rel: &str, content: &str) -> Result<(), String> {
     if !path.is_file() {
         return Err(format!("{rel} is no longer in the vault"));
     }
-    std::fs::write(path, content).map_err(|e| e.to_string())
+    save(&path, content.as_bytes()).map_err(|e| e.to_string())
+}
+
+/// Writes a note back that was deleted under its unsaved text, its folder too. Not over a file
+/// that is there by now: that one is someone else's.
+pub fn restore_file(root: &Path, rel: &str, content: &str) -> Result<(), String> {
+    let path = resolve(root, rel)?;
+    if path.symlink_metadata().is_ok() {
+        return Err(format!("{rel} is in the vault again"));
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    save(&path, content.as_bytes()).map_err(|e| e.to_string())
+}
+
+/// Files looked at for a moved note, the likeliest first.
+const MAX_MOVED: usize = 200;
+
+/// Where the note that was at `rel` went, when exactly one file in the vault now holds `text`, as
+/// it did: the ones named like it, then `seen` (what changed along with it), so a rename and a
+/// move are both found. None when it's gone, or it can't be told which one it is.
+pub fn moved_file(root: &Path, rel: &str, text: &str, seen: &[String]) -> Option<String> {
+    if text.trim().is_empty() || resolve(root, rel).is_ok_and(|p| p.exists()) {
+        return None;
+    }
+    let name = |p: &str| p.rsplit('/').next().unwrap_or(p).to_string();
+    let files = list_files(root).ok()?;
+    let mut found = files
+        .iter()
+        .filter(|p| name(p) == name(rel) || seen.contains(p))
+        .take(MAX_MOVED)
+        .filter(|p| resolve(root, p).is_ok_and(|f| same_bytes(&f, text.as_bytes())));
+    let one = found.next()?;
+    found.next().is_none().then(|| one.clone())
+}
+
+fn same_bytes(path: &Path, bytes: &[u8]) -> bool {
+    path.metadata().is_ok_and(|m| m.len() == bytes.len() as u64)
+        && std::fs::read(path).is_ok_and(|b| b == bytes)
 }
 
 #[derive(Serialize, Clone, Debug, PartialEq)]

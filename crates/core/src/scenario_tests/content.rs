@@ -528,3 +528,75 @@ fn a_handle_at_a_repo_stays_on_it() {
     repo::open_repo(&none, a.to_string_lossy().into_owned()).unwrap();
     assert_eq!(follows.repo().unwrap(), a.canonicalize().unwrap());
 }
+
+/// A save keeps what the file is besides its text: its mode, its other names, the link to it and
+/// its attributes.
+#[cfg(unix)]
+#[test]
+fn a_save_keeps_the_file_itself() {
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+    let sb = Sandbox::new("save-keeps");
+    let r = sb.path("r");
+    init(&r);
+    let file = r.join("run.sh");
+    fs::write(&file, "a longer text than the next\n").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o750)).unwrap();
+    fs::hard_link(&file, r.join("twin.sh")).unwrap();
+    std::os::unix::fs::symlink("run.sh", r.join("link.sh")).unwrap();
+    let before = fs::metadata(&file).unwrap();
+    #[cfg(target_os = "macos")]
+    let tag = |write: bool| {
+        let mut c = std::process::Command::new("/usr/bin/xattr");
+        if write {
+            c.args(["-w", "com.example.tag", "red"]);
+        } else {
+            c.args(["-p", "com.example.tag"]);
+        }
+        String::from_utf8(c.arg(&file).output().unwrap().stdout).unwrap()
+    };
+    #[cfg(target_os = "macos")]
+    tag(true);
+    vfs::write_file(&r, "link.sh", "short\n").unwrap();
+    for name in ["run.sh", "twin.sh", "link.sh"] {
+        assert_eq!(
+            fs::read_to_string(r.join(name)).unwrap(),
+            "short\n",
+            "{name}"
+        );
+    }
+    let after = fs::metadata(&file).unwrap();
+    assert_eq!(
+        (after.ino(), after.mode(), after.nlink()),
+        (before.ino(), before.mode(), 2)
+    );
+    assert!(fs::symlink_metadata(r.join("link.sh"))
+        .unwrap()
+        .is_symlink());
+    #[cfg(target_os = "macos")]
+    assert_eq!(tag(false).trim(), "red");
+}
+
+/// A write cut short (here by a size limit, as by a full disk) leaves the old text, and no
+/// half of a new file.
+#[cfg(unix)]
+#[test]
+fn a_save_that_fails_leaves_the_file_as_it_was() {
+    let sb = Sandbox::new("save-fails");
+    let r = sb.path("r");
+    init(&r);
+    write_commit(&r, "notes.md", "mine\n", "one");
+    // Each test is a process of its own: the limit goes with it.
+    unsafe {
+        libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+        let limit = libc::rlimit {
+            rlim_cur: 4096,
+            rlim_max: libc::RLIM_INFINITY,
+        };
+        assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &limit), 0);
+    }
+    let long = "x".repeat(100_000);
+    assert!(vfs::write_file(&r, "notes.md", &long).is_err());
+    assert_eq!(fs::read_to_string(r.join("notes.md")).unwrap(), "mine\n");
+    assert!(vfs::write_file(&r, "new.md", &long).is_err());
+    assert!(!r.join("new.md").exists());
+}

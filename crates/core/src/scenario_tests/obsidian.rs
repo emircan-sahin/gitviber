@@ -3,7 +3,8 @@
 
 use super::*;
 use crate::obsidian::{
-    list_dir, list_files, parse_vaults, read_file, read_media, resolve, write_file,
+    list_dir, list_files, moved_file, parse_vaults, read_file, read_media, resolve, restore_file,
+    write_file,
 };
 use std::time::Instant;
 
@@ -289,4 +290,40 @@ fn obsidian_json_as_it_is_found_in_the_wild() {
     ] {
         assert!(parse_vaults(broken).is_empty(), "{broken}");
     }
+}
+
+#[test]
+fn a_moved_note_is_found_and_a_deleted_one_goes_back() {
+    let sb = Sandbox::new("vault-moved");
+    let v = vault(&sb);
+    let text = "# Plan of mine\n";
+    fs::create_dir_all(v.join("Archive")).unwrap();
+    let moved = |rel: &str, seen: &[&str]| {
+        let seen: Vec<String> = seen.iter().map(|s| s.to_string()).collect();
+        moved_file(&v, rel, text, &seen)
+    };
+    // Moved to another folder under its name; no hint needed.
+    fs::write(v.join("Archive/Mine.md"), text).unwrap();
+    assert_eq!(moved("Mine.md", &[]).as_deref(), Some("Archive/Mine.md"));
+    // Renamed: what changed along with it says where. Another text there isn't it.
+    assert_eq!(moved("Old.md", &[]), None);
+    assert_eq!(
+        moved("Old.md", &["Old.md", "Archive/Mine.md"]).as_deref(),
+        Some("Archive/Mine.md")
+    );
+    assert_eq!(moved("Old.md", &["Home.md"]), None);
+    // Two alike: nobody can tell. One still there didn't move.
+    fs::write(v.join("Archive/Copy.md"), text).unwrap();
+    assert_eq!(
+        moved("Old.md", &["Archive/Copy.md", "Archive/Mine.md"]),
+        None
+    );
+    fs::write(v.join("Mine.md"), text).unwrap();
+    assert_eq!(moved("Mine.md", &[]), None);
+
+    restore_file(&v, "Gone/Deep.md", "back").unwrap();
+    assert_eq!(fs::read_to_string(v.join("Gone/Deep.md")).unwrap(), "back");
+    assert!(restore_file(&v, "Gone/Deep.md", "over").is_err());
+    assert!(restore_file(&v, ".obsidian/new.json", "x").is_err());
+    assert!(restore_file(&v, "../out.md", "x").is_err());
 }

@@ -264,7 +264,65 @@ pub fn kinds(root: &Path, rels: &[String]) -> Vec<Option<Kind>> {
 pub fn write_file(root: &Path, rel: &str, content: &str) -> Result<(), String> {
     let path = resolve(root, rel)?;
     make_parents(root, rel, &path)?;
-    std::fs::write(path, content).map_err(|e| e.to_string())
+    save(&path, content.as_bytes()).map_err(|e| e.to_string())
+}
+
+/// Past this a file's old bytes aren't held to go back to: no text the app edits is as large.
+const MAX_HELD_BYTES: u64 = 64 << 20;
+
+/// Writes the user's file: all of `content`, or the file is left as it was. In place, as another
+/// file renamed over it would lose its hard links, extended attributes (Finder tags) and owner,
+/// and take a symlink's place. So it's never emptied first, as `std::fs::write` does: a full disk
+/// would leave it so, and a sync tool could pick that up. What a crash cuts short is covered by
+/// the unsaved text the app keeps until this returns.
+pub(crate) fn save(path: &Path, content: &[u8]) -> std::io::Result<()> {
+    use std::io::{Read as _, Seek as _, Write as _};
+    let new = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path);
+    match new {
+        Ok(mut file) => {
+            let written = file.write_all(content).and_then(|()| synced(&file));
+            if written.is_err() {
+                _ = std::fs::remove_file(path);
+            }
+            return written;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e),
+    }
+    let mut file = std::fs::OpenOptions::new().write(true).open(path)?;
+    let len = file.metadata()?.len();
+    // None: one that can be written but not read has nothing to go back to.
+    let old = std::fs::File::open(path)
+        .ok()
+        .filter(|_| len <= MAX_HELD_BYTES)
+        .and_then(|mut f| {
+            let mut old = Vec::new();
+            f.read_to_end(&mut old).ok().map(|_| old)
+        });
+    let mut put = |bytes: &[u8]| {
+        file.rewind()?;
+        file.write_all(bytes)?;
+        file.set_len(bytes.len() as u64)?;
+        synced(&file)
+    };
+    let written = put(content);
+    if let (Err(_), Some(old)) = (&written, &old) {
+        // Its room on the disk is still its own.
+        _ = put(old);
+    }
+    written
+}
+
+/// On the disk, where its file system can say so.
+fn synced(file: &std::fs::File) -> std::io::Result<()> {
+    use std::io::ErrorKind;
+    match file.sync_all() {
+        Err(e) if matches!(e.kind(), ErrorKind::Unsupported | ErrorKind::InvalidInput) => Ok(()),
+        done => done,
+    }
 }
 
 pub fn read_file(root: &Path, rel: &str) -> FileText {
