@@ -129,28 +129,28 @@ pub fn find_terminal_links(line: &[char], near: Option<(usize, usize)>) -> Vec<L
 const TRAILING: &[char] = &['.', ',', ';', ':', '!', '?', '*', '\'', '"'];
 
 fn urls(line: &[char], c: &mut Collector) {
-    let lower = |i: usize| line.get(i).map(|c| c.to_ascii_lowercase());
     let mut i = 0;
     while i < line.len() {
-        let starts = lower(i) == Some('h')
-            && (i == 0 || !is_word(line[i - 1]))
-            && lower(i + 1) == Some('t')
-            && lower(i + 2) == Some('t')
-            && lower(i + 3) == Some('p');
-        if !starts {
+        if !matches!(line[i], 'h' | 'H' | 'l' | 'L' | '1') || (i > 0 && is_word(line[i - 1])) {
             i += 1;
             continue;
         }
-        let mut j = i + 4;
-        if lower(j) == Some('s') {
-            j += 1;
-        }
-        if line.get(j..j + 3) != Some(&[':', '/', '/'][..]) {
+        let starts = |s: &str| {
+            line.get(i..i + s.len())
+                .is_some_and(|chars| chars.iter().map(char::to_ascii_lowercase).eq(s.chars()))
+        };
+        let local = starts("localhost:") || starts("127.0.0.1:");
+        let body = if local && (i == 0 || !".@/-\\".contains(line[i - 1])) {
+            i + 10
+        } else if starts("https://") {
+            i + 8
+        } else if starts("http://") {
+            i + 7
+        } else {
             i += 1;
             continue;
-        }
-        j += 3;
-        let body = j;
+        };
+        let mut j = body;
         while j < line.len() && !line[j].is_whitespace() && !"\"'`<>{}|\\^".contains(line[j]) {
             j += 1;
         }
@@ -174,13 +174,27 @@ fn urls(line: &[char], c: &mut Collector) {
             }
             end -= 1;
         }
-        c.add(i, text(&url[..end]), LinkKind::Url);
+        let spec = text(&url[..end]);
+        if local {
+            let port = spec
+                .get(10..)
+                .unwrap_or_default()
+                .split(['/', '?', '#'])
+                .next()
+                .unwrap_or_default();
+            if !port.bytes().all(|b| b.is_ascii_digit()) || !matches!(port.parse::<u16>(), Ok(1..))
+            {
+                i = j;
+                continue;
+            }
+        }
+        c.add(i, spec, LinkKind::Url);
         i = j;
     }
 }
 
 fn path_char(c: char) -> bool {
-    is_word(c) || "@.+-".contains(c)
+    c.is_alphanumeric() || "_@.+-".contains(c) || matches!(c, '\u{300}'..='\u{36f}')
 }
 
 fn sep(c: char) -> bool {
@@ -262,8 +276,10 @@ fn file_token(s: &[char], i: usize) -> Option<usize> {
     }
     let body = |from: usize| -> Option<usize> {
         let first = *s.get(from)?;
-        let dotfile = first == '.' && s.get(from + 1).is_some_and(|&c| is_word(c));
-        if !(is_word(first) || "@+-".contains(first) || dotfile) {
+        let dotfile = first == '.'
+            && s.get(from + 1)
+                .is_some_and(|c| c.is_alphanumeric() || *c == '_');
+        if !(first.is_alphanumeric() || "_@+-".contains(first) || dotfile) {
             return None;
         }
         let mut j = from + 1;
@@ -629,7 +645,12 @@ pub fn hard_wrap_indent(prev: &CellRow, next: &CellRow) -> Option<usize> {
     }
     // A separator, then path characters to the end.
     let s = tail.iter().rposition(|&c| sep(c))?;
-    if !tail[s + 1..].iter().all(|&c| is_path_tail_char(c)) {
+    let url = tail.windows(3).any(|part| part == [':', '/', '/']);
+    let query_char = |c: char| url && "?&=%".contains(c);
+    if !tail[s + 1..]
+        .iter()
+        .all(|&c| is_path_tail_char(c) || query_char(c))
+    {
         return None;
     }
     let mut indent = 0;
@@ -651,7 +672,7 @@ pub fn hard_wrap_indent(prev: &CellRow, next: &CellRow) -> Option<usize> {
         head.push_str(text);
     }
     let first = head.chars().next()?;
-    let starts = is_word(first) || "@.+~/\\".contains(first);
+    let starts = first.is_alphanumeric() || "_@.+~/\\".contains(first) || query_char(first);
     (indent <= INDENT_MAX && starts).then_some(indent)
 }
 
@@ -823,7 +844,19 @@ pub fn resolve_terminal_link(
     root_too: bool,
 ) -> Option<Target> {
     match link.kind {
-        LinkKind::Url => return Some(Target::Url(link.spec.clone())),
+        LinkKind::Url => {
+            return Some(Target::Url(
+                if link
+                    .spec
+                    .get(..10)
+                    .is_some_and(|p| p.eq_ignore_ascii_case("localhost:") || p == "127.0.0.1:")
+                {
+                    format!("http://{}", link.spec)
+                } else {
+                    link.spec.clone()
+                },
+            ));
+        }
         LinkKind::Commit | LinkKind::Issue => return None,
         LinkKind::File => {}
     }
@@ -1357,6 +1390,57 @@ mod tests {
         );
         assert_eq!(split_position("src/a.ts"), ("src/a.ts".into(), None, None));
         assert_eq!(specs("src/a.ts(12,5): error TS2304"), ["src/a.ts(12,5)"]);
+    }
+
+    #[test]
+    fn bare_dev_servers_keep_their_visible_span_and_resolve_to_http() {
+        for address in ["localhost:3000", "127.0.0.1:5173/app?q=1"] {
+            let line = format!("See ({address}).");
+            assert_eq!(term(&line), [(address.into(), Url)]);
+            let link = find_terminal_links(&chars(&line), None).remove(0);
+            assert_eq!(
+                resolve_terminal_link(&link, None, &index(), "/repo", true),
+                Some(Target::Url(format!("http://{address}")))
+            );
+        }
+        for other in [
+            "notlocalhost:3000",
+            "x.localhost:80",
+            "localhost:0",
+            "localhost:99999",
+            "localhost:80@other.org",
+            "src/localhost:12:3",
+            "ws://localhost:3000",
+        ] {
+            assert!(term(other).iter().all(|(_, kind)| *kind != Url), "{other}");
+        }
+    }
+
+    #[test]
+    fn unicode_paths_keep_the_directory_and_position() {
+        for path in [
+            "İşler/çözüm.rs:12:3",
+            "資料/メモ.md",
+            "notlar/gu\u{308}n.md",
+            ".github/workflows/ci.yml",
+        ] {
+            assert_eq!(term(path), [(path.into(), File)]);
+        }
+    }
+
+    #[test]
+    fn wrapped_url_keeps_query_parameters() {
+        for (left, right) in [
+            ("https://example.org/data", "?lang=tr"),
+            ("https://example.org/?x=1", "&next=%20a"),
+            ("https://example.org/?x=%", "20hello"),
+        ] {
+            let a = CellRow::of(left, left.len());
+            let b = CellRow::of(&format!("  {right}"), left.len());
+            assert_eq!(hard_wrap_indent(&a, &b), Some(2));
+            let (line, _, _) = cell_text(&[a, b], left.len(), &[0, 2]);
+            assert_eq!(specs(&text(&line)), [format!("{left}{right}")]);
+        }
     }
 
     #[test]
