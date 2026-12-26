@@ -19,6 +19,9 @@ on GitHub are its section below.
 
 ### Fixed
 
+- **Live dictation** now applies spoken corrections without repeating earlier sentences in the preview or the terminal.
+- **Voice dictation** offers the transcript for copying if the original terminal is no longer active, so a late response cannot go to another session.
+- **Sessions** keeps keyboard selection in view across grouped splits and shows the correct scheduling label while an agent runs.
 - **Custom agents.** Scheduled tasks stay outside shared skills and execute at most once per time slot across restarts. Reconfigure schedules from earlier previews. Stop a running request without losing the last answer. Saving role edits keeps the current task draft.
 - **Session status and project icons.** Early file updates no longer block later status reports. A late image download can no longer undo a newer icon choice or reset.
 

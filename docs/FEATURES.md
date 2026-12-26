@@ -247,10 +247,14 @@ reading.
   need attention or have unread activity.
 - **Voice dictation (`Settings → Voice`).** Opt-in macOS & Linux voice dictation powered by your
   own Gemini API key (`gemini-transcribe-live-1` live streaming or Gemini 2.5 Flash / Pro batch).
+  Live defaults to automatic language detection and Smart cleanup. You can pause and correct
+  earlier words in the same recording. The preview and inserted text use the latest revision.
+  Select Verbatim to keep each spoken segment in order.
   Tap Left `⌘` inside GitViber on macOS (or press `⌥⌘V` / `Ctrl+Alt+V` on Linux) to open a
   non-focus-stealing bottom pill with live timer, waveform, and real-time preview, then insert
-  sanitized text straight into the active terminal without touching your clipboard or auto-running
-  commands.
+  sanitized text into the original terminal if it is still active. If you switch panes or windows,
+  or hide the terminal before the result arrives, use Copy to keep the transcript. Automatic
+  submission is off by default.
 - The terminal has its own font, size, line height, cursor and scrollback in Settings. `⌘=` / `⌘−`
   in the terminal, a pinch or Ctrl+scroll over it size its text.
 - `⌘F` finds in the terminal and its scrollback, with match case, whole word and regex.
