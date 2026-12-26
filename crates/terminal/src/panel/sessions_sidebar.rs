@@ -1021,10 +1021,15 @@ mod tests {
             assert!(std::time::Instant::now() < deadline, "no shell");
             std::thread::sleep(Duration::from_millis(5));
         }
-        busy.update(cx, |p, _| p.session.write("sleep 60\r"));
-        while !busy.read_with(cx, |p, _| p.session.busy()) {
+        // The shell's startup files run jobs of their own: the command is in once its echo is,
+        // which the typed line doesn't match.
+        busy.update(cx, |p, _| p.session.write("echo re\"\"ady; sleep 60\r"));
+        while !(busy.read_with(cx, |p, _| p.screen_text().contains("ready"))
+            && busy.read_with(cx, |p, _| p.session.busy()))
+        {
             assert!(std::time::Instant::now() < deadline, "sleep never ran");
             std::thread::sleep(Duration::from_millis(5));
+            cx.run_until_parked();
         }
 
         let rows = entries(&panel, cx);
