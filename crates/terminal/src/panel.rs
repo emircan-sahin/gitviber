@@ -5695,6 +5695,26 @@ mod tests {
             ));
         });
 
+        // And into the one on screen it arrives, with Enter only when asked for.
+        let target = cx.update(super::voice_target).unwrap();
+        let pane = target.upgrade().unwrap();
+        let _ = pane.read_with(cx, |p, _| p.session.written());
+        for (auto_submit, sent) in [
+            (false, vec!["git status"]),
+            (true, vec!["git status", "\r"]),
+        ] {
+            cx.update(|window, cx| {
+                assert!(super::inject_dictated_text(
+                    window,
+                    Some(&target),
+                    " git status ",
+                    auto_submit,
+                    cx
+                ));
+            });
+            assert_eq!(pane.read_with(cx, |p, _| p.session.written()), sent);
+        }
+
         p.update_in(cx, |p, window, cx| {
             while p.has_terminals() {
                 p.close_tab_at(0, window, cx);
