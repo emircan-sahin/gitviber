@@ -3,7 +3,7 @@
 //! putting the text where the caret was: a text field, else the terminal.
 
 #[cfg(target_os = "macos")]
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use gitviber_ui::keymap::IS_MAC;
@@ -112,6 +112,10 @@ enum Phase {
     Cancelled {
         heard: String,
     },
+    /// The dictation had no words: said briefly, so it doesn't just vanish.
+    Silent {
+        until: Instant,
+    },
     TranscriptReady {
         text: String,
         /// Why it is offered when that isn't the target's doing: something broke off.
@@ -120,7 +124,18 @@ enum Phase {
     Error {
         message: String,
         open_settings: bool,
+        retry: Retry,
     },
+}
+
+/// What Try Again does on an error.
+#[derive(Clone)]
+enum Retry {
+    No,
+    /// Record anew.
+    Record,
+    /// Send a recording that didn't go through once more.
+    Send(Arc<Vec<u8>>),
 }
 
 /// Manages active voice dictation, in-app modifier-tap recognition, and the floating bottom pill.
@@ -131,6 +146,8 @@ pub struct VoiceOverlay {
     /// What had focus at the start, until the first poll looks for its text field again: one
     /// focused again just before (the command palette closing) hasn't been drawn yet.
     unsettled: Option<FocusHandle>,
+    /// The recording being sent again: a cancel then must not lose it.
+    sending: Option<Arc<Vec<u8>>>,
     tap: ModifierTapMachine,
     cancel_tap: ModifierTapMachine,
     /// Polls active recording events at ~30 Hz (None while idle).
@@ -159,6 +176,7 @@ impl VoiceOverlay {
             session: None,
             target: Target::Copy,
             unsettled: None,
+            sending: None,
             tap: ModifierTapMachine::new(),
             cancel_tap: ModifierTapMachine::new(),
             poll_task: None,
@@ -244,7 +262,7 @@ impl VoiceOverlay {
     pub fn is_cancellable(&self) -> bool {
         !matches!(
             self.phase,
-            Phase::Idle | Phase::Inserted { .. } | Phase::Cancelled { .. }
+            Phase::Idle | Phase::Inserted { .. } | Phase::Cancelled { .. } | Phase::Silent { .. }
         )
     }
 
@@ -292,9 +310,11 @@ impl VoiceOverlay {
             }
             "error" => {
                 self.phase = Phase::Error {
-                    message: "Add your Gemini API key in Settings → Voice to start dictating."
+                    message: "Microphone disconnected. Couldn't reach Gemini. Check your \
+                        connection."
                         .into(),
-                    open_settings: true,
+                    open_settings: false,
+                    retry: Retry::Send(Arc::new(Vec::new())),
                 };
             }
             _ => {
@@ -336,8 +356,10 @@ impl VoiceOverlay {
     fn deliver(&mut self, raw: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let clean = sanitize_for_terminal(raw);
         if clean.is_empty() {
-            self.phase = Phase::Idle;
-            return false;
+            self.phase = Phase::Silent {
+                until: Instant::now() + Duration::from_millis(2500),
+            };
+            return true;
         }
         let inserted = match &self.target {
             Target::Terminal(pane) => {
@@ -354,7 +376,7 @@ impl VoiceOverlay {
             Target::Field(field) => insert_into_field(field, raw, window, cx),
             Target::Copy => None,
         };
-        let went_in = inserted.is_some();
+        let brief = inserted.is_some();
         match inserted {
             Some(text) => {
                 self.phase = Phase::Inserted {
@@ -364,7 +386,7 @@ impl VoiceOverlay {
             }
             None => self.offer(raw, None),
         }
-        went_in
+        brief
     }
 
     /// The transcript for the user to copy.
@@ -605,55 +627,19 @@ impl VoiceOverlay {
 
     /// Starts a new dictation session after checking API key and microphone permission.
     pub fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let s = Settings::get(cx).clone();
-        if !s.voice_enabled {
-            self.phase = Phase::Error {
-                message: "Voice dictation is turned off. Enable it in Settings → Voice.".into(),
-                open_settings: true,
-            };
-            cx.notify();
-            return;
-        }
-        if mic_permission() == MicPermission::Denied {
-            self.phase = Phase::Error {
-                message: "Microphone access is denied. Allow GitViber in System Settings → Privacy → Microphone.".into(),
-                open_settings: true,
-            };
-            cx.notify();
-            return;
-        }
-        let dir = store::config_dir();
-        let Some(api_key) = load_api_key(&dir) else {
-            self.phase = Phase::Error {
-                message: "Add your Gemini API key in Settings → Voice to start dictating.".into(),
-                open_settings: true,
-            };
-            cx.notify();
-            return;
+        self.sending = None;
+        let (opts, preferred_device) = match request_options(cx) {
+            Ok(request) => request,
+            Err((message, open_settings)) => {
+                self.phase = Phase::Error {
+                    message,
+                    open_settings,
+                    retry: Retry::No,
+                };
+                cx.notify();
+                return;
+            }
         };
-
-        let vocab: Vec<String> = s
-            .voice_vocabulary
-            .split([',', '\n'])
-            .map(str::trim)
-            .filter(|w| !w.is_empty())
-            .map(String::from)
-            .collect();
-        let opts = TranscribeOptions {
-            api_key,
-            model: match s.voice_model {
-                VoiceModelSetting::GeminiLive => VoiceModel::GeminiLiveTranscribe,
-                VoiceModelSetting::Gemini25Flash => VoiceModel::Gemini25Flash,
-                VoiceModelSetting::Gemini25Pro => VoiceModel::Gemini25Pro,
-            },
-            style: match s.voice_style {
-                VoiceStyleSetting::Smart => TranscriptionStyle::Smart,
-                VoiceStyleSetting::Verbatim => TranscriptionStyle::Verbatim,
-            },
-            language: (!s.voice_language.trim().is_empty()).then(|| s.voice_language.clone()),
-            custom_vocabulary: vocab,
-        };
-        let preferred_device = (!s.voice_device.trim().is_empty()).then(|| s.voice_device.clone());
 
         self.aim(window, cx);
         self.session = Some(VoiceSession::start(
@@ -663,6 +649,30 @@ impl VoiceOverlay {
         ));
         self.phase = Phase::Connecting {
             started: Instant::now(),
+        };
+        self.start_polling(window, cx);
+        cx.notify();
+    }
+
+    /// Sends a recording that failed to go through again, to the same target.
+    fn send_again(&mut self, pcm: Arc<Vec<u8>>, window: &mut Window, cx: &mut Context<Self>) {
+        let opts = match request_options(cx) {
+            Ok((opts, _)) => opts,
+            Err((message, open_settings)) => {
+                self.phase = Phase::Error {
+                    message,
+                    open_settings,
+                    retry: Retry::Send(pcm),
+                };
+                cx.notify();
+                return;
+            }
+        };
+        self.sending = Some(pcm.clone());
+        self.session = Some(VoiceSession::retry(opts, pcm));
+        self.phase = Phase::Finalizing {
+            started: Instant::now(),
+            preview: String::new(),
         };
         self.start_polling(window, cx);
         cx.notify();
@@ -701,6 +711,15 @@ impl VoiceOverlay {
             session.cancel();
         }
         self.poll_task = None;
+        if let Some(pcm) = self.sending.take() {
+            self.phase = Phase::Error {
+                message: "Stopped. Your recording is still here.".into(),
+                open_settings: false,
+                retry: Retry::Send(pcm),
+            };
+            cx.notify();
+            return;
+        }
         let heard = match &self.phase {
             Phase::Connecting { .. } => Some(String::new()),
             Phase::Listening {
@@ -825,6 +844,7 @@ impl VoiceOverlay {
                 }
                 VoiceEvent::Finished(raw_text) => {
                     self.session = None;
+                    self.sending = None;
                     if !self.deliver(&raw_text, window, cx) {
                         cx.notify();
                         return false;
@@ -832,6 +852,7 @@ impl VoiceOverlay {
                 }
                 VoiceEvent::Salvaged { text, warning } => {
                     self.session = None;
+                    self.sending = None;
                     self.offer(&text, Some(warning));
                     cx.notify();
                     return false;
@@ -844,10 +865,27 @@ impl VoiceOverlay {
                 }
                 VoiceEvent::Error(message) => {
                     self.session = None;
-                    let open_settings = message.contains("API key") || message.contains("401");
+                    self.sending = None;
+                    let open_settings = message.contains("API key");
                     self.phase = Phase::Error {
                         message,
                         open_settings,
+                        retry: if open_settings {
+                            Retry::No
+                        } else {
+                            Retry::Record
+                        },
+                    };
+                    cx.notify();
+                    return false;
+                }
+                VoiceEvent::Untranscribed { message, pcm } => {
+                    self.session = None;
+                    self.sending = None;
+                    self.phase = Phase::Error {
+                        open_settings: message.contains("API key"),
+                        message,
+                        retry: Retry::Send(pcm),
                     };
                     cx.notify();
                     return false;
@@ -861,7 +899,7 @@ impl VoiceOverlay {
                 cx.notify();
                 true
             }
-            Phase::Inserted { until, .. } => {
+            Phase::Inserted { until, .. } | Phase::Silent { until } => {
                 if Instant::now() >= *until {
                     self.phase = Phase::Idle;
                     cx.notify();
@@ -1022,6 +1060,15 @@ impl Render for VoiceOverlay {
                     )
                     .into_any_element(),
             ),
+            Phase::Silent { .. } => (
+                None,
+                div()
+                    .debug_selector(|| "voice-silent".into())
+                    .text_size(rems(BODY_REMS))
+                    .text_color(t.muted_foreground)
+                    .child("No speech heard")
+                    .into_any_element(),
+            ),
             Phase::Cancelled { heard } => (
                 None,
                 h_flex()
@@ -1089,8 +1136,10 @@ impl Render for VoiceOverlay {
             Phase::Error {
                 message,
                 open_settings,
+                retry,
             } => {
                 let show_settings = *open_settings;
+                let retry = retry.clone();
                 (
                     None,
                     h_flex()
@@ -1114,7 +1163,7 @@ impl Render for VoiceOverlay {
                         .child(
                             div()
                                 .debug_selector(|| "voice-error".into())
-                                .max_w((width - t.scaled(160.)).min(t.scaled(320.)))
+                                .max_w((width - t.scaled(220.)).min(t.scaled(300.)))
                                 .text_size(rems(BODY_REMS))
                                 .line_height(rems(BODY_REMS * 1.35))
                                 .text_color(t.foreground)
@@ -1131,6 +1180,21 @@ impl Render for VoiceOverlay {
                                         this.phase = Phase::Idle;
                                         settings_window::open(Some(Section::Voice), cx);
                                         cx.notify();
+                                    })),
+                            )
+                        })
+                        .when(!matches!(retry, Retry::No), |d| {
+                            d.child(
+                                Button::new("voice-try-again")
+                                    .primary()
+                                    .xsmall()
+                                    .label("Try Again")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        match retry.clone() {
+                                            Retry::Send(pcm) => this.send_again(pcm, window, cx),
+                                            _ => this.start(window, cx),
+                                        }
                                     })),
                             )
                         })
@@ -1156,22 +1220,38 @@ impl Render for VoiceOverlay {
                 .gap_2()
                 .children(preview)
                 .child(
-                    v_flex()
-                        .id("voice-pill")
-                        .debug_selector(|| "voice-pill".into())
-                        .justify_center()
-                        // Two lines of an error grow it; nothing else does.
-                        .min_h(t.scaled(42.))
-                        .py(t.scaled(4.))
-                        .when(active, |d| d.w(t.scaled(PILL_WIDTH).min(room)))
-                        .px(t.scaled(14.))
-                        .rounded(t.scaled(21.))
-                        .border_1()
-                        .border_color(t.foreground.opacity(0.13))
-                        .bg(t.elevated.opacity(0.98))
-                        .shadow_xl()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .child(pill_body),
+                    // A native web view draws over everything, and only hides where something
+                    // takes the pointer on its 64 px grid: taller than the pill, for that.
+                    div()
+                        .relative()
+                        .child(
+                            div()
+                                .absolute()
+                                .top(-t.scaled(14.))
+                                .bottom(-t.scaled(14.))
+                                .left_0()
+                                .right_0()
+                                .occlude(),
+                        )
+                        .child(
+                            v_flex()
+                                .id("voice-pill")
+                                .debug_selector(|| "voice-pill".into())
+                                .justify_center()
+                                // Two lines of an error grow it; nothing else does.
+                                .min_h(t.scaled(42.))
+                                .py(t.scaled(4.))
+                                .when(active, |d| d.w(t.scaled(PILL_WIDTH).min(room)))
+                                .px(t.scaled(14.))
+                                .rounded(t.scaled(21.))
+                                .border_1()
+                                .border_color(t.foreground.opacity(0.13))
+                                .bg(t.elevated.opacity(0.98))
+                                .shadow_xl()
+                                .occlude()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .child(pill_body),
+                        ),
                 ),
         )
         .with_priority(2)
@@ -1220,6 +1300,8 @@ fn bubble(text: &str, width: gpui_kit::Pixels, cx: &App) -> gpui_kit::Div {
         .text_size(rems(PREVIEW_TEXT_REMS))
         .line_height(rems(PREVIEW_LINE_REMS))
         .text_color(t.foreground)
+        // A browser page under it makes room, and the wheel stays here.
+        .occlude()
 }
 
 /// The newest words, wrapped to `PREVIEW_LINES` lines and held at the end, the unsettled ones
@@ -1296,8 +1378,6 @@ fn live_preview(
 /// All of a transcript that is waiting to be copied, scrolling when it is long.
 fn whole_transcript(text: &str, width: gpui_kit::Pixels, cx: &App) -> AnyElement {
     bubble(text, width, cx)
-        // The wheel scrolls this, not the terminal under it.
-        .occlude()
         .child(
             div()
                 .id("voice-transcript")
@@ -1497,6 +1577,53 @@ fn dismiss_button(cx: &mut Context<VoiceOverlay>) -> AnyElement {
             this.cancel(cx);
         }))
         .into_any_element()
+}
+
+/// The request to make from the settings, or why none can be made and whether Settings helps.
+fn request_options(cx: &App) -> Result<(TranscribeOptions, Option<String>), (String, bool)> {
+    let s = Settings::get(cx);
+    if !s.voice_enabled {
+        return Err((
+            "Voice dictation is turned off. Enable it in Settings → Voice.".into(),
+            true,
+        ));
+    }
+    if mic_permission() == MicPermission::Denied {
+        return Err((
+            "Microphone access is denied. Allow GitViber in System Settings → Privacy → Microphone."
+                .into(),
+            true,
+        ));
+    }
+    let Some(api_key) = load_api_key(&store::config_dir()) else {
+        return Err((
+            "Add your Gemini API key in Settings → Voice to start dictating.".into(),
+            true,
+        ));
+    };
+    let vocabulary = s
+        .voice_vocabulary
+        .split([',', '\n'])
+        .map(str::trim)
+        .filter(|w| !w.is_empty())
+        .map(String::from)
+        .collect();
+    let opts = TranscribeOptions {
+        api_key,
+        model: match s.voice_model {
+            VoiceModelSetting::GeminiLive => VoiceModel::GeminiLiveTranscribe,
+            VoiceModelSetting::Gemini25Flash => VoiceModel::Gemini25Flash,
+            VoiceModelSetting::Gemini25Pro => VoiceModel::Gemini25Pro,
+        },
+        style: match s.voice_style {
+            VoiceStyleSetting::Smart => TranscriptionStyle::Smart,
+            VoiceStyleSetting::Verbatim => TranscriptionStyle::Verbatim,
+        },
+        language: (!s.voice_language.trim().is_empty()).then(|| s.voice_language.clone()),
+        custom_vocabulary: vocabulary,
+    };
+    let device = (!s.voice_device.trim().is_empty()).then(|| s.voice_device.clone());
+    Ok((opts, device))
 }
 
 /// A voice modifier's name on this system; None when Off. Linux tells no sides apart.
@@ -1946,6 +2073,68 @@ mod tests {
         cx.executor().advance_clock(UNDO_FOR);
         cx.run_until_parked();
         assert!(v.read_with(cx, |v, _| matches!(v.phase, Phase::Idle)));
+    }
+
+    #[gpui_kit::test]
+    fn silence_is_said_and_then_goes_away(cx: &mut TestAppContext) {
+        let (host, cx) = open(cx);
+        let v = voice(&host, cx);
+        aim(&v, cx);
+        say(&v, "  ", cx);
+        assert!(cx.debug_bounds("voice-silent").is_some());
+        assert!(v.read_with(cx, |v, _| !v.is_cancellable() && offered_none(&v.phase)));
+    }
+
+    #[gpui_kit::test]
+    fn a_recording_that_did_not_go_through_survives_a_stopped_retry(cx: &mut TestAppContext) {
+        let (host, cx) = open(cx);
+        let v = voice(&host, cx);
+        let pcm = Arc::new(vec![1u8; 6_400]);
+        v.update(cx, |v, cx| {
+            v.sending = Some(pcm.clone());
+            v.phase = Phase::Finalizing {
+                started: Instant::now(),
+                preview: String::new(),
+            };
+            v.cancel(cx);
+        });
+        v.read_with(cx, |v, _| {
+            assert!(matches!(
+                &v.phase,
+                Phase::Error { retry: Retry::Send(kept), .. } if kept.len() == 6_400
+            ));
+        });
+        // Dismissing it lets the audio go.
+        v.update(cx, |v, cx| v.cancel(cx));
+        assert_eq!(Arc::strong_count(&pcm), 1);
+    }
+
+    #[gpui_kit::test]
+    fn a_long_error_wraps_instead_of_being_cut(cx: &mut TestAppContext) {
+        let (host, cx) = open(cx);
+        let v = voice(&host, cx);
+        let show = |message: &str, cx: &mut VisualTestContext| {
+            v.update(cx, |v, cx| {
+                v.phase = Phase::Error {
+                    message: message.into(),
+                    open_settings: false,
+                    retry: Retry::Record,
+                };
+                cx.notify();
+            });
+            cx.run_until_parked();
+            cx.debug_bounds("voice-error").unwrap().size.height
+        };
+        let one = show("No microphone found.", cx);
+        let two = show(
+            "Microphone disconnected. Couldn't reach Gemini. Check your connection.",
+            cx,
+        );
+        assert!(two >= one * 2., "{one:?} {two:?}");
+    }
+
+    fn offered_none(phase: &Phase) -> bool {
+        !matches!(phase, Phase::TranscriptReady { .. })
     }
 
     #[gpui_kit::test]

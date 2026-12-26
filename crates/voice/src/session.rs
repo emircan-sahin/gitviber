@@ -8,7 +8,9 @@ use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use crate::audio::{AudioCapture, AudioChunk, CaptureEvent};
+use crate::audio::{
+    AudioCapture, AudioChunk, CaptureEvent, CaptureStats, Feed, Resampler, Severity,
+};
 use crate::gemini::{
     LiveTranscript, LiveUpdate, TranscribeOptions, VoiceModel, run_live_stream,
     transcribe_batch_pcm,
@@ -23,6 +25,8 @@ const SILENCE_RMS: f32 = 0.035;
 /// After Stop: how long to wait for a Live connection that isn't up, and for one that is.
 const CONNECT_WAIT: Duration = Duration::from_secs(3);
 const LIVE_WAIT: Duration = Duration::from_secs(12);
+/// A microphone that delivers nothing for this long has stopped, whether or not it said so.
+const AUDIO_STALL: Duration = Duration::from_secs(4);
 
 /// Events streamed from a running [`VoiceSession`] to the UI overlay.
 #[derive(Clone, Debug)]
@@ -44,6 +48,11 @@ pub enum VoiceEvent {
     Cancelled,
     /// Recoverable error message (API key, mic, network).
     Error(String),
+    /// The recording couldn't be transcribed; it is handed back to be tried again.
+    Untranscribed {
+        message: String,
+        pcm: Arc<Vec<u8>>,
+    },
 }
 
 /// Handle to an active dictation session. Call [`stop_and_commit`] to finalize or [`cancel`] to
@@ -73,7 +82,7 @@ impl VoiceSession {
             .spawn(move || {
                 run_session_worker(
                     opts,
-                    preferred_device.as_deref(),
+                    preferred_device,
                     max_duration,
                     stop_w,
                     cancel_w,
@@ -84,6 +93,31 @@ impl VoiceSession {
 
         Self {
             stop_flag,
+            cancel_flag,
+            events_rx,
+            worker,
+        }
+    }
+
+    /// Transcribes a recording that failed to go through, without the microphone.
+    pub fn retry(opts: TranscribeOptions, pcm: Arc<Vec<u8>>) -> Self {
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let (events_tx, events_rx) = mpsc::channel::<VoiceEvent>();
+        let cancel = cancel_flag.clone();
+        let worker = thread::Builder::new()
+            .name("gitviber-voice".into())
+            .spawn(move || {
+                let _ = events_tx.send(VoiceEvent::Finalizing);
+                let outcome = transcribe_batch_pcm(&opts, &pcm, None).map(|text| (text, None));
+                let _ = events_tx.send(if cancel.load(Ordering::Relaxed) {
+                    VoiceEvent::Cancelled
+                } else {
+                    last_event(outcome, None, pcm)
+                });
+            })
+            .ok();
+        Self {
+            stop_flag: Arc::new(AtomicBool::new(true)),
             cancel_flag,
             events_rx,
             worker,
@@ -120,7 +154,7 @@ impl Drop for VoiceSession {
 
 fn run_session_worker(
     opts: TranscribeOptions,
-    preferred_device: Option<&str>,
+    preferred_device: Option<String>,
     max_duration: Duration,
     stop: Arc<AtomicBool>,
     cancel: Arc<AtomicBool>,
@@ -128,10 +162,18 @@ fn run_session_worker(
 ) {
     let _ = ui_tx.send(VoiceEvent::Connecting);
 
-    // Bounded channel (128 * 100 ms = 12.8 s) prevents unbounded growth if network stalls.
-    let (cap_tx, cap_rx) = mpsc::sync_channel::<CaptureEvent>(128);
-    let capture = match AudioCapture::start(preferred_device, cap_tx) {
-        Ok(c) => c,
+    // Bounded, in buffers of about 10 ms: some ten seconds of a stalled worker.
+    let (cap_tx, cap_rx) = mpsc::sync_channel::<CaptureEvent>(1024);
+    let mut mic = DeviceMic {
+        device: preferred_device,
+        feed: Feed {
+            tx: cap_tx,
+            stats: Arc::default(),
+        },
+        capture: None,
+    };
+    let rate = match mic.open() {
+        Ok(rate) => rate,
         Err(err) => {
             let _ = ui_tx.send(VoiceEvent::Error(err));
             return;
@@ -179,10 +221,8 @@ fn run_session_worker(
         None => (None, None),
     };
     let mut ws_dropped = false;
-    let mut take = |chunk: AudioChunk, level: bool| {
-        if level {
-            let _ = ui_tx.send(VoiceEvent::Level(chunk.rms));
-        }
+    let mut take = |chunk: AudioChunk| {
+        let _ = ui_tx.send(VoiceEvent::Level(chunk.rms));
         recording.push(&chunk);
         if ws_tx.as_ref().is_some_and(|tx| tx.try_send(chunk).is_err()) {
             ws_tx = None;
@@ -190,13 +230,12 @@ fn run_session_worker(
         }
     };
 
-    let mic_error = record(&cap_rx, &stop, max_duration, |chunk| take(chunk, true));
-    // Stop mic and drain any already-queued trailing audio chunks before closing WS.
-    capture.stop();
-    drop(capture);
-    while let Ok(CaptureEvent::Chunk(chunk)) = cap_rx.try_recv() {
-        take(chunk, false);
-    }
+    let limits = Limits {
+        max_duration,
+        stall: AUDIO_STALL,
+    };
+    let lost = record(&mut mic, rate, &cap_rx, &stop, limits, &mut take);
+    log_stats(&mic.feed.stats);
     drop(ws_tx);
 
     if cancel.load(Ordering::Relaxed) {
@@ -220,7 +259,7 @@ fn run_session_worker(
         let _ = ui_tx.send(VoiceEvent::Finalizing);
         transcribe_batch_pcm(&opts, &recording.pcm, None).map(|text| (text, None))
     };
-    let _ = ui_tx.send(last_event(outcome, mic_error));
+    let _ = ui_tx.send(last_event(outcome, lost, Arc::new(recording.pcm)));
 }
 
 /// The audio kept for the batch fallback, and whether any of it was more than silence.
@@ -243,24 +282,118 @@ impl Recording {
     }
 }
 
-/// Feeds captured audio to `take` until Stop, the length cap or the end of capture. Returns the
-/// microphone's error if that is what ended it: what was captured until then still counts.
-fn record(
-    cap_rx: &mpsc::Receiver<CaptureEvent>,
-    stop: &AtomicBool,
+/// The microphone as the recorder drives it.
+trait Mic {
+    /// Opens the stream and returns its sample rate, or says in a sentence why it couldn't.
+    fn open(&mut self) -> Result<u32, String>;
+    fn close(&mut self);
+}
+
+struct DeviceMic {
+    device: Option<String>,
+    feed: Feed,
+    capture: Option<AudioCapture>,
+}
+
+impl Mic for DeviceMic {
+    fn open(&mut self) -> Result<u32, String> {
+        let capture = AudioCapture::start(self.device.as_deref(), self.feed.clone())?;
+        let rate = capture.sample_rate();
+        self.capture = Some(capture);
+        Ok(rate)
+    }
+
+    fn close(&mut self) {
+        self.capture = None;
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Limits {
     max_duration: Duration,
+    stall: Duration,
+}
+
+/// Feeds the open microphone's audio to `take` until Stop, the length cap or the loss of the
+/// microphone, opening it once more if that may help. Returns why it was lost: what was captured
+/// until then still counts. Closes the microphone and takes all it had delivered.
+fn record(
+    mic: &mut impl Mic,
+    rate: u32,
+    events: &mpsc::Receiver<CaptureEvent>,
+    stop: &AtomicBool,
+    limits: Limits,
     mut take: impl FnMut(AudioChunk),
-) -> Option<String> {
+) -> Option<&'static str> {
+    const SILENT: &str = "The microphone stopped sending audio.";
     let started = Instant::now();
-    while !stop.load(Ordering::Relaxed) && started.elapsed() < max_duration {
-        match cap_rx.recv_timeout(Duration::from_millis(30)) {
-            Ok(CaptureEvent::Chunk(chunk)) => take(chunk),
-            Ok(CaptureEvent::Error(err)) => return Some(err),
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+    let mut heard = started;
+    let mut reopened = false;
+    let mut resampler = Resampler::new(rate, 1);
+    let lost = loop {
+        if stop.load(Ordering::Relaxed) || started.elapsed() >= limits.max_duration {
+            break None;
+        }
+        let problem = match events.recv_timeout(Duration::from_millis(30)) {
+            Ok(CaptureEvent::Samples(samples)) => {
+                heard = Instant::now();
+                resampler.push_f32(&samples).into_iter().for_each(&mut take);
+                continue;
+            }
+            Ok(CaptureEvent::Error { severity, detail }) => {
+                eprintln!("gitviber: voice: microphone: {detail}");
+                match severity {
+                    Severity::Glitch => continue,
+                    Severity::Reopen => SILENT,
+                    Severity::Gone(words) => break Some(words),
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) if heard.elapsed() >= limits.stall => SILENT,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break None,
+        };
+        if reopened {
+            break Some(problem);
+        }
+        reopened = true;
+        mic.close();
+        finish_stream(&mut resampler, events, &mut take);
+        match mic.open() {
+            Ok(rate) => {
+                resampler = Resampler::new(rate, 1);
+                heard = Instant::now();
+            }
+            Err(_) => break Some(problem),
+        }
+    };
+    mic.close();
+    finish_stream(&mut resampler, events, &mut take);
+    lost
+}
+
+/// What a closed stream left behind: its queued buffers and the last partial chunk.
+fn finish_stream(
+    resampler: &mut Resampler,
+    events: &mpsc::Receiver<CaptureEvent>,
+    take: &mut impl FnMut(AudioChunk),
+) {
+    while let Ok(event) = events.try_recv() {
+        if let CaptureEvent::Samples(samples) = event {
+            resampler
+                .push_f32(&samples)
+                .into_iter()
+                .for_each(&mut *take);
         }
     }
-    None
+    resampler.flush().into_iter().for_each(take);
+}
+
+fn log_stats(stats: &CaptureStats) {
+    let glitches = stats.glitches.load(Ordering::Relaxed);
+    let dropped = stats.dropped.load(Ordering::Relaxed);
+    if glitches + dropped > 0 {
+        eprintln!("gitviber: voice: {glitches} audio glitches, {dropped} buffers dropped");
+    }
 }
 
 /// The stream's result, or None when it is taking too long to be worth waiting for. Its thread
@@ -318,15 +451,24 @@ fn choose_transcript(
 /// What the overlay is told last.
 fn last_event(
     outcome: Result<(String, Option<String>), String>,
-    mic_error: Option<String>,
+    lost: Option<&str>,
+    pcm: Arc<Vec<u8>>,
 ) -> VoiceEvent {
-    match outcome {
-        Ok((text, warning)) => match mic_error.or(warning) {
-            None => VoiceEvent::Finished(text),
-            Some(warning) if text.trim().is_empty() => VoiceEvent::Error(warning),
-            Some(warning) => VoiceEvent::Salvaged { text, warning },
+    match (outcome, lost) {
+        (Ok((text, _)), Some(lost)) if text.trim().is_empty() => VoiceEvent::Error(lost.into()),
+        (Ok((text, _)), Some(lost)) => VoiceEvent::Salvaged {
+            text,
+            warning: format!("{lost} Kept what you said until then."),
         },
-        Err(err) => VoiceEvent::Error(mic_error.unwrap_or(err)),
+        (Ok((text, Some(warning))), None) => VoiceEvent::Salvaged { text, warning },
+        (Ok((text, None)), None) => VoiceEvent::Finished(text),
+        (Err(error), lost) => VoiceEvent::Untranscribed {
+            message: match lost {
+                Some(lost) => format!("{lost} {error}"),
+                None => error,
+            },
+            pcm,
+        },
     }
 }
 
@@ -381,33 +523,128 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_microphone_error_keeps_what_was_recorded() {
-        let (tx, rx) = mpsc::sync_channel(8);
-        tx.send(CaptureEvent::Chunk(loud())).unwrap();
-        tx.send(CaptureEvent::Chunk(loud())).unwrap();
-        tx.send(CaptureEvent::Error("Microphone gone.".into()))
-            .unwrap();
-        let mut recording = Recording::default();
-        let error = record(&rx, &AtomicBool::new(false), DEFAULT_MAX_DURATION, |c| {
-            recording.push(&c)
-        });
-        assert_eq!(error.as_deref(), Some("Microphone gone."));
-        assert!(recording.has_words());
-        assert_eq!(recording.pcm.len(), 6_400);
+    /// A microphone fed by the test: each `open` queues the next of `streams`.
+    struct FakeMic {
+        feed: Feed,
+        streams: Vec<Vec<Option<cpal::ErrorKind>>>,
+        opened: usize,
+    }
 
-        let saved = last_event(Ok(("Bir iki".into(), None)), error.clone());
-        assert!(matches!(
-            saved,
-            VoiceEvent::Salvaged { ref text, ref warning }
-                if text == "Bir iki" && warning == "Microphone gone."
-        ));
-        for nothing in [Ok((String::new(), None)), Err("offline".into())] {
-            assert!(matches!(
-                last_event(nothing, error.clone()),
-                VoiceEvent::Error(ref m) if m == "Microphone gone."
-            ));
+    impl Mic for FakeMic {
+        fn open(&mut self) -> Result<u32, String> {
+            if self.streams.is_empty() {
+                return Err("No microphone found.".into());
+            }
+            self.opened += 1;
+            // None is 100 ms of speech, Some an error from the audio system.
+            for event in self.streams.remove(0) {
+                match event {
+                    None => self.feed.samples(vec![0.5; 1_600]),
+                    Some(kind) => self.feed.error(&cpal::Error::new(kind)),
+                }
+            }
+            Ok(16_000)
         }
+
+        fn close(&mut self) {}
+    }
+
+    /// Records from `streams` until the microphone is lost or `stall` passes twice.
+    fn recorded(
+        streams: Vec<Vec<Option<cpal::ErrorKind>>>,
+    ) -> (usize, Option<&'static str>, usize) {
+        let (tx, rx) = mpsc::sync_channel(64);
+        let mut mic = FakeMic {
+            feed: Feed {
+                tx,
+                stats: Arc::default(),
+            },
+            streams,
+            opened: 0,
+        };
+        let rate = mic.open().unwrap();
+        let limits = Limits {
+            max_duration: Duration::from_millis(600),
+            stall: Duration::from_millis(100),
+        };
+        let mut chunks = 0;
+        let lost = record(&mut mic, rate, &rx, &AtomicBool::new(false), limits, |_| {
+            chunks += 1
+        });
+        (chunks, lost, mic.opened)
+    }
+
+    #[test]
+    fn glitches_keep_the_session_and_all_of_its_audio() {
+        let glitch = Some(cpal::ErrorKind::Xrun);
+        let (tx, rx) = mpsc::sync_channel(64);
+        let feed = Feed {
+            tx,
+            stats: Arc::default(),
+        };
+        feed.samples(vec![0.5; 1_600]);
+        for _ in 0..5 {
+            feed.error(&cpal::Error::new(glitch.unwrap()));
+        }
+        feed.samples(vec![0.5; 1_600]);
+        let stop = AtomicBool::new(false);
+        let mut mic = FakeMic {
+            feed: feed.clone(),
+            streams: Vec::new(),
+            opened: 0,
+        };
+        let limits = Limits {
+            max_duration: Duration::from_millis(100),
+            stall: AUDIO_STALL,
+        };
+        let mut recording = Recording::default();
+        let lost = record(&mut mic, 16_000, &rx, &stop, limits, |c| recording.push(&c));
+        assert_eq!(lost, None);
+        assert_eq!(recording.pcm.len(), 6_400);
+        assert_eq!(feed.stats.glitches.load(Ordering::Relaxed), 5);
+    }
+
+    #[test]
+    fn a_lost_device_keeps_what_was_captured() {
+        let gone = Some(cpal::ErrorKind::DeviceNotAvailable);
+        let (chunks, lost, opened) = recorded(vec![vec![None, None, gone], vec![None]]);
+        assert_eq!(
+            (chunks, lost, opened),
+            (2, Some("Microphone disconnected."), 1)
+        );
+    }
+
+    #[test]
+    fn an_invalid_or_silent_stream_is_opened_again_once() {
+        let invalid = Some(cpal::ErrorKind::StreamInvalidated);
+        // Both streams' audio is kept; the second falls silent and ends it.
+        let (chunks, lost, opened) = recorded(vec![vec![None, invalid], vec![None, None]]);
+        assert_eq!(opened, 2);
+        assert_eq!(chunks, 3);
+        assert_eq!(lost, Some("The microphone stopped sending audio."));
+        // Nothing to open again.
+        let (chunks, lost, _) = recorded(vec![vec![None]]);
+        assert_eq!(chunks, 1);
+        assert!(lost.is_some());
+    }
+
+    #[test]
+    fn a_lost_microphone_is_said_and_nothing_heard_is_thrown_away() {
+        let pcm = Arc::new(vec![1; 6_400]);
+        let lost = Some("Microphone disconnected.");
+        assert!(matches!(
+            last_event(Ok(("Bir iki".into(), None)), lost, pcm.clone()),
+            VoiceEvent::Salvaged { ref text, ref warning } if text == "Bir iki"
+                && warning == "Microphone disconnected. Kept what you said until then."
+        ));
+        assert!(matches!(
+            last_event(Ok((String::new(), None)), lost, pcm.clone()),
+            VoiceEvent::Error(ref m) if m == "Microphone disconnected."
+        ));
+        assert!(matches!(
+            last_event(Err("Couldn't reach Gemini.".into()), lost, pcm.clone()),
+            VoiceEvent::Untranscribed { ref pcm, .. } if pcm.len() == 6_400
+        ));
     }
 
     #[test]
