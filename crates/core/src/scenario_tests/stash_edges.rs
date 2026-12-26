@@ -333,3 +333,35 @@ fn stashing_a_rename_by_its_new_name_takes_the_old_one_too() {
     assert_eq!(back, "one\ntwo\nthree\nfour\nfive\n");
     assert!(stashes(&r).unwrap().is_empty());
 }
+
+/// "Only staged changes" with a staged line changed again: git saves a stash, then can't take the
+/// changes away. No stash is left behind, however often it's tried, and nothing changes.
+#[test]
+fn a_staged_stash_git_refuses_leaves_no_stash() {
+    let (_sb, r) = repo("se-staged");
+    write_commit(&r, "a.txt", "a\n", "base");
+    fs::write(r.join("a.txt"), "older\n").unwrap();
+    stash_all(&r, "mine");
+    fs::write(r.join("a.txt"), "staged\n").unwrap();
+    stage(&r, &["a.txt".into()]).unwrap();
+    fs::write(r.join("a.txt"), "changed again\n").unwrap();
+    for _ in 0..2 {
+        let what = StashWhat {
+            untracked: false,
+            staged: true,
+            paths: &[],
+        };
+        let err = stash_push(&r, "", what).unwrap_err();
+        assert!(err.contains("changed again since"), "{err}");
+    }
+    let left = stashes(&r).unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].message, "On main: mine");
+    let state = run_text(&r, &["status", "--porcelain"]).unwrap();
+    assert_eq!(state, "MM a.txt\n");
+    assert_eq!(
+        fs::read_to_string(r.join("a.txt")).unwrap(),
+        "changed again\n"
+    );
+    assert_eq!(run_text(&r, &["show", ":a.txt"]).unwrap(), "staged\n");
+}

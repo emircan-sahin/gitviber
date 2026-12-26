@@ -93,6 +93,9 @@ fn old_names(repo: &Path, paths: &[String]) -> Result<[Vec<String>; 2], String> 
     Ok([renamed(true)?, renamed(false)?])
 }
 
+/// What git says when the staged changes don't come off the working tree.
+const STAGED_REFUSED: &str = "Cannot remove worktree changes";
+
 /// Stashes local changes (see `StashWhat`).
 pub fn stash_push(repo: &Path, message: &str, what: StashWhat) -> Result<(), String> {
     let top = || run_text(repo, &["rev-parse", "-q", "--verify", "refs/stash"]).ok();
@@ -128,6 +131,18 @@ pub fn stash_push(repo: &Path, message: &str, what: StashWhat) -> Result<(), Str
         index(&["reset", "-q", "--"])?;
     }
     if let Err(e) = exec(cmd, "git stash", &[], None, None) {
+        let made = top().filter(|_| top() != before);
+        // --staged takes its changes out in one step, all or none. Refused, the stash git had
+        // already saved holds nothing that isn't still here, and each try would add another.
+        if let Some(sha) = made.as_deref().filter(|_| e.contains(STAGED_REFUSED)) {
+            stash_drop(repo, sha.trim())?;
+            return Err("Some of the staged lines were changed again since, so git can't take only the staged version away. Stage those files again, or stash everything.".into());
+        }
+        if made.is_some() {
+            return Err(format!(
+                "{e}\nThe changes were saved in a stash before this failed."
+            ));
+        }
         if !deleted.is_empty() {
             index(&["rm", "-q", "--cached", "--"])?;
         }
