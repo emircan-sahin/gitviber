@@ -908,7 +908,9 @@ impl WorkspaceView {
                     .relative()
                     .flex_1()
                     .min_h_0()
-                    .when(sessions_mode, |d| d.child(self.sessions_sidebar.clone()))
+                    .when(sessions_mode, |d| {
+                        d.child(cached(self.sessions_sidebar.clone().into()))
+                    })
                     .when(!sessions_mode, |d| {
                         d.children(panel.map(|p| cached(p.view())))
                             .when(waiting, |d| d.child(PanelSkeleton::new()))
