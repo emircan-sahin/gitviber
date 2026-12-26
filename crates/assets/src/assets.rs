@@ -135,6 +135,7 @@ gpui_kit::assets::icon_assets!(
         SunMoon,
         TabletSmartphone,
         Tag,
+        Terminal,
         TextAlignStart,
         TextWrap,
         Trash,

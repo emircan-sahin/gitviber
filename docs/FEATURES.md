@@ -222,7 +222,7 @@ reading.
   classic, or click **Sessions** at the top of the left sidebar; plain non-git folders default to
   it) to see every live terminal and running agent across windows with search, live status dots,
   timestamps, and bidirectional inline rename synced with terminal tabs.
-  Use **+ New** beside search to start a session. Terminal 2.1 is the first pane of
+  Use **+** beside the search icon to start a session. Terminal 2.1 is the first pane of
   the second tab. Split panes nest under a collapsible heading, and the blue dot flags sessions that
   need attention or have unread activity.
 - **Voice dictation (`Settings → Voice`).** Opt-in macOS & Linux voice dictation powered by your

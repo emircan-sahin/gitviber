@@ -14,7 +14,7 @@ on GitHub are its section below.
 
 ### Changed
 
-- **Sessions sidebar.** Split terminals now appear in collapsible groups, terminal numbers follow tab and pane order, and **+ New** sits beside search. Only unread sessions and those needing input get an extra attention dot.
+- **Sessions sidebar.** Split terminals now appear in collapsible groups, terminal numbers follow tab and pane order, and **+** sits beside the search icon. Only unread sessions and those needing input get an extra attention dot.
 
 ### Fixed
 

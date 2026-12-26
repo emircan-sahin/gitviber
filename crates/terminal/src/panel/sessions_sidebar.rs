@@ -59,6 +59,7 @@ struct SidebarRename {
 pub struct SessionsSidebar {
     folded: HashSet<u64>,
     studio: skills::Studio,
+    search_open: bool,
     search: Entity<InputState>,
     rename: Option<SidebarRename>,
     /// Keyboard cursor inside the list (shown only while the sidebar itself has focus).
@@ -95,6 +96,7 @@ impl SessionsSidebar {
         let mut this = Self {
             folded: HashSet::new(),
             studio: Default::default(),
+            search_open: false,
             search,
             rename: None,
             selected: None,
@@ -354,13 +356,13 @@ impl SessionsSidebar {
             t.chrome(t.panel)
         };
 
+        let plain = entry.avatar.is_none() && entry.agent_name.is_none() && entry.look.is_none();
         let avatar = div()
             .id(("session-avatar", pane_id))
             .pressable(cx)
             .relative()
             .flex_none()
-            .w(px(28.))
-            .h(px(28.))
+            .size(t.scaled(if plain { 17. } else { 26. }))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
@@ -377,22 +379,13 @@ impl SessionsSidebar {
                     .size_full()
                     .into_any_element()
             } else {
-                div()
-                    .size_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(7.))
-                    .bg(t.foreground.opacity(0.06))
-                    .child(
-                        Icon::new(IconName::SquareTerminal)
-                            .size(px(16.))
-                            .text_color(if highlighted {
-                                t.primary
-                            } else {
-                                t.muted_foreground
-                            }),
-                    )
+                Icon::new(IconName::Terminal)
+                    .size(t.scaled(17.))
+                    .text_color(if highlighted {
+                        t.primary
+                    } else {
+                        t.muted_foreground
+                    })
                     .into_any_element()
             })
             .when_some(entry.look, |d, look| {
@@ -437,11 +430,9 @@ impl SessionsSidebar {
                     div()
                         .min_w_0()
                         .truncate()
-                        .text_size(px(13.))
-                        .font_weight(if highlighted || unread_attention {
-                            t.semibold()
-                        } else {
-                            t.medium()
+                        .text_size(t.ui_text())
+                        .when(highlighted || unread_attention, |d| {
+                            d.font_weight(t.medium())
                         })
                         .text_color(if highlighted {
                             t.foreground
@@ -466,6 +457,8 @@ impl SessionsSidebar {
                 .flex_none()
                 .items_center()
                 .gap(px(5.))
+                .min_w(px(46.))
+                .justify_end()
                 .group_hover(row_group.clone(), |s| s.invisible())
                 .child(
                     div()
@@ -541,27 +534,15 @@ impl SessionsSidebar {
             .relative()
             .flex()
             .items_center()
-            .gap_2p5()
+            .gap_2()
             .px_2()
-            .py_2()
+            .h(t.scaled(if plain { 32. } else { 44. }))
+            .flex_none()
             .when(!in_split_rail, |d| d.mx_1p5())
-            .rounded(px(8.))
-            .when(highlighted, |d| {
-                d.bg(t.primary.opacity(0.12)).child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .top_2()
-                        .bottom_2()
-                        .w(px(3.))
-                        .rounded_full()
-                        .bg(t.primary),
-                )
-            })
-            .when(!highlighted, |d| d.hover(|s| s.bg(t.hover.opacity(0.7))))
-            .when(is_kb_selected, |d| {
-                d.border_1().border_color(t.primary.opacity(0.55))
-            })
+            .rounded(px(5.))
+            .when(highlighted, |d| d.bg(t.active))
+            .when(!highlighted, |d| d.hover(|s| s.bg(t.hover)))
+            .when(is_kb_selected, |d| d.border_1().border_color(t.ring))
             .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
                 if e.click_count() >= 2 && !is_popout {
                     this.start_rename(
@@ -577,17 +558,21 @@ impl SessionsSidebar {
             }))
             .child(avatar)
             .child(
-                v_flex()
+                div()
+                    .flex()
+                    .when(!plain, |d| d.flex_col())
+                    .when(plain, |d| d.items_center().gap_2())
                     .flex_1()
                     .min_w_0()
-                    .gap(px(1.))
+                    .when(!plain, |d| d.gap(px(1.)))
+                    .overflow_hidden()
                     .child(title_el)
                     .when(show_subtitle, |d| {
                         d.child(
                             div()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(px(11.5))
+                                .text_size(t.scaled(11.5))
                                 .text_color(if unread_attention {
                                     t.primary
                                 } else {
@@ -720,8 +705,8 @@ impl Render for SessionsSidebar {
                             .mx_1p5()
                             .my(px(2.))
                             .p(px(3.))
-                            .ml_3()
-                            .pl_2()
+                            .ml_4()
+                            .pl_1()
                             .border_l_1()
                             .border_color(t.border)
                             .flex()
@@ -816,75 +801,54 @@ impl Render for SessionsSidebar {
             }))
             .child(self.agent_section(cx))
             .child(
-                div()
-                    .px_3()
-                    .pt_2()
-                    .pb_1()
-                    .text_size(px(12.))
-                    .font_weight(t.semibold())
-                    .text_color(t.muted_foreground)
-                    .child("Sessions"),
-            )
-            .child(
                 h_flex()
                     .flex_none()
                     .px_2()
-                    .pt_0p5()
-                    .pb_1p5()
-                    .gap_2()
+                    .h(t.scaled(34.))
+                    .gap_1()
+                    .text_color(t.muted_foreground)
                     .child(
                         div()
-                            .id("sessions-new-btn")
-                            .pressable(cx)
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .h(px(30.))
-                            .px_2p5()
-                            .rounded(px(7.))
-                            .bg(t.primary.opacity(0.13))
-                            .hover(|s| s.bg(t.primary.opacity(0.22)))
-                            .text_color(t.primary)
-                            .text_size(rems(0.76))
-                            .font_weight(t.semibold())
-                            .child(Icon::new(IconName::Plus).size(px(14.)))
-                            .child("New")
-                            .tooltip(|window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new("New session")
-                                    .build(window, cx)
-                            })
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.spawn_new_session(window, cx)
+                            .pl_1()
+                            .flex_1()
+                            .text_size(t.scaled(12.))
+                            .font_weight(t.medium())
+                            .child("Sessions"),
+                    )
+                    .child(
+                        Button::new("sessions-search")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Search)
+                            .tooltip("Search sessions")
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                s.search_open = !s.search_open;
+                                if s.search_open {
+                                    w.focus(&s.search.read(cx).focus_handle(cx), cx)
+                                } else {
+                                    s.search.update(cx, |i, cx| i.set_value("", w, cx));
+                                    w.focus(&s.focus, cx)
+                                }
+                                cx.notify()
                             })),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .flex_1()
-                            .min_w_0()
-                            .h(px(30.))
-                            .px_2()
-                            .rounded(px(8.))
-                            .bg(t.hover.opacity(0.6))
-                            .border_1()
-                            .border_color(t.border.opacity(0.35))
-                            .child(
-                                div().flex_1().min_w_0().child(
-                                    Input::new(&self.search)
-                                        .xsmall()
-                                        .appearance(false)
-                                        .cleanable(true)
-                                        .prefix(
-                                            Icon::new(IconName::Search)
-                                                .size(px(13.))
-                                                .text_color(t.muted_foreground.opacity(0.8)),
-                                        ),
-                                ),
-                            ),
+                        Button::new("sessions-new-btn")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Plus)
+                            .tooltip("New session")
+                            .on_click(cx.listener(|s, _, w, cx| s.spawn_new_session(w, cx))),
                     ),
             )
+            .when(self.search_open, |d| {
+                d.child(
+                    div()
+                        .px_2()
+                        .pb_1()
+                        .child(Input::new(&self.search).small().cleanable(true)),
+                )
+            })
             .child(body)
             .into_any_element()
     }

@@ -371,7 +371,7 @@ impl SessionsSidebar {
                             .flex_1()
                             .gap_1()
                             .text_size(px(12.))
-                            .font_weight(t.semibold())
+                            .font_weight(t.medium())
                             .child(
                                 Icon::new(if self.studio.collapsed {
                                     IconName::ChevronRight
@@ -428,13 +428,15 @@ impl SessionsSidebar {
                         .max_h(px(176.))
                         .overflow_y_scroll()
                         .children(self.studio.list.iter().enumerate().map(|(i, a)| {
+                            let group: SharedString = format!("skill-row-{i}").into();
                             let run = a.clone();
                             let edit = a.clone();
                             h_flex()
                                 .flex_none()
-                                .h(px(54.))
+                                .group(group.clone())
+                                .h(t.scaled(44.))
                                 .px_1()
-                                .rounded(px(10.))
+                                .rounded(px(5.))
                                 .hover(|s| s.bg(t.hover))
                                 .child(
                                     h_flex()
@@ -445,7 +447,7 @@ impl SessionsSidebar {
                                         .gap_2()
                                         .child(
                                             img(SharedString::new_static(avatars::path(a.avatar)))
-                                                .size(px(36.))
+                                                .size(t.scaled(30.))
                                                 .flex_none(),
                                         )
                                         .child(
@@ -455,8 +457,8 @@ impl SessionsSidebar {
                                                 .child(
                                                     div()
                                                         .truncate()
-                                                        .text_size(px(13.))
-                                                        .font_weight(t.semibold())
+                                                        .text_size(t.ui_text())
+                                                        .font_weight(t.medium())
                                                         .child(a.name.clone()),
                                                 )
                                                 .child(
@@ -493,14 +495,16 @@ impl SessionsSidebar {
                                         .on_click(move |_, w, cx| run.launch(w, cx)),
                                 )
                                 .child(
-                                    Button::new(("edit-agent", i))
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(IconName::Pencil)
-                                        .tooltip("Edit agent")
-                                        .on_click(cx.listener(move |s, _, w, cx| {
-                                            s.edit_skill(Some(edit.clone()), w, cx)
-                                        })),
+                                    div().invisible().group_hover(group, |s| s.visible()).child(
+                                        Button::new(("edit-agent", i))
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(IconName::Pencil)
+                                            .tooltip("Edit agent")
+                                            .on_click(cx.listener(move |s, _, w, cx| {
+                                                s.edit_skill(Some(edit.clone()), w, cx)
+                                            })),
+                                    ),
                                 )
                         })),
                 );
