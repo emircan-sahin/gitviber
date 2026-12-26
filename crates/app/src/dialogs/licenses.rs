@@ -429,7 +429,7 @@ pub(crate) mod generate {
     /// What the app ships that isn't a crate: the bundled fonts, the file icons, the browser's
     /// device table and its reader mode's extractor.
     fn data() -> Vec<(Package, Vec<String>)> {
-        let ui = root().join("crates/ui/assets");
+        let assets = root().join("crates/assets/assets");
         let entry = |name: &str, version: &str, license: &str, url: &str, files: &[PathBuf]| {
             (
                 Package {
@@ -450,28 +450,28 @@ pub(crate) mod generate {
                 "1.4",
                 "OFL-1.1",
                 "https://github.com/vercel/geist-font",
-                &[ui.join("fonts/geist/OFL.txt")],
+                &[assets.join("fonts/geist/OFL.txt")],
             ),
             entry(
                 "Geist Mono",
                 "1.4",
                 "OFL-1.1",
                 "https://github.com/vercel/geist-font",
-                &[ui.join("fonts/geist-mono/OFL.txt")],
+                &[assets.join("fonts/geist-mono/OFL.txt")],
             ),
             entry(
                 "JetBrains Mono",
                 "2.304",
                 "OFL-1.1",
                 "https://github.com/JetBrains/JetBrainsMono",
-                &[ui.join("fonts/jetbrains-mono/OFL.txt")],
+                &[assets.join("fonts/jetbrains-mono/OFL.txt")],
             ),
             entry(
                 "material-icon-theme",
                 "5.38.1",
                 "MIT",
                 "https://github.com/material-extensions/vscode-material-icon-theme",
-                &[ui.join("file-icons/LICENSE")],
+                &[assets.join("file-icons/LICENSE")],
             ),
             // The browser's device sizes, pixel ratios and user agents, as of the day they were
             // taken (its version).
