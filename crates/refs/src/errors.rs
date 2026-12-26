@@ -427,58 +427,52 @@ fatal: Authentication failed for 'https://github.com/owner/repo.git/'";
     }
 
     #[test]
-    fn a_diverged_pull_and_a_push_behind_the_remote_are_told_apart() {
-        assert_eq!(fix(DIVERGED), Some(GitFix::Diverged));
-        assert_eq!(fix(FETCH_FIRST), Some(GitFix::FetchFirst));
-    }
-
-    #[test]
-    fn uncommitted_changes_in_the_way_offer_autostash() {
-        for m in [
-            OVERWRITTEN_BY_MERGE,
-            REBASE_UNSTAGED,
-            REBASE_STAGED,
-            REBASE_REFUSED,
-            REBASE_REFUSED_STAGED,
-        ] {
-            assert_eq!(fix(m), Some(GitFix::Autostash), "{m}");
-        }
-    }
-
-    #[test]
-    fn a_missing_identity_or_a_failed_signature_say_what_to_set_up() {
-        assert_eq!(fix(NO_IDENTITY), Some(GitFix::Identity));
-        assert_eq!(
-            fix("fatal: empty ident name (for <a@b>) not allowed"),
-            Some(GitFix::Identity)
-        );
-        assert_eq!(fix(GPG), Some(GitFix::Signing));
-    }
-
-    #[test]
-    fn conflicted_files_with_nothing_in_progress_offer_opening_changes() {
-        assert_eq!(
-            fix("fatal: Cannot do a keep reset in the middle of a merge."),
-            Some(GitFix::Conflicted)
-        );
-        assert_eq!(
-            fix("f1: needs merge\nerror: you need to resolve your current index first"),
-            Some(GitFix::Conflicted)
-        );
+    fn each_refusal_gets_the_fix_for_it() {
         let not_kept =
             "Your uncommitted changes couldn't be kept in Stashes, so nothing was reset.";
-        assert_eq!(
-            fix(&format!(
-                "{not_kept}\na: unmerged (0123456789abcdef0123456789abcdef01234567)\nCannot save the current index state"
-            )),
-            Some(GitFix::Conflicted)
+        let unmerged = format!(
+            "{not_kept}\na: unmerged (0123456789abcdef0123456789abcdef01234567)\nCannot save the current index state"
         );
-        assert_eq!(
-            fix(&format!(
-                "{not_kept}\nerror: Entry 'n' not uptodate. Cannot merge.\nCannot save the current worktree state"
-            )),
-            Some(GitFix::Conflicted)
+        let not_uptodate = format!(
+            "{not_kept}\nerror: Entry 'n' not uptodate. Cannot merge.\nCannot save the current worktree state"
         );
+        let dubious = "fatal: detected dubious ownership in repository at '/Volumes/Disk/app'
+To add an exception for this directory, call:
+
+\tgit config --global --add safe.directory /Volumes/Disk/app";
+        for (message, expected) in [
+            (DIVERGED, GitFix::Diverged),
+            // Commits someone else pushed: a pull first.
+            (FETCH_FIRST, GitFix::FetchFirst),
+            (NON_FAST_FORWARD, GitFix::FetchFirst),
+            (STALE_INFO, GitFix::FetchFirst),
+            (UPDATED_SINCE_CHECKOUT, GitFix::FetchFirst),
+            (OVERWRITTEN_BY_MERGE, GitFix::Autostash),
+            (REBASE_UNSTAGED, GitFix::Autostash),
+            (REBASE_STAGED, GitFix::Autostash),
+            (REBASE_REFUSED, GitFix::Autostash),
+            (REBASE_REFUSED_STAGED, GitFix::Autostash),
+            (NO_IDENTITY, GitFix::Identity),
+            (
+                "fatal: empty ident name (for <a@b>) not allowed",
+                GitFix::Identity,
+            ),
+            (GPG, GitFix::Signing),
+            // Conflicted files with nothing in progress.
+            (
+                "fatal: Cannot do a keep reset in the middle of a merge.",
+                GitFix::Conflicted,
+            ),
+            (
+                "f1: needs merge\nerror: you need to resolve your current index first",
+                GitFix::Conflicted,
+            ),
+            (unmerged.as_str(), GitFix::Conflicted),
+            (not_uptodate.as_str(), GitFix::Conflicted),
+            (dubious, GitFix::SafeDirectory),
+        ] {
+            assert_eq!(fix(message), Some(expected), "{message}");
+        }
     }
 
     #[test]
@@ -521,15 +515,6 @@ Another git process seems to be running in this repository.";
             ),
             None
         );
-    }
-
-    #[test]
-    fn a_repository_another_user_owns_offers_trusting_it() {
-        let refused = "fatal: detected dubious ownership in repository at '/Volumes/Disk/app'
-To add an exception for this directory, call:
-
-\tgit config --global --add safe.directory /Volumes/Disk/app";
-        assert_eq!(fix(refused), Some(GitFix::SafeDirectory));
     }
 
     const PUSH_PROTECTION: &str = "remote: error: GH013: Repository rule violations found for refs/heads/main.
@@ -692,23 +677,6 @@ To github.com:owner/repo.git
     }
 
     #[test]
-    fn a_hook_quoting_gits_messages_isnt_taken_for_them() {
-        assert_eq!(explain_git_error(HOOK_OUTPUT), None);
-    }
-
-    #[test]
-    fn a_push_refused_over_commits_someone_else_pushed_wants_a_pull() {
-        for m in [
-            FETCH_FIRST,
-            NON_FAST_FORWARD,
-            STALE_INFO,
-            UPDATED_SINCE_CHECKOUT,
-        ] {
-            assert_eq!(fix(m), Some(GitFix::FetchFirst), "{m}");
-        }
-    }
-
-    #[test]
     fn what_the_app_handles_elsewhere_stays_gits_own_words() {
         assert_eq!(explain_git_error(OVERWRITTEN_BY_CHECKOUT), None);
         assert_eq!(
@@ -716,5 +684,7 @@ To github.com:owner/repo.git
             None
         );
         assert_eq!(explain_git_error(""), None);
+        // A hook quoting git's messages isn't taken for them.
+        assert_eq!(explain_git_error(HOOK_OUTPUT), None);
     }
 }

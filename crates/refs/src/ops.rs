@@ -1756,13 +1756,6 @@ mod tests {
     }
 
     #[test]
-    fn switch_note_says_back_only_for_undo() {
-        assert_eq!(switch_note(false, Some("main")), ": switches back to main");
-        assert_eq!(switch_note(true, Some("feat")), ": switches to feat");
-        assert_eq!(switch_note(false, None), "");
-    }
-
-    #[test]
     fn asks_only_when_a_switch_takes_uncommitted_changes_along() {
         assert_eq!(
             switch_question(false, &[at(Some("main"))], Some(false)),
@@ -1780,5 +1773,9 @@ mod tests {
                 .unwrap()
                 .contains("redo switches to feat")
         );
+        // The same words in a tooltip; a step that switches nowhere adds nothing.
+        assert_eq!(switch_note(false, Some("main")), ": switches back to main");
+        assert_eq!(switch_note(true, Some("feat")), ": switches to feat");
+        assert_eq!(switch_note(false, None), "");
     }
 }

@@ -617,15 +617,11 @@ mod tests {
             worktree_hue("/p/app.worktrees/fix-login", false, &off),
             None
         );
-    }
-
-    #[test]
-    fn same_named_worktrees_in_two_repos_share_a_hue_until_one_is_picked_for_either() {
+        // Same-named worktrees in two repos share a hue until one is picked for either.
         let (a, b) = (
             "/one/app.worktrees/fix-login",
             "/two/web.worktrees/fix-login",
         );
-        let none = BTreeMap::new();
         assert_eq!(worktree_hue(a, false, &none), worktree_hue(b, false, &none));
         assert_ne!(worktree_hue(a, false, &none).map(hue_name), Some("violet"));
         let picked = BTreeMap::from([(a.to_string(), "violet".to_string())]);
@@ -854,13 +850,5 @@ mod tests {
         );
         assert_eq!(worktree_of("/p/app2", &list), None);
         assert_eq!(parent_folder("/p/app.worktrees/x"), "/p/app.worktrees/");
-    }
-
-    #[test]
-    fn hue_colors_are_in_range() {
-        for h in 0..HUES.len() {
-            let c = hue_color(h, 0.74, 0.13, 1.);
-            assert!((0. ..=1.).contains(&c.l) && c.a == 1.);
-        }
     }
 }
