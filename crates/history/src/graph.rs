@@ -257,11 +257,8 @@ mod tests {
         let r = rows(REUSED, None);
         assert_eq!(r[1].col, r[3].col);
         assert_ne!(r[1].id, r[3].id);
-    }
-
-    #[test]
-    fn a_freed_lane_is_reused_rather_than_widening_the_graph() {
-        assert_eq!(rows(REUSED, None).iter().map(|r| r.width).max(), Some(2));
+        // The freed lane is reused rather than widening the graph.
+        assert_eq!(r.iter().map(|r| r.width).max(), Some(2));
     }
 
     #[test]

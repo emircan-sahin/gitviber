@@ -236,32 +236,23 @@ mod tests {
     }
 
     #[test]
-    fn a_gap_names_the_commit_the_moved_ones_go_under() {
+    fn a_drop_in_a_gap_names_the_commit_the_moved_ones_go_under() {
         assert_eq!(place(&["a"], "c", Where::Below), some("c"));
         assert_eq!(place(&["a"], "c", Where::Above), some("d"));
         assert_eq!(place(&["a"], "e", Where::Above), Some(None));
         assert_eq!(place(&["d", "a"], "c", Where::Above), some("e"));
         assert_eq!(place(&["e", "a"], "d", Where::Above), Some(None));
-    }
-
-    #[test]
-    fn dropping_where_they_are_changes_nothing() {
+        // Dropping where they are changes nothing.
         assert_eq!(place(&["c"], "d", Where::Below), None);
         assert_eq!(place(&["c"], "b", Where::Above), None);
         assert_eq!(place(&["e"], "d", Where::Above), None);
         assert_eq!(place(&["c", "b"], "a", Where::Above), None);
         assert_eq!(place(&["d", "b"], "c", Where::Above), some("e"));
-    }
-
-    #[test]
-    fn the_ends_of_the_list() {
+        // The ends of the list.
         assert_eq!(place(&["c"], "a", Where::Below), some("a"));
         assert_eq!(place(&["e", "d", "c", "b"], "a", Where::Above), None);
         assert_eq!(place(&["e", "d"], "a", Where::Below), some("a"));
-    }
-
-    #[test]
-    fn a_gap_between_picked_commits_gathers_them() {
+        // A gap between picked commits gathers them.
         assert_eq!(place(&["d", "b"], "c", Where::Below), some("c"));
         assert_eq!(place(&["e", "a"], "c", Where::Above), some("d"));
     }

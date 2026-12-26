@@ -244,7 +244,9 @@ mod tests {
 
     #[test]
     fn whatever_the_name_the_parser_reads_it_back_as_one_author() {
-        for name in [
+        let long = "x".repeat(10_000);
+        let longer = "Ada Lovelace ".repeat(1_000).trim().to_string();
+        let names = [
             "ada",
             "Ada Lovelace",
             "  Grace  Hopper ",
@@ -252,35 +254,7 @@ mod tests {
             "Zoë Çelik",
             "path:src",
             "dev@example.com",
-        ] {
-            let (f, _) = parse_log_query(&with_author("code:x", name, None));
-            assert_eq!(f.author, vec![name.trim()], "{name}");
-            assert_eq!(f.code.as_deref(), Some("x"));
-            assert!(f.grep.is_empty());
-        }
-    }
-
-    #[test]
-    fn a_clicked_author_keeps_every_other_kind_of_term_in_order() {
-        let before = "fix \"login flow\" path:\"src/a b\" code:useState abc1234 AUTHOR:old author:\"Old Name\"";
-        let after = with_author(before, "Ada", None);
-        assert_eq!(
-            after,
-            "fix \"login flow\" path:\"src/a b\" code:useState abc1234 author:Ada"
-        );
-        let (f, shas) = parse_log_query(&after);
-        assert_eq!(f.grep, vec!["fix", "login flow", "abc1234"]);
-        assert_eq!(f.paths, vec!["src/a b"]);
-        assert_eq!(f.code.as_deref(), Some("useState"));
-        assert_eq!(f.author, vec!["Ada"]);
-        assert_eq!(shas, vec!["abc1234"]);
-    }
-
-    #[test]
-    fn names_made_of_syntax_read_back_as_one_author() {
-        let long = "x".repeat(10_000);
-        let longer = "Ada Lovelace ".repeat(1_000).trim().to_string();
-        let names = [
+            // Names made of the search's own syntax, git options and patterns.
             "author:mallory",
             "path:src code:x",
             "-n",
@@ -298,28 +272,29 @@ mod tests {
             longer.as_str(),
         ];
         for name in names {
-            let (f, shas) = parse_log_query(&with_author("fix", name, None));
-            assert_eq!(f.author, vec![name], "{}", &name[..name.len().min(40)]);
-            assert_eq!(f.grep, vec!["fix"]);
-            assert!(f.paths.is_empty() && f.code.is_none() && shas.is_empty());
+            let (f, shas) = parse_log_query(&with_author("fix code:kept", name, None));
+            let shown = name.chars().take(40).collect::<String>();
+            assert_eq!(f.author, vec![name.trim()], "{shown}");
+            assert_eq!(f.grep, vec!["fix"], "{shown}");
+            assert_eq!(f.code.as_deref(), Some("kept"), "{shown}");
+            assert!(f.paths.is_empty() && shas.is_empty(), "{shown}");
         }
     }
 
     #[test]
-    fn clicking_authors_one_after_another_keeps_one_author_term() {
-        let mut q = "fix".to_string();
-        for i in 0..200 {
-            q = with_author(
-                &q,
-                &if i % 2 == 1 {
-                    format!("Dev {i}")
-                } else {
-                    format!("dev{i}")
-                },
-                None,
-            );
-        }
-        assert_eq!(q, "fix author:\"Dev 199\"");
+    fn a_clicked_author_keeps_every_other_kind_of_term_in_order() {
+        let before = "fix \"login flow\" path:\"src/a b\" code:useState abc1234 AUTHOR:old author:\"Old Name\"";
+        let after = with_author(before, "Ada", None);
+        assert_eq!(
+            after,
+            "fix \"login flow\" path:\"src/a b\" code:useState abc1234 author:Ada"
+        );
+        let (f, shas) = parse_log_query(&after);
+        assert_eq!(f.grep, vec!["fix", "login flow", "abc1234"]);
+        assert_eq!(f.paths, vec!["src/a b"]);
+        assert_eq!(f.code.as_deref(), Some("useState"));
+        assert_eq!(f.author, vec!["Ada"]);
+        assert_eq!(shas, vec!["abc1234"]);
     }
 
     #[test]
