@@ -37,7 +37,7 @@ workbench: [ShowCommands, QuickOpen, OpenChange, OpenSettings, ShortcutOverlay],
     search: [FindInFiles],
     media: [ZoomIn, ZoomOut, Fit],
     markdown: [ZoomIn, ZoomOut, ZoomReset],
-    terminal: [Toggle, Focus, NewInProject, ShowAgents, ResumeConversation, New, Split, SplitDown, Clear, Close, PrevPane, NextPane, FocusLeft, FocusRight, FocusUp, FocusDown, ToggleMaximize, ZoomPane, EqualizePanes, RenamePane, FontZoomIn, FontZoomOut, FontZoomReset, PrevCommand, NextCommand, Hints, FocusTabs, DockBottom, DockRight, DockLeft, PopOut, PopOutPane, MovePaneToNewTab],
+    terminal: [Toggle, Focus, NewInProject, ShowAgents, ResumeConversation, RestoreLast, New, Split, SplitDown, Clear, Close, PrevPane, NextPane, FocusLeft, FocusRight, FocusUp, FocusDown, ToggleMaximize, ZoomPane, EqualizePanes, RenamePane, FontZoomIn, FontZoomOut, FontZoomReset, PrevCommand, NextCommand, Hints, FocusTabs, DockBottom, DockRight, DockLeft, PopOut, PopOutPane, MovePaneToNewTab],
     voice: [Toggle, Cancel],
     browser: [Open, FocusAddress, Reload, Back, Forward, Inspect, Pick, ToggleDevice, ClearData, Find, FindNext, FindPrev, ZoomIn, ZoomOut, ZoomReset, ToggleReader],
     explorer: [Rename, Delete],
@@ -411,6 +411,13 @@ pub static COMMANDS: &[Command] = &[
     cmd::<terminal::ResumeConversation>(
         "terminal.resumeConversation",
         "Resume a Conversation…",
+        Terminal,
+        &[],
+    ),
+    // The terminals last run left, while they're on offer (also the + menu's).
+    cmd::<terminal::RestoreLast>(
+        "terminal.restoreLast",
+        "Restore Last Terminals",
         Terminal,
         &[],
     ),

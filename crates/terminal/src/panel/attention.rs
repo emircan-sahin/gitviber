@@ -569,6 +569,7 @@ impl TerminalPanel {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
+        self.pane_ran(id, end.command.as_deref());
         let s = Settings::get(cx);
         if !s.notify_long_command || end.duration.as_secs_f64() <= s.long_command_seconds as f64 {
             return;
@@ -607,6 +608,9 @@ impl TerminalPanel {
         live: bool,
         cx: &mut Context<Self>,
     ) {
+        if let Some(agent) = &read {
+            self.pane_runs(id, agent);
+        }
         let Some(slot) = self.panes.get_mut(&id) else {
             return;
         };

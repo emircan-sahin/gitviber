@@ -123,6 +123,8 @@ struct PaneSlot {
     told: bool,
     /// The coding agent running in it, until the shell prompts again.
     agent: Option<crate::agent::PaneAgent>,
+    /// The agent it was restored with, kept in the save until it runs again (`saved.rs`).
+    resume: Option<crate::agent::SavedAgent>,
     /// Its agent reports its state in-band, in order with its output: its state file's changes,
     /// read on another thread, can arrive out of turn and only say it's gone.
     in_band: bool,
@@ -224,8 +226,6 @@ pub struct TerminalPanel {
     epoch: std::time::Instant,
     /// This window's place in the session save.
     save_key: u64,
-    /// Last run's terminals, offered and not taken up yet.
-    offer: Option<saved::SavedSet>,
     divider: Option<DividerDrag>,
     split_bounds: SplitBounds,
     /// Viewport bounds of the active terminal body, used for outer-edge root split detection.
@@ -647,6 +647,9 @@ pub(crate) fn register(cx: &mut App) {
     cx.on_action(|_: &terminal::New, cx| {
         in_front(cx, true, |p, window, cx| p.new_terminal(window, cx))
     });
+    cx.on_action(|_: &terminal::RestoreLast, cx| {
+        in_front(cx, true, |p, window, cx| p.accept_restore(window, cx))
+    });
     cx.on_action(|_: &terminal::EqualizePanes, cx| {
         in_front(cx, true, |p, _, cx| {
             if let Some(gid) = p.active_group().map(|g| g.id) {
@@ -804,7 +807,6 @@ impl TerminalPanel {
             round: None,
             epoch: std::time::Instant::now(),
             save_key: fresh_id(),
-            offer: None,
             divider: None,
             split_bounds: Rc::default(),
             body_bounds: Rc::default(),
@@ -1904,6 +1906,7 @@ impl TerminalPanel {
                 rang: false,
                 told: false,
                 agent: None,
+                resume: None,
                 in_band: false,
                 pending_state: None,
                 asked: None,
@@ -3244,7 +3247,8 @@ impl TerminalPanel {
                             IconName::ChevronDown,
                             "New terminal in another folder, or resume a conversation",
                         )
-                        .dropdown_menu(move |menu, _, _| {
+                        .dropdown_menu(move |menu, _, cx| {
+                            let menu = saved::offer_items(menu, &weak, cx);
                             build_new_elsewhere_menu(menu, weak.clone(), &worktrees, &projects)
                         }),
                     )
