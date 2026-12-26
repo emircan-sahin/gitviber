@@ -261,12 +261,12 @@ impl Monitor {
         self.hot_since = hot.then(|| self.hot_since.unwrap_or_else(Instant::now));
         let shown = Shown {
             cpu: match (reading.timed, &self.shown) {
-                (true, _) => format!("CPU {:>3}%", reading.total.cpu.round()),
+                (true, _) => cpu_text(Some(reading.total.cpu)),
                 // A restart's first reading keeps what was there until the next one.
                 (false, Some(s)) => s.cpu.clone(),
-                (false, None) => "CPU   –%".into(),
+                (false, None) => cpu_text(None),
             },
-            memory: format!("RAM {:>4.1} GB", gigabytes(reading.total.memory)),
+            memory: memory_text(reading.total.memory),
             hot: self.hot_since.is_some_and(|at| at.elapsed() >= HOT_FOR),
             tight: reading.tight,
         };
@@ -314,6 +314,27 @@ fn read_disks(paths: Vec<PathBuf>) -> Vec<(PathBuf, Option<Disk>)> {
             (p, disk)
         })
         .collect()
+}
+
+/// "CPU 12% "; a dash before there's a share to show. This and the two below pad after the
+/// number, so it stays by its label and a digit more or less shifts nothing.
+fn cpu_text(cpu: Option<f32>) -> String {
+    let share = cpu.map_or_else(|| "–".to_string(), |c| format!("{c:.0}"));
+    format!("CPU {:<4}", format!("{share}%"))
+}
+
+/// "RAM 1.4 GB ", always in gigabytes.
+fn memory_text(bytes: u64) -> String {
+    format!("RAM {:<7}", format!("{:.1} GB", gigabytes(bytes)))
+}
+
+/// "159 GB free", or "159 GB" where the words don't fit.
+fn free_text(free: &str, words: bool) -> String {
+    if words {
+        format!("{:<11}", format!("{free} free"))
+    } else {
+        format!("{free:<6}")
+    }
 }
 
 fn gigabytes(bytes: u64) -> f64 {
@@ -430,11 +451,6 @@ fn free_space(room: Room, fit: &Fit, cx: &App) -> impl IntoElement {
         (t.muted_foreground, t.muted_foreground)
     };
     let tip = format!("{} free of {}", room.free, room.total);
-    // Padded to three figures, so a byte more or less shifts nothing.
-    let free = match room.free.split_once(' ') {
-        Some((number, unit)) => format!("{number:>3} {unit}"),
-        None => room.free,
-    };
     div()
         .id("status-disk")
         .debug_selector(|| "status-disk".into())
@@ -460,11 +476,7 @@ fn free_space(room: Room, fit: &Fit, cx: &App) -> impl IntoElement {
                     ),
             )
         })
-        .child(if fit.words {
-            format!("{free} free")
-        } else {
-            free
-        })
+        .child(free_text(&room.free, fit.words))
         .tooltip(move |window, cx| {
             gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
         })
@@ -522,6 +534,18 @@ mod tests {
     fn memory_reads_in_the_unit_that_fits() {
         assert_eq!(bytes(40 << 20), "40 MB");
         assert_eq!(bytes(3 << 29), "1.5 GB");
+    }
+
+    #[test]
+    fn numbers_keep_their_width_and_stay_by_their_label() {
+        assert_eq!(cpu_text(Some(0.4)), "CPU 0%  ");
+        assert_eq!(cpu_text(Some(100.)), "CPU 100%");
+        assert_eq!(cpu_text(None), "CPU –%  ");
+        assert_eq!(memory_text(3 << 29), "RAM 1.5 GB ");
+        assert_eq!(memory_text(12 << 30), "RAM 12.0 GB");
+        assert_eq!(free_text("74 GB", true), "74 GB free ");
+        assert_eq!(free_text("159 GB", true), "159 GB free");
+        assert_eq!(free_text("9.4 GB", false), "9.4 GB");
     }
 
     #[test]
@@ -607,7 +631,7 @@ mod tests {
         let shown = vcx.update(|_, cx| Monitor::shared(cx).read(cx).shown.clone());
         let shown = shown.expect("two readings in");
         assert!(!shown.cpu.contains('–'), "{shown:?}");
-        assert!(shown.memory.ends_with(" GB"), "{shown:?}");
+        assert!(shown.memory.trim_end().ends_with(" GB"), "{shown:?}");
         assert!(running(&mut vcx));
         draw(&mut vcx);
         assert!(vcx.debug_bounds("status-usage").is_some());

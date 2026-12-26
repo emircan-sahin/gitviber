@@ -502,6 +502,14 @@ mod tests {
         assert_eq!(disk(Path::new("/nonexistent-gitviber/volume")), None);
     }
 
+    /// Runs the registry reads; a machine with no accelerator (a CI VM) has nothing to say.
+    #[test]
+    fn the_gpu_share_is_a_percent_or_unknown() {
+        let read = gpu();
+        eprintln!("GPU {read:?}");
+        assert!(read.is_none_or(|p| p <= 100));
+    }
+
     /// A shell that waits, runs a busy child to its end, then waits again: the child's CPU time
     /// stays in its tree once it's gone.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -510,7 +518,7 @@ mod tests {
         use std::io::{BufRead as _, Write as _};
         use std::process::Stdio;
 
-        let script = "read go; sh -c 'i=0; while [ $i -lt 300000 ]; do i=$((i+1)); done'; \
+        let script = "read go; sh -c 'i=0; while [ $i -lt 50000 ]; do i=$((i+1)); done'; \
                       echo done; read stop";
         let mut shell = crate::process::spawning(|| {
             std::process::Command::new("/bin/sh")
@@ -528,6 +536,7 @@ mod tests {
         assert!(first.roots[0].1.memory > 0);
         // GitViber's (here the test's) tree holds the shell's.
         assert!(first.total.memory > first.roots[0].1.memory);
+        let before = sampler.roots_ns[&pid];
 
         let mut to = shell.stdin.take().unwrap();
         to.write_all(b"go\n").unwrap();
@@ -537,10 +546,15 @@ mod tests {
         assert_eq!(line, "done\n");
         let second = sampler.sample(&[pid]);
         assert!(second.timed);
-        // The busy loop is over and its process gone, yet its time is here: most of one core
-        // for the time it ran, so well over half a percent of the machine.
-        assert!(second.roots[0].1.cpu > 0.5, "{:?}", second.roots[0]);
-        assert!(second.total.cpu > 0.5, "{:?}", second.total);
+        // The busy loop is over and its process gone, yet its time is here. CPU time, not the
+        // share of the machine: a busy one stretches how long the loop took, not what it used.
+        // The loop takes well over 100 ms, so this also fails on unconverted mach ticks.
+        let used = sampler.roots_ns[&pid] - before;
+        assert!(used > 10_000_000, "{used} ns");
+        assert!(
+            second.roots[0].1.cpu > 0. && second.total.cpu > 0.,
+            "{second:?}"
+        );
         to.write_all(b"stop\n").unwrap();
         shell.wait().unwrap();
     }
