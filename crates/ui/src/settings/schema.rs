@@ -895,7 +895,7 @@ settings! {
     open_in_app: String = String::new(),
     open_in_custom: Vec<CustomApp> = Vec::new(),
     open_in_hide_builtins: bool = false,
-    /// The projects are listed at the top of the left panel as well as in the top bar's switcher.
+    /// Move the project switcher to a vertical rail beside the workspace.
     sidebar_projects: bool = false,
     /// Opt-in voice dictation powered by the user's own Gemini API key (stored encrypted, never here).
     voice_enabled: bool = false,

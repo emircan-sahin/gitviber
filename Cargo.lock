@@ -2369,6 +2369,7 @@ dependencies = [
  "gitviber-voice",
  "gpui-kit",
  "gpui-pre",
+ "image",
  "miniz_oxide 0.8.9",
  "objc2 0.6.4",
  "raw-window-handle",

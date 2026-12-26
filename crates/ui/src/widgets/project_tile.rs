@@ -1,5 +1,6 @@
 //! A project's tile: its folder's first letter on the project's color (projects.rs).
 
+use gpui_kit::StyledImage as _;
 use gpui_kit::{
     App, Context, Div, FontWeight, IntoElement, ParentElement as _, Render, Styled as _, Window,
     div, px, rems, rgb,
@@ -11,6 +12,24 @@ use crate::theme::ActiveAppTheme;
 
 /// `size` in pixels: 16 in a compact row, 18 in the top bar, 24 in a roomy list.
 pub fn project_tile(path: &str, size: f32, cx: &App) -> Div {
+    if let Some(id) = cx
+        .try_global::<UiState>()
+        .and_then(|s| s.project_org.icons.get(path))
+    {
+        let path = crate::store::config_dir()
+            .join("project-icons")
+            .join(format!("{id}.png"));
+        return div()
+            .flex_none()
+            .size(px(size))
+            .rounded(px(4.))
+            .overflow_hidden()
+            .child(
+                gpui_kit::img(path)
+                    .size_full()
+                    .object_fit(gpui_kit::ObjectFit::Contain),
+            );
+    }
     let swatch = cx
         .try_global::<UiState>()
         .map(|s| s.project_org.swatch_of(path))

@@ -898,41 +898,6 @@ impl WorkspaceView {
             .w(px(width))
             .h_full()
             .bg(t.chrome(t.panel))
-            .when(
-                slot == Slot::Left && Settings::get(cx).sidebar_projects,
-                |d| {
-                    let project = self.workspace.read(cx).project().cloned();
-                    let (main, away) = project
-                        .and_then(|p| {
-                            let p_ = p.read(cx);
-                            let main = p_.main_worktree()?.to_string_lossy().into_owned();
-                            let root = p_.root().to_string_lossy().into_owned();
-                            let worktrees = gitviber_refs::RepoState::existing(&p, cx)
-                                .map(|s| s.read(cx).worktrees.clone())
-                                .unwrap_or_default();
-                            let away = crate::projects::away_of(&root, &main, &worktrees);
-                            Some((Some(main), away))
-                        })
-                        .unwrap_or_default();
-                    // About five rows show, the rest scroll.
-                    d.child(
-                        div()
-                            .flex_none()
-                            .p_1()
-                            .border_b_1()
-                            .border_color(t.border)
-                            .child(crate::projects::list(
-                                "sidebar-projects-list",
-                                main,
-                                away,
-                                true,
-                                Some(140.),
-                                window,
-                                cx,
-                            )),
-                    )
-                },
-            )
             .when(slot == Slot::Left, |d| d.border_r_1())
             .when(slot == Slot::Right, |d| d.border_l_1())
             .border_color(t.border)
@@ -1563,6 +1528,29 @@ impl Render for WorkspaceView {
             self.save_sizes(cx);
         }
         self.drawn_sides = (None, None);
+        let rail = if Settings::get(cx).sidebar_projects
+            && let Some(project) = ctx.project.as_ref()
+        {
+            let p = project.read(cx);
+            let main = p
+                .main_worktree()
+                .unwrap_or(p.root())
+                .to_string_lossy()
+                .into_owned();
+            let root = p.root().to_string_lossy().into_owned();
+            let away = gitviber_refs::RepoState::existing(project, cx)
+                .and_then(|s| crate::projects::away_of(&root, &main, &s.read(cx).worktrees));
+            let chip = gitviber_refs::project_picker::project_chip(&ctx, window, cx);
+            Some(crate::projects::rail(main, away, chip, window, cx))
+        } else {
+            None
+        };
+        let available = f32::from(viewport.width)
+            - if rail.is_some() {
+                f32::from(t.scaled(52.))
+            } else {
+                0.
+            };
         let body: AnyElement = if !ws_has_project && !ws_has_tabs {
             match crate::dialogs::needs_git::missing(cx) {
                 Some(info) => crate::dialogs::needs_git::screen(info, cx),
@@ -1601,15 +1589,14 @@ impl Render for WorkspaceView {
             }
         } else {
             let (left_w, right_w) = layout::fit_sides(
-                f32::from(viewport.width),
+                available,
                 left_shown.then_some(self.sizes.left.size),
                 right_shown.then_some(self.sizes.right.size),
             );
             self.drawn_sides = (left_w, right_w);
             let left = left_w.map(|w| self.side(Slot::Left, w, window, cx));
             let right = right_w.map(|w| self.side(Slot::Right, w, window, cx));
-            let center_span =
-                (f32::from(viewport.width) - left_w.unwrap_or(0.) - right_w.unwrap_or(0.)).max(0.);
+            let center_span = (available - left_w.unwrap_or(0.) - right_w.unwrap_or(0.)).max(0.);
             let center_col = if maximized {
                 div()
                     .id("column")
@@ -1847,7 +1834,17 @@ impl Render for WorkspaceView {
             })
             .map(|d| gitviber_github::pull_actions(d, repo.as_deref()))
             .child(top)
-            .child(body)
+            .child(if let Some(rail) = rail {
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .child(rail)
+                    .child(body)
+                    .into_any_element()
+            } else {
+                body
+            })
             .child(status)
             .child(self.voice.clone())
             .child(self.overlay.clone())

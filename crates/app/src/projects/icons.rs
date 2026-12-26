@@ -1,0 +1,143 @@
+use super::*;
+use gpui_kit::component::{
+    WindowExt as _,
+    input::{Input, InputState},
+};
+use std::hash::{Hash as _, Hasher as _};
+use std::io::{Cursor, Read as _};
+
+enum Source {
+    File(PathBuf),
+    Website(String),
+}
+
+fn image_id(source: Source) -> Option<u64> {
+    let bytes = match source {
+        Source::File(path) => {
+            let mut data = Vec::new();
+            let path =
+                gitviber_core::fs::resolve(path.parent()?, path.file_name()?.to_str()?).ok()?;
+            if !path.is_file() {
+                return None;
+            }
+            let file = std::fs::File::open(path).ok()?;
+            if !file.metadata().ok()?.is_file() {
+                return None;
+            }
+            file.take(8 * 1024 * 1024 + 1).read_to_end(&mut data).ok()?;
+            if data.len() > 8 * 1024 * 1024 {
+                return None;
+            }
+            data
+        }
+        Source::Website(url) => api::app::project_favicon(&url)?,
+    };
+    let png = thumbnail(bytes)?;
+    let mut hash = std::hash::DefaultHasher::new();
+    png.hash(&mut hash);
+    let key = hash.finish();
+    let dir = gitviber_ui::store::config_dir().join("project-icons");
+    std::fs::create_dir_all(&dir).ok()?;
+    std::fs::write(dir.join(format!("{key}.png")), png).ok()?;
+    Some(key)
+}
+fn thumbnail(bytes: Vec<u8>) -> Option<Vec<u8>> {
+    let mut reader = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(4096);
+    limits.max_image_height = Some(4096);
+    limits.max_alloc = Some(80 * 1024 * 1024);
+    reader.limits(limits);
+    let img = reader.decode().ok()?.thumbnail(96, 96);
+    let mut png = Cursor::new(Vec::new());
+    img.write_to(&mut png, image::ImageFormat::Png).ok()?;
+    Some(png.into_inner())
+}
+
+#[test]
+fn project_tile_converts_icons_and_rejects_unknown_data() {
+    let mut ico = Cursor::new(Vec::new());
+    image::DynamicImage::new_rgba8(128, 128)
+        .write_to(&mut ico, image::ImageFormat::Ico)
+        .unwrap();
+    let bytes = thumbnail(ico.into_inner()).unwrap();
+    assert_eq!(image::load_from_memory(&bytes).unwrap().width(), 96);
+    assert!(thumbnail(b"<html>Not an icon</html>".to_vec()).is_none());
+}
+
+fn set(project: String, source: Source, cx: &mut App) {
+    let website = matches!(source, Source::Website(_));
+    cx.spawn(async move |cx| {
+        let id = cx.background_spawn(async move { image_id(source) }).await;
+        cx.update(|cx| {
+            if let Some(id) = id {
+                UiState::update(cx, |s| {
+                    if s.recent_projects.contains(&project) {
+                        s.project_org.icons.insert(project, id);
+                    }
+                });
+            } else {
+                toast(
+                    Toast::info(if website {
+                        "No supported website icon found. Kept the current tile."
+                    } else {
+                        "Choose a PNG, JPEG, WebP or ICO up to 8 MB and 4096 × 4096."
+                    }),
+                    cx,
+                );
+            }
+        });
+    })
+    .detach();
+}
+
+pub(super) fn choose(project: String, cx: &mut App) {
+    let picked = cx.prompt_for_paths(PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple: false,
+        prompt: Some("Choose Project Image".into()),
+    });
+    cx.spawn(async move |cx| {
+        if let Ok(Ok(Some(files))) = picked.await
+            && let Some(path) = files.into_iter().next()
+        {
+            cx.update(|cx| set(project, Source::File(path), cx));
+        }
+    })
+    .detach();
+}
+pub(super) fn website(project: String, w: &mut Window, cx: &mut App) {
+    let url = cx.new(|cx| InputState::new(w, cx).placeholder("https://example.com"));
+    let first = std::cell::Cell::new(true);
+    w.open_dialog(cx, move |d, w, cx| {
+        if first.replace(false) {
+            url.update(cx, |i, cx| i.focus(w, cx));
+        }
+        let name = project.clone();
+        let weak = url.downgrade();
+        d.title("Use website icon")
+            .w(px(380.))
+            .child(Input::new(&url))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(cx.app_theme().muted_foreground)
+                    .child("Fetch the site’s icon once over HTTPS. Only the image is saved."),
+            )
+            .child(
+                Button::new("fetch-favicon")
+                    .primary()
+                    .label("Use icon")
+                    .on_click(move |_, w, cx| {
+                        if let Some(input) = weak.upgrade() {
+                            let site = input.read(cx).value().to_string();
+                            w.close_dialog(cx);
+                            set(name.clone(), Source::Website(site), cx);
+                        }
+                    }),
+            )
+    });
+}

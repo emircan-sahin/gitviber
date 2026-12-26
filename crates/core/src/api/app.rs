@@ -303,3 +303,70 @@ pub fn notification_settings(_core: &Core) -> Res<()> {
     let id = notifications::bundle_id().unwrap_or_else(|| paths::IDENTIFIER.to_string());
     launch::notification_settings(&id)
 }
+
+fn icon_origin(site: &str) -> Option<url::Url> {
+    let site = site.trim();
+    let mut url = url::Url::parse(&if site.contains("://") {
+        site.to_owned()
+    } else {
+        format!("https://{site}")
+    })
+    .ok()?;
+    if !matches!(url.scheme(), "https" | "http")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.host_str().is_none()
+    {
+        return None;
+    }
+    url.set_scheme("https").ok()?;
+    url.set_path("/");
+    url.set_query(None);
+    url.set_fragment(None);
+    Some(url)
+}
+
+/// User-initiated only. Never send a repository path or GitHub credentials.
+pub fn project_favicon(site: &str) -> Option<Vec<u8>> {
+    let mut url = icon_origin(site)?;
+    let client: ureq::Agent = ureq::Agent::config_builder()
+        .https_only(true)
+        .max_redirects(3)
+        .timeout_global(Some(std::time::Duration::from_secs(5)))
+        .build()
+        .into();
+    for path in ["/favicon.ico", "/favicon.png", "/apple-touch-icon.png"] {
+        url.set_path(path);
+        let Ok(mut response) = client.get(url.as_str()).call() else {
+            continue;
+        };
+        let Ok(bytes) = response
+            .body_mut()
+            .with_config()
+            .limit(1_048_576)
+            .read_to_vec()
+        else {
+            continue;
+        };
+        if bytes.starts_with(&[0, 0, 1, 0])
+            || bytes.starts_with(b"\x89PNG")
+            || bytes.starts_with(&[255, 216, 255])
+            || bytes.starts_with(b"RIFF")
+        {
+            return Some(bytes);
+        }
+    }
+    None
+}
+
+#[test]
+fn favicon_only_uses_the_site_origin() {
+    assert_eq!(
+        icon_origin("example.com/private?query=1#secret")
+            .unwrap()
+            .as_str(),
+        "https://example.com/"
+    );
+    assert!(icon_origin("https://name:password@example.com").is_none());
+    assert!(icon_origin("file:///tmp/secret").is_none());
+}

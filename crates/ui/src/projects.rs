@@ -50,6 +50,8 @@ pub struct ProjectOrg {
     /// a project keeps its color as others come and go.
     #[serde(deserialize_with = "lenient")]
     pub colors: BTreeMap<String, String>,
+    #[serde(deserialize_with = "lenient")]
+    pub icons: BTreeMap<String, u64>,
 }
 
 /// Where a project sits in the list. A project is in one place: pinning takes it out of its
@@ -262,6 +264,7 @@ impl ProjectOrg {
         self.move_to(path, Place::Loose);
         self.manual.retain(|p| p != path);
         self.colors.remove(path);
+        self.icons.remove(path);
     }
 
     /// `path`, forgotten, back as `saved` had it: its pin, folder, manual place and color. A
@@ -273,6 +276,9 @@ impl ProjectOrg {
             if let Some(f) = self.folders.iter_mut().find(|f| f.id == was.id) {
                 put_back(&mut f.projects, path, &was.projects);
             }
+        }
+        if let Some(icon) = saved.icons.get(path) {
+            self.icons.insert(path.into(), *icon);
         }
         if let Some(color) = saved.colors.get(path) {
             self.colors.insert(path.to_string(), color.clone());
@@ -298,6 +304,9 @@ impl ProjectOrg {
         self.pinned.iter_mut().for_each(swap);
         for f in &mut self.folders {
             f.projects.iter_mut().for_each(swap);
+        }
+        if let Some(icon) = self.icons.remove(old) {
+            self.icons.insert(new.into(), icon);
         }
         if let Some(c) = self.colors.remove(old) {
             self.colors.insert(new.to_string(), c);
@@ -572,11 +581,14 @@ mod tests {
     fn forgetting_and_locating_carry_the_arrangement() {
         let mut org = ProjectOrg::default();
         org.toggle_pin("/old");
+        org.icons.insert("/old".into(), 42);
         org.set_color("/old", Some("teal"));
         org.relocate("/old", "/new");
         assert_eq!(org.pinned, ["/new"]);
         assert_eq!(org.swatch_of("/new").key, "teal");
+        assert_eq!(org.icons.get("/new"), Some(&42));
         org.forget("/new");
+        assert!(org.icons.is_empty());
         assert!(org.pinned.is_empty() && org.colors.is_empty());
         // A loose one located where a pinned entry already is: the pin stays.
         org.toggle_pin("/pinned");

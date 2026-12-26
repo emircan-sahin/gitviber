@@ -354,8 +354,7 @@ pub fn appearance(w: &SettingsWindow, cx: &App) -> Page {
         ),
         switch(
             "Projects in the sidebar",
-            "List your projects at the top of the left panel, to switch with one click. The \
-             project menu in the top bar stays.",
+            "Move the project picker to the far left. Right-click a project to choose an image or website icon.",
             |s| s.sidebar_projects,
             |s, v| s.sidebar_projects = v,
         ),

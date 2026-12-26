@@ -122,26 +122,34 @@ impl Render for ProjectChip {
         let t = cx.app_theme().clone();
         let main = self.main(cx);
         let name = project_name(&main).to_string();
-        let trigger = Button::new("project-chip").ghost().small().child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .max_w(px(256.))
-                .child(project_tile(&main, 18., cx))
-                .child(
-                    div()
-                        .truncate()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(rems(0.78125))
-                        .child(name),
-                )
-                .child(
-                    Icon::new(IconName::ChevronsUpDown)
-                        .xsmall()
-                        .text_color(t.subtle),
-                ),
-        );
+        let trigger = if gitviber_ui::Settings::get(cx).sidebar_projects {
+            Button::new("project-chip")
+                .ghost()
+                .small()
+                .icon(IconName::ChevronsUpDown)
+                .tooltip("Switch project")
+        } else {
+            Button::new("project-chip").ghost().small().child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .max_w(px(256.))
+                    .child(project_tile(&main, 18., cx))
+                    .child(
+                        div()
+                            .truncate()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_size(rems(0.78125))
+                            .child(name),
+                    )
+                    .child(
+                        Icon::new(IconName::ChevronsUpDown)
+                            .xsmall()
+                            .text_color(t.subtle),
+                    ),
+            )
+        };
         let picker = self.picker.clone();
         let focus = picker.as_ref().map(|p| p.read(cx).query.focus_handle(cx));
         let mut popover = Popover::new("project-picker")

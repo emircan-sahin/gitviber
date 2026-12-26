@@ -169,7 +169,10 @@ impl Render for BranchChip {
             .flex_none()
             .items_center()
             .gap_1()
-            .child(div().text_color(t.subtle).child("/"))
+            .children(
+                (!gitviber_ui::Settings::get(cx).sidebar_projects)
+                    .then(|| div().text_color(t.subtle).child("/")),
+            )
             .child(popover)
             .when(unpublished, |d| {
                 d.child(

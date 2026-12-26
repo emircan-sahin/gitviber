@@ -16,6 +16,8 @@ path = "src/main.rs"
 
 [dependencies]
 gpui-kit.workspace = true
+# Already linked by GPUI. Normalize project images to small PNGs.
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "ico", "webp"] }
 gitviber-ui = { path = "../ui" }
 gitviber-core = { path = "../core" }
 gitviber-diff = { path = "../diff" }

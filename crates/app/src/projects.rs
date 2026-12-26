@@ -4,6 +4,7 @@
 //! rest, ⌫ removes one. A folder that was moved sinks below
 //! the others and offers Locate….
 
+mod icons;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -324,6 +325,7 @@ pub fn list(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
+    let rail = compact && max_h.is_none();
     refresh(false, cx);
     let keys = window.use_keyed_state(SharedString::from(format!("{id}-keys")), cx, |_, cx| Keys {
         focus: cx.focus_handle().tab_stop(true),
@@ -436,10 +438,17 @@ pub fn list(
             .flex()
             .items_center()
             .gap(px(if compact { 8. } else { 10. }))
-            .h(t.scaled(if compact { 28. } else { 42. }))
+            .h(t.scaled(if rail {
+                44.
+            } else if compact {
+                28.
+            } else {
+                42.
+            }))
             .overflow_hidden()
-            .px_2()
-            .rounded(px(3.))
+            .when(!rail, |d| d.px_2())
+            .when(rail, |d| d.justify_center().relative())
+            .rounded(px(if rail { 9. } else { 3. }))
             .border_1()
             .border_color(if keyed && ring {
                 t.ring
@@ -450,43 +459,63 @@ pub fn list(
             .when(!here, |d| d.cursor_pointer())
             .when(!is_current, |d| d.hover(|s| s.bg(t.hover)))
             .when(keyed && !here, |d| d.bg(t.hover))
-            .child(div().when(missing, |d| d.opacity(0.45)).child(project_tile(
-                &path,
-                if compact { 16. } else { 24. },
-                cx,
-            )))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(
+            .when(rail, |d| {
+                d.child(
+                    project_tile(&path, t.scaled(31.).into(), cx)
+                        .rounded(px(9.))
+                        .text_size(t.scaled(14.)),
+                )
+                .when(is_current, |d| {
+                    d.child(
                         div()
-                            .whitespace_nowrap()
-                            .truncate()
-                            .text_size(rems(0.78125))
-                            .font_weight(t.medium())
-                            .when(missing, |d| d.text_color(t.muted_foreground))
-                            .child(name.clone()),
+                            .absolute()
+                            .left_0()
+                            .w(px(3.))
+                            .h(px(20.))
+                            .rounded_full()
+                            .bg(t.primary),
                     )
-                    .when(!compact, |d| {
-                        // The middle goes: a path's start says where, its end which one.
-                        d.child(
-                            div()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis_middle()
-                                .text_size(rems(0.65625))
-                                .text_color(if missing { t.conflict } else { t.subtle })
-                                .child(detail.clone()),
-                        )
-                    }),
-            )
-            .when(is_current, |d| {
-                d.child(Icon::new(IconName::Check).small().text_color(t.primary))
+                })
             })
-            .children(actions)
+            .when(!rail, |d| {
+                d.child(div().when(missing, |d| d.opacity(0.45)).child(project_tile(
+                    &path,
+                    if compact { 16. } else { 24. },
+                    cx,
+                )))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .whitespace_nowrap()
+                                .truncate()
+                                .text_size(rems(0.78125))
+                                .font_weight(t.medium())
+                                .when(missing, |d| d.text_color(t.muted_foreground))
+                                .child(name.clone()),
+                        )
+                        .when(!compact, |d| {
+                            // The middle goes: a path's start says where, its end which one.
+                            d.child(
+                                div()
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis_middle()
+                                    .text_size(rems(0.65625))
+                                    .text_color(if missing { t.conflict } else { t.subtle })
+                                    .child(detail.clone()),
+                            )
+                        }),
+                )
+                .when(is_current, |d| {
+                    d.child(Icon::new(IconName::Check).small().text_color(t.primary))
+                })
+                .children(actions)
+            })
             .when(compact, |d| {
                 let detail = detail.clone();
                 d.tooltip(move |window, cx| {
@@ -519,7 +548,24 @@ pub fn list(
             })
             .context_menu(move |menu, _, _| {
                 let p = path.clone();
-                let mut m = menu;
+                let choose = p.clone();
+                let site = p.clone();
+                let reset = p.clone();
+                let mut m = menu
+                    .item(
+                        PopupMenuItem::new("Choose Project Image…")
+                            .on_click(move |_, _, cx| icons::choose(choose.clone(), cx)),
+                    )
+                    .item(
+                        PopupMenuItem::new("Use Website Icon…")
+                            .on_click(move |_, w, cx| icons::website(site.clone(), w, cx)),
+                    )
+                    .item(PopupMenuItem::new("Use Initial").on_click(move |_, _, cx| {
+                        UiState::update(cx, |s| {
+                            s.project_org.icons.remove(&reset);
+                        })
+                    }))
+                    .separator();
                 if missing {
                     let l = p.clone();
                     m = m.item(
@@ -597,6 +643,7 @@ pub fn list(
         .track_focus(&focus)
         .track_scroll(&scroll)
         .overflow_y_scroll()
+        .when(rail, |d| d.flex_1().min_h_0())
         .when_some(max_h, |d, h| d.max_h(px(h)))
         .flex()
         .flex_col()
@@ -613,6 +660,49 @@ pub fn list(
             }
         })
         .children(rows)
+        .into_any_element()
+}
+
+pub fn rail(
+    main: String,
+    away: Option<Away>,
+    chip: Option<AnyElement>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let t = cx.app_theme().clone();
+    div()
+        .flex()
+        .flex_col()
+        .items_center()
+        .flex_none()
+        .w(t.scaled(52.))
+        .py_2()
+        .px_1()
+        .gap_2()
+        .bg(t.chrome(t.sidebar))
+        .border_r_1()
+        .border_color(t.border)
+        .children(chip)
+        .child(list(
+            "project-rail",
+            Some(main),
+            away,
+            true,
+            None,
+            window,
+            cx,
+        ))
+        .child(
+            Button::new("open-project-rail")
+                .ghost()
+                .small()
+                .icon(IconName::Plus)
+                .tooltip("Open project")
+                .on_click(|_, w, cx| {
+                    w.dispatch_action(Box::new(gitviber_ui::actions::file::OpenRepo), cx)
+                }),
+        )
         .into_any_element()
 }
 

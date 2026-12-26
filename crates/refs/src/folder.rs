@@ -76,7 +76,10 @@ pub fn init_chip(project: &Entity<Project>, cx: &App) -> AnyElement {
         .flex_none()
         .items_center()
         .gap_1()
-        .child(div().text_color(t.subtle).child("/"))
+        .children(
+            (!gitviber_ui::Settings::get(cx).sidebar_projects)
+                .then(|| div().text_color(t.subtle).child("/")),
+        )
         .child(
             init_button("folder-init-chip", project)
                 .ghost()
