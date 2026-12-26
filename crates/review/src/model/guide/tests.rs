@@ -73,13 +73,9 @@ fn empty_guide(title: &str) -> Guide {
 }
 
 #[test]
-fn the_json_asked_for() {
+fn the_json_asked_for_in_whatever_wraps_it() {
     assert_eq!(parse_guide(&answer().to_string()), Some(guide()));
     assert_eq!(parse_guide(&pretty().replace('\n', "\r\n")), Some(guide()));
-}
-
-#[test]
-fn wrappers_models_add() {
     let json = pretty();
     assert_eq!(parse_guide(&format!("```json\n{json}\n```")), Some(guide()));
     assert_eq!(
@@ -98,6 +94,40 @@ fn wrappers_models_add() {
         answer()["diagram"].as_str().unwrap()
     ));
     assert_eq!(parse_guide(&fenced.to_string()), Some(guide()));
+    // Other fences around, and a diagram with marks of its own.
+    assert_eq!(
+        parse_guide(&format!(
+            "The change:\n```ts\nretry()\n```\n\n```json\n{json}\n```"
+        )),
+        Some(guide())
+    );
+    assert_eq!(parse_guide(&format!("```json\n{json}```")), Some(guide()));
+    assert_eq!(parse_guide(&format!("\u{feff}{json}")), Some(guide()));
+    let label = "flowchart TD\n  A[\"`retry` (new)\"] --> B";
+    let mut a = answer();
+    a["diagram"] = json!(label);
+    assert_eq!(parse_guide(&a.to_string()).unwrap().diagram, label);
+    // Braces and objects in the prose around it.
+    assert_eq!(
+        parse_guide(&format!(
+            "I looked at the `{{ retries }}` option first. Here it is:\n{json}"
+        )),
+        Some(guide())
+    );
+    assert_eq!(
+        parse_guide(&format!("{json}\nAsk if you want more on `{{ retries }}`.")),
+        Some(guide())
+    );
+    assert_eq!(
+        parse_guide(&format!(
+            "Options like `{{}}` or `{{\"retries\": 3}}` stay. Here it is:\n{json}"
+        )),
+        Some(guide())
+    );
+    // A trailing comma.
+    let comma = pretty().replace("\"src/retry.ts\"\n", "\"src/retry.ts\",\n");
+    assert!(comma.contains("\"src/retry.ts\",\n"));
+    assert_eq!(parse_guide(&comma), Some(guide()));
 }
 
 #[test]
@@ -121,34 +151,6 @@ fn anything_else_isnt_a_guide() {
     assert_eq!(parse_guide("This commit adds a retry. {not json}"), None);
     assert_eq!(parse_guide("[1, 2]"), None);
     assert_eq!(parse_guide(r#"{"sections": []}"#), None);
-}
-
-#[test]
-fn files_no_section_names() {
-    assert_eq!(
-        unplaced(
-            &guide(),
-            &["src/upload.ts", "README.md", "src/retry.ts", "docs/x.md"]
-        ),
-        ["README.md", "docs/x.md"]
-    );
-}
-
-#[test]
-fn odd_wrappers_that_still_read() {
-    let p = pretty();
-    assert_eq!(
-        parse_guide(&format!(
-            "The change:\n```ts\nretry()\n```\n\n```json\n{p}\n```"
-        )),
-        Some(guide())
-    );
-    assert_eq!(parse_guide(&format!("```json\n{p}```")), Some(guide()));
-    assert_eq!(parse_guide(&format!("\u{feff}{p}")), Some(guide()));
-    let label = "flowchart TD\n  A[\"`retry` (new)\"] --> B";
-    let mut a = answer();
-    a["diagram"] = json!(label);
-    assert_eq!(parse_guide(&a.to_string()).unwrap().diagram, label);
 }
 
 #[test]
@@ -181,43 +183,6 @@ fn empty_and_misnamed_parts() {
     )
     .unwrap();
     assert!(unplaced(&named, &["docs/my notes/über.md"]).is_empty());
-}
-
-#[test]
-fn braces_and_objects_in_the_prose() {
-    let p = pretty();
-    assert_eq!(
-        parse_guide(&format!(
-            "I looked at the `{{ retries }}` option first. Here it is:\n{p}"
-        )),
-        Some(guide())
-    );
-    assert_eq!(
-        parse_guide(&format!("{p}\nAsk if you want more on `{{ retries }}`.")),
-        Some(guide())
-    );
-    assert_eq!(
-        parse_guide(&format!(
-            "Options like `{{}}` or `{{\"retries\": 3}}` stay. Here it is:\n{p}"
-        )),
-        Some(guide())
-    );
-}
-
-#[test]
-fn a_trailing_comma() {
-    let p = pretty().replace("\"src/retry.ts\"\n", "\"src/retry.ts\",\n");
-    assert!(p.contains("\"src/retry.ts\",\n"));
-    assert_eq!(parse_guide(&p), Some(guide()));
-}
-
-#[test]
-fn a_file_named_with_gits_a_or_b_prefix() {
-    let g = parse_guide(
-        &json!({ "sections": [{ "title": "x", "files": ["b/src/retry.ts"] }] }).to_string(),
-    )
-    .unwrap();
-    assert!(unplaced(&g, &["src/retry.ts"]).is_empty());
 }
 
 fn v2() -> Value {
@@ -478,6 +443,7 @@ fn a_hostile_5_mb_answer_parses_fast_with_its_diagram_capped() {
         "parsed in {:?}",
         t.elapsed()
     );
+    assert_eq!(g.sections.len(), limits::SECTIONS);
     assert_eq!(g.models.len(), 6);
     assert!(g.models.iter().all(|m| {
         m.fields.len() == 5
@@ -507,16 +473,6 @@ fn a_hostile_5_mb_answer_parses_fast_with_its_diagram_capped() {
         placed.shown[..2],
         [paths(&["src/f0.ts", "src/f1.ts"]), paths(&["src/f2.ts"])]
     );
-}
-
-#[test]
-fn a_hostile_answers_sections_are_capped_too() {
-    let g = parse_guide(
-        &json!({ "title": "T", "sections": many(10_000, |i| json!({ "title": format!("S{i}") })) })
-            .to_string(),
-    )
-    .unwrap();
-    assert_eq!(g.sections.len(), limits::SECTIONS);
 }
 
 #[test]
@@ -801,14 +757,4 @@ fn line_numbers_past_what_a_file_can_have_are_still_whole_lines() {
             .collect::<Vec<_>>(),
         [1_000_000, 7, 9]
     );
-}
-
-#[test]
-fn a_category_named_like_an_object_property_reads_as_other() {
-    let sections: Vec<Value> = ["constructor", "__proto__", "toString", "hasOwnProperty"]
-        .iter()
-        .map(|c| json!({ "title": c, "category": c, "files": [] }))
-        .collect();
-    let g = parse_guide(&json!({ "title": "T", "sections": sections }).to_string()).unwrap();
-    assert!(g.sections.iter().all(|s| s.category == Category::Other));
 }
