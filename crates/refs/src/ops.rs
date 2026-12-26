@@ -1351,7 +1351,7 @@ fn removable(w: &Worktree, check: &git::RemovalCheck) -> Result<(), String> {
     }
 }
 
-/// "a, b, c, d and 3 more".
+/// "a, b, c and 3 more".
 fn listed<T: AsRef<str>>(names: &[T]) -> String {
     let shown: Vec<&str> = names.iter().take(NAMED).map(AsRef::as_ref).collect();
     match names.len() - shown.len() {
