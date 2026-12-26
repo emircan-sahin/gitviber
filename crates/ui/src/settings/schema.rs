@@ -520,9 +520,10 @@ impl AgentPreset {
     /// ("gemini-4-neon-high"), which `--effort` also sets and refuses to hear twice, and some of
     /// its models take no effort at all.
     pub fn model_effort(&self, model: &str, picked: Option<&str>) -> (String, String) {
-        let effort = picked
-            .or(self.effort.map(|e| e.2))
-            .unwrap_or_default()
+        // A CLI with no effort flag gets none, whatever was saved under its name.
+        let effort = self
+            .effort
+            .map_or("", |(_, _, default)| picked.unwrap_or(default))
             .to_string();
         let plain = |effort| (model.to_string(), effort);
         if self.key != "agy" {
@@ -1241,6 +1242,16 @@ mod preset_tests {
         );
         assert_eq!(split_level("claude-opus-5-5"), None);
         assert_eq!(split_level("high"), None);
+    }
+
+    /// A leftover effort must not land on the line as a stray word.
+    #[test]
+    fn a_cli_with_no_effort_flag_is_given_none() {
+        let efforts = BTreeMap::from([("llm".to_string(), "low".to_string())]);
+        assert_eq!(
+            command_line("llm", &BTreeMap::new(), &efforts, false, true),
+            "llm -m gpt-6-luna"
+        );
     }
 
     #[test]
