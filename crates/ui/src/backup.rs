@@ -84,7 +84,10 @@ pub fn before_first_write(config: &Path, version: &str, now: u64) -> io::Result<
         .copied()
         .filter(|name| config.join(name).is_file())
         .collect();
-    let backup = if present.is_empty() {
+    // One made already, whose version couldn't be recorded: no second, which would be of files
+    // this version has written and would push older ones out.
+    let made = list(config).iter().any(|b| b.version == version);
+    let backup = if present.is_empty() || made {
         None
     } else {
         let all = config.join(DIR);
@@ -235,6 +238,47 @@ mod tests {
         assert!(!dir.join("backups").exists());
         std::fs::write(dir.join("settings.json"), "{}").unwrap();
         assert_eq!(before_first_write(&dir, "1.0.0", 200).unwrap(), None);
+    }
+
+    /// Recording the version failed (a full or read-only disk): the next launch makes no second
+    /// copy of files this version has since written.
+    #[test]
+    fn an_unrecorded_version_is_backed_up_once() {
+        let dir = config("unrecorded");
+        std::fs::write(dir.join("settings.json"), "{}").unwrap();
+        // A folder where version.json goes: it can't be written.
+        std::fs::create_dir(dir.join(VERSIONS)).unwrap();
+        assert!(before_first_write(&dir, "1.0.0", 100).is_err());
+        assert!(before_first_write(&dir, "1.0.0", 200).is_err());
+        assert_eq!(list(&dir).len(), 1);
+    }
+
+    #[test]
+    #[ignore = "a timing: run with --run-ignored only --no-capture"]
+    fn how_long_a_backup_takes() {
+        let dir = config("timing");
+        for (name, len) in [
+            ("settings.json", 2_800),
+            ("state.json", 20_300),
+            ("terminals.json", 1_800),
+            ("github.json", 10_900),
+            ("palette.json", 320),
+            ("vaults.json", 20),
+        ] {
+            std::fs::write(dir.join(name), "x".repeat(len)).unwrap();
+        }
+        for i in 0..8 {
+            let new = std::time::Instant::now();
+            before_first_write(&dir, &format!("1.0.{i}"), 100 + i).unwrap();
+            let new = new.elapsed();
+            let same = std::time::Instant::now();
+            before_first_write(&dir, &format!("1.0.{i}"), 100 + i).unwrap();
+            list(&dir);
+            eprintln!(
+                "a new version {new:?}, any other launch {:?}",
+                same.elapsed()
+            );
+        }
     }
 
     /// A copy that stopped partway isn't a backup, and the version isn't taken as run.
