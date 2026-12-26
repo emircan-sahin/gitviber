@@ -5598,6 +5598,7 @@ mod tests {
             then: Some(crate::commit::Then::Push),
             skipped: 0,
             amended: false,
+            amend_of: None,
             staged: vec![],
         };
         cx.update(|window, cx| {
@@ -6371,6 +6372,78 @@ mod tests {
             "by an agent\n"
         );
         assert!(git(&dir, &["status", "--porcelain"]).contains("UU a.txt"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A diff in the split follows its file into Staged, and closes once it's committed, as one
+    /// in the first pane does.
+    #[gpui_kit::test]
+    fn a_tab_in_the_split_follows_its_file(cx: &mut TestAppContext) {
+        let dir = repo("split-follow");
+        setup(cx);
+        let (ws, host, cx) = open(cx, &dir);
+        let p = project_panel(&dir, &ws, &host, cx);
+        let rows = p.read_with(cx, |p, _| p.lists.unstaged.clone());
+        for f in &rows[..2] {
+            let sel = selection_of(Kind::Unstaged, f.clone());
+            cx.update(|window, cx| p.update(cx, |p, cx| p.open(sel, false, window, cx)));
+        }
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            ws.update(cx, |ws, cx| {
+                assert!(ws.move_tab_to_secondary("unstaged::a.txt", None, window, cx))
+            })
+        });
+        let split = |cx: &mut VisualTestContext| {
+            ws.read_with(cx, |ws, _| {
+                let tabs = ws.secondary_tabs().tabs();
+                tabs.iter().map(|t| t.key.to_string()).collect::<Vec<_>>()
+            })
+        };
+        git(&dir, &["add", "a.txt"]);
+        p.update(cx, |p, cx| p.read(cx));
+        cx.run_until_parked();
+        assert_eq!(split(cx), ["staged::a.txt"]);
+        git(&dir, &["commit", "-qm", "a"]);
+        p.update(cx, |p, cx| p.read(cx));
+        cx.run_until_parked();
+        assert!(split(cx).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An agent commits while HEAD's message is being edited to amend it: its commit isn't
+    /// amended, and nothing typed is lost.
+    #[gpui_kit::test]
+    fn an_amend_goes_off_when_another_commit_lands(cx: &mut TestAppContext) {
+        let dir = repo("amend-moved");
+        setup(cx);
+        let (ws, host, cx) = open(cx, &dir);
+        let p = project_panel(&dir, &ws, &host, cx);
+        let commit = p.read_with(cx, |p, _| p.commit.clone());
+        cx.update(|window, cx| {
+            commit.update(cx, |b, cx| {
+                b.write_message("my draft", "", window, cx);
+                b.toggle_amend(true, window, cx);
+                b.write_message("a better subject", "and body", window, cx);
+            })
+        });
+        git(&dir, &["commit", "-q", "-m", "the agent's", "a.txt"]);
+        let head = git(&dir, &["rev-parse", "HEAD"]);
+        // Pressed before the panel has read that: core refuses.
+        cx.update(|window, cx| commit.update(cx, |b, cx| b.commit(None, window, cx)));
+        cx.run_until_parked();
+        assert_eq!(git(&dir, &["rev-parse", "HEAD"]), head);
+        p.update(cx, |p, cx| p.read(cx));
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert!(!commit.read_with(cx, |b, _| b.amending()));
+        assert_eq!(last_toast(&ws, cx).as_deref(), Some("Amend turned off"));
+        let message = commit.read_with(cx, |b, cx| b.message_for_test(cx));
+        assert_eq!(
+            message,
+            ("a better subject".into(), "and body\n\nmy draft".into())
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

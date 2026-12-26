@@ -61,6 +61,8 @@ pub(crate) struct Started {
     /// Nested repositories "commit everything" left out.
     pub skipped: usize,
     pub amended: bool,
+    /// The commit an amend is for.
+    pub amend_of: Option<String>,
     /// What "commit everything" staged itself, unstaged again if the commit doesn't happen.
     pub staged: Vec<String>,
 }
@@ -240,8 +242,40 @@ impl CommitBox {
                 original: (head.subject.clone(), head.body.clone()),
             });
             self.set_fields(&head.subject, &head.body, window, cx);
+        } else {
+            self.leave_moved_amend(window, cx);
         }
         cx.notify();
+    }
+
+    /// HEAD is another commit than the one whose message was being edited: that one is out of
+    /// reach, and the new one isn't ours to rewrite. Amend goes off; what's typed stays, before
+    /// the draft that was set aside.
+    fn leave_moved_amend(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let head = self.facts.head.as_ref().map(|h| &h.sha);
+        // Our own amend moves HEAD as well, before it's said to be done.
+        if self.busy.is_some() || self.amend.as_ref().is_none_or(|a| Some(&a.sha) == head) {
+            return;
+        }
+        let Some(amend) = self.amend.take() else {
+            return;
+        };
+        let aside = amend.aside;
+        if !untouched(&self.start, &aside.summary, &aside.body) {
+            let parts = [self.body_text(cx), aside.summary, aside.body];
+            let body: Vec<String> = parts.into_iter().filter(|p| !p.trim().is_empty()).collect();
+            let summary = self.summary_text(cx);
+            self.set_fields(&summary, &body.join("\n\n"), window, cx);
+        }
+        for a in aside.co_authors {
+            if !self.co_authors.contains(&a) {
+                self.co_authors.push(a);
+            }
+        }
+        self.keep_draft(cx);
+        let why =
+            "Another commit was made meanwhile. Your message is still here, for a new commit.";
+        self.toast(Toast::info(why).title("Amend turned off"), cx);
     }
 
     /// An empty message starts as git's editor would: with a prepared message, else
@@ -341,6 +375,11 @@ impl CommitBox {
             .iter()
             .filter(|p| !visible.contains(p.as_str()))
             .count()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn message_for_test(&self, cx: &App) -> (String, String) {
+        (self.summary_text(cx), self.body_text(cx))
     }
 
     pub(crate) fn amending(&self) -> bool {
@@ -480,6 +519,7 @@ impl CommitBox {
             then,
             skipped,
             amended: options.amend,
+            amend_of: self.amend.as_ref().map(|a| a.sha.clone()),
             staged: if auto { paths } else { vec![] },
         };
         let staged = started.staged.clone();
@@ -599,9 +639,10 @@ impl CommitBox {
         let op = net.update(cx, |a, cx| a.start("Commit".into(), cx));
         let (id, progress) = (op.id.clone(), op.progress());
         let (staged, repo) = (started.staged.clone(), started.repo.clone());
+        let amend_of = started.amend_of.clone();
         let work = cx.background_spawn(async move {
             let out = tracked(&core, |core| {
-                api::changes::commit(core, message, options, id, progress)
+                api::changes::commit(core, message, options, amend_of, id, progress)
             })
             .map(|((), entry)| entry);
             // A failed or cancelled "Commit all" leaves the index as it found it: empty, so

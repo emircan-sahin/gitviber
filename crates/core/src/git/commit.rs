@@ -37,6 +37,19 @@ const OWN_REFUSALS: [&str; 4] = [
     "Aborting commit due to empty commit message",
 ];
 
+/// `commit` over the last one, only while that is `seen`.
+pub fn amend(
+    repo: &Path,
+    seen: &str,
+    message: &str,
+    opts: &CommitOptions,
+    net: &Net,
+) -> Result<(), String> {
+    super::ensure_head(repo, seen)
+        .map_err(|_| "Another commit was made since, so this one can't be amended.".to_string())?;
+    commit(repo, message, opts, net)
+}
+
 /// Watched like a network command: the hooks' output is its progress, and Cancel stops git with
 /// the hooks it runs. Stopped after git moved HEAD (a post-commit hook was left), the commit
 /// stands and this succeeds.

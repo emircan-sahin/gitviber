@@ -367,12 +367,10 @@ pub fn find_in_files(
     });
 }
 
-/// The open file tabs in `path` (a file, or a folder and all in it), by key.
+/// The open file tabs in `path` (a file, or a folder and all in it), in either pane, by key.
 fn tabs_in(ws: &Workspace, path: &str) -> Vec<SharedString> {
     let inside = |p: &str| p == path || p.starts_with(&format!("{path}/"));
-    ws.tabs()
-        .tabs()
-        .iter()
+    ws.all_tabs()
         .filter(|t| path_of_key(&t.key).is_some_and(inside))
         .map(|t| t.key.clone())
         .collect()
@@ -390,7 +388,7 @@ pub(crate) fn unsaved_in(
     let ws = ws.read(cx);
     let mut unsaved: Vec<String> = Vec::new();
     for key in paths.iter().flat_map(|p| tabs_in(ws, p)) {
-        if ws.tabs().get(&key).is_some_and(|t| t.item.is_dirty(cx))
+        if ws.find_tab(&key).is_some_and(|t| t.item.is_dirty(cx))
             && let Some(path) = path_of_key(&key)
             && !unsaved.iter().any(|u| u == path)
         {
@@ -426,7 +424,7 @@ pub(crate) fn path_moved(
         // A tab open on the new name already (its file was gone): the old tab stays only for
         // its typing, read again to say its file is gone.
         if !ws.update(cx, |ws, cx| ws.rename_tab(&key, selection.clone(), cx)) {
-            let old = ws.read(cx).tabs().get(&key).map(|t| {
+            let old = ws.read(cx).find_tab(&key).map(|t| {
                 let view = t
                     .item
                     .handle()

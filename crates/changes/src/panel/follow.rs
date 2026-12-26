@@ -101,7 +101,7 @@ impl ChangesPanel {
             handle
                 .update(cx, |_, window, cx| {
                     ws.update(cx, |ws, cx| {
-                        if let Some(tab) = tabs.iter().find(|k| ws.tabs().get(k).is_some()) {
+                        if let Some(tab) = tabs.iter().find(|k| ws.has_tab(k)) {
                             ws.retarget_tab(tab, to, window, cx);
                         }
                     })
@@ -148,9 +148,7 @@ impl ChangesPanel {
         let Some(ws) = self.workspace() else { return };
         let moves: Vec<(SharedString, Option<Selection>)> = ws
             .read(cx)
-            .tabs()
-            .tabs()
-            .iter()
+            .all_tabs()
             .filter_map(|t| {
                 let (kind, file) = match t.item.selection()? {
                     Selection::Unstaged { file } => (Kind::Unstaged, file),
@@ -180,9 +178,7 @@ impl ChangesPanel {
         };
         let moves: Vec<(SharedString, Option<Selection>)> = ws
             .read(cx)
-            .tabs()
-            .tabs()
-            .iter()
+            .all_tabs()
             .filter_map(|t| {
                 let Selection::Branch {
                     base: was,
@@ -244,7 +240,7 @@ fn retarget(
             Some(sel) => {
                 ws.retarget_tab(&key, sel, window, cx);
             }
-            None if ws.tabs().get(&key).is_some_and(|t| !t.item.is_dirty(cx)) => {
+            None if ws.find_tab(&key).is_some_and(|t| !t.item.is_dirty(cx)) => {
                 ws.close_tab(&key, cx);
             }
             None => {}

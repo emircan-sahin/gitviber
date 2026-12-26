@@ -85,10 +85,13 @@ pub fn change_lines(core: &Core, request: lines::Request) -> Res<Option<u64>> {
     })
 }
 
+/// `amend_of`: the commit an amend was written for. HEAD having moved on to another, an agent's
+/// say, it's refused: that one would lose its message to it.
 pub fn commit(
     core: &Core,
     message: String,
     options: git::CommitOptions,
+    amend_of: Option<String>,
     op: String,
     progress: impl Fn(network::Progress) + Send + Sync + 'static,
 ) -> Res<()> {
@@ -101,7 +104,10 @@ pub fn commit(
     let lock = core.index.clone();
     let net = core.watch_network(op, progress);
     core.journaled(Action::new(label, Mode::Soft).ok_only(), move |r| {
-        with_index_lock(&lock, r, |r| git::commit(r, &message, &options, &net))
+        with_index_lock(&lock, r, |r| match &amend_of {
+            Some(seen) => git::amend(r, seen, &message, &options, &net),
+            None => git::commit(r, &message, &options, &net),
+        })
     })
 }
 
