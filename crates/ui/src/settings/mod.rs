@@ -188,21 +188,6 @@ impl Settings {
                 .round()
                 .clamp(READING_FONT_MIN, READING_FONT_MAX);
         }
-        // Older builds saved every default when any setting changed. Only migrate the
-        // complete previous terminal look, leaving customized profiles alone.
-        if !map.contains_key("terminalSmoothScroll")
-            && settings.terminal_font == TerminalFont::Editor
-            && settings.terminal_font_size == 13.
-            && settings.terminal_font_weight == 400
-            && settings.terminal_line_height == 1.2
-            && settings.terminal_theme == TerminalColorTheme::App
-            && settings.terminal_cursor == TerminalCursor::Block
-            && settings.terminal_cursor_blink
-            && !settings.terminal_bold_is_bright
-            && settings.terminal_minimum_contrast == 1.
-        {
-            settings.reset_terminal_appearance();
-        }
         // A file from before presets: its rebound keys were made over the classic ones.
         if !map.contains_key("keymapPreset") && !settings.keybindings.is_empty() {
             settings.keymap_preset = crate::keymap::Preset::Classic;
@@ -278,6 +263,9 @@ pub(crate) fn init(cx: &mut App) {
 }
 
 #[cfg(test)]
+mod replay_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::theme::ThemeId;
@@ -289,27 +277,25 @@ mod tests {
         assert_eq!(Settings::from_json("[1,2]"), Settings::default());
     }
 
+    /// A value that equals an old release's default is as much a choice as any other: every
+    /// save writes all keys, so the file can't tell the two apart. New defaults are for new
+    /// installs and for keys the file doesn't have.
     #[test]
-    fn terminal_defaults_upgrade_together_and_keep_custom_choices() {
+    fn a_saved_look_stays_though_it_was_once_the_default() {
         let old = r#"{"terminalFont":"Editor","terminalFontSize":13,"terminalFontWeight":400,
             "terminalLineHeight":1.2,"terminalTheme":"app","terminalCursor":"block"}"#;
-        let fresh = Settings::from_json("{}");
-        assert!(fresh.terminal_smooth_scroll);
-        assert_eq!(fresh.terminal_font, TerminalFont::JetBrainsMono);
-        assert_eq!(fresh.terminal_theme, TerminalColorTheme::GruberDarker);
-        assert_eq!(Settings::from_json(old), fresh);
+        let s = Settings::from_json(old);
+        assert_eq!(s.terminal_font, TerminalFont::Editor);
+        assert_eq!(s.terminal_font_size, 13.);
+        assert_eq!(s.terminal_font_weight, 400);
+        assert_eq!(s.terminal_line_height, 1.2);
+        assert_eq!(s.terminal_theme, TerminalColorTheme::App);
+        assert_eq!(s.terminal_cursor, TerminalCursor::Block);
+        assert!(s.terminal_smooth_scroll, "a key the file lacks");
         let retired = Settings::from_json(r#"{"terminalTheme":"ghostty","terminalFontSize":16}"#);
         assert_eq!(retired.terminal_theme, TerminalColorTheme::GruberDarker);
         assert_eq!(retired.terminal_font_size, 16.);
         assert_eq!(TerminalColorTheme::parse("ghostty"), None);
-        let custom = Settings::from_json(&old.replace("Editor", "Geist Mono"));
-        assert_eq!(custom.terminal_font, TerminalFont::GeistMono);
-        assert_eq!(custom.terminal_font_size, 13.);
-        assert_eq!(custom.terminal_theme, TerminalColorTheme::App);
-        let deliberate =
-            Settings::from_json(&old.replace('{', r#"{"terminalSmoothScroll":false,"#));
-        assert_eq!(deliberate.terminal_font, TerminalFont::Editor);
-        assert!(!deliberate.terminal_smooth_scroll);
     }
 
     #[test]
