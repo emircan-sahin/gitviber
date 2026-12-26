@@ -3596,11 +3596,8 @@ impl TerminalPanel {
             .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
                 if e.click_count() >= 2 {
                     this.start_rename(RenameTarget::Tab(gid), window, cx);
-                } else if this.tabs.active == Some(gid) {
-                    // Clicking the already-active tab focuses the strip so pressing Enter starts rename.
-                    window.focus(&this.strip_focus, cx);
-                    cx.notify();
                 } else {
+                    // The open tab too: its click is the way back to typing in its terminal.
                     this.activate_group(gid, window, cx);
                 }
             }))
@@ -5819,6 +5816,51 @@ mod tests {
 
     fn draw(cx: &mut VisualTestContext) {
         cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+    }
+
+    /// A click on the tab already open leaves the keys in its terminal, where the next letter or
+    /// ⌫ is meant; a double click still renames it.
+    #[gpui::test]
+    fn clicking_the_open_tab_keeps_the_keys_in_its_terminal(cx: &mut TestAppContext) {
+        let (panel, elsewhere, cx) = beside(cx);
+        cx.simulate_resize(gpui::size(px(1000.), px(500.)));
+        let dir = std::env::temp_dir();
+        for _ in 0..2 {
+            panel.update_in(cx, |p, window, cx| {
+                p.open_terminal(dir.clone(), None, window, cx)
+            });
+        }
+        cx.update(|window, cx| window.focus(&elsewhere, cx));
+        draw(cx);
+        let tab = panel.read_with(cx, |p, _| {
+            let mut tab = p.strip_scroll.bounds_for_item(1).expect("the open tab");
+            tab.origin += p.strip_scroll.offset();
+            tab.center()
+        });
+        cx.simulate_click(tab, gpui::Modifiers::none());
+        draw(cx);
+        let pane = panel.read_with(cx, |p, _| p.active_pane()).expect("a pane");
+        assert!(cx.update(|window, cx| pane.read(cx).focus_handle(cx).is_focused(window)));
+        cx.simulate_keystrokes("backspace");
+        assert_eq!(panel.read_with(cx, |p, _| p.tabs.groups.len()), 2);
+
+        cx.simulate_event(gpui::MouseDownEvent {
+            button: MouseButton::Left,
+            position: tab,
+            modifiers: gpui::Modifiers::none(),
+            click_count: 2,
+            first_mouse: false,
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            button: MouseButton::Left,
+            position: tab,
+            modifiers: gpui::Modifiers::none(),
+            click_count: 2,
+        });
+        assert!(panel.read_with(cx, |p, _| p.rename.is_some()));
+        panel.update(cx, |p, cx| p.close_all(cx));
+        cx.update(|window, _| window.remove_window());
         cx.run_until_parked();
     }
 
