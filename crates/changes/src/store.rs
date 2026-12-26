@@ -5,7 +5,7 @@
 //! fresh.
 
 use crate::model::list::ChangesView;
-use gitviber_ui::store::{config_dir, write_in_background};
+use gitviber_ui::store::{config_dir, read_or_set_aside, write_in_background};
 use gpui_kit::{App, Global};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -96,16 +96,9 @@ fn edits_path() -> PathBuf {
     config_dir().join("edits.json")
 }
 
-fn read<T: for<'de> Deserialize<'de> + Default>(path: &PathBuf) -> T {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default()
-}
-
 fn saved(cx: &mut App) -> &Saved {
     if !cx.has_global::<Saved>() {
-        let saved = read(&saved_path());
+        let saved = read_or_set_aside(&saved_path());
         cx.set_global::<Saved>(saved);
     }
     cx.global::<Saved>()
@@ -124,7 +117,7 @@ fn update(cx: &mut App, f: impl FnOnce(&mut Saved)) {
 
 fn edits(cx: &mut App) -> &mut Edits {
     if !cx.has_global::<Edits>() {
-        let edits = read(&edits_path());
+        let edits = read_or_set_aside(&edits_path());
         cx.set_global::<Edits>(edits);
     }
     cx.global_mut::<Edits>()

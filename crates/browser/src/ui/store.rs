@@ -5,7 +5,7 @@
 
 use super::devices::{self, DeviceChoice};
 use crate::reader;
-use gitviber_ui::store::{config_dir, write_in_background};
+use gitviber_ui::store::{config_dir, read_or_set_aside, write_in_background};
 use gpui::{App, Global};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -45,10 +45,7 @@ fn from_legacy(value: impl Fn(&str) -> Option<Value>) -> Saved {
 }
 
 fn read() -> Saved {
-    let saved: Saved = std::fs::read_to_string(path())
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default();
+    let saved: Saved = read_or_set_aside(&path());
     Saved {
         device: saved.device.and_then(known),
         ..saved

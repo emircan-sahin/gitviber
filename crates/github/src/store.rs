@@ -210,8 +210,7 @@ pub fn path() -> PathBuf {
 }
 
 pub(crate) fn init(cx: &mut App) {
-    let text = std::fs::read_to_string(path()).unwrap_or_default();
-    cx.set_global(Store(serde_json::from_str(&text).unwrap_or_default()));
+    cx.set_global(Store(gitviber_ui::store::read_or_set_aside(&path())));
     // The first launch: what the old app kept, unless this build has a file of its own.
     let old = Saved::from_legacy(gitviber_ui::legacy::value);
     if old != Saved::default() && !path().exists() {

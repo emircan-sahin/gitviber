@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use gitviber_ui::store::{config_dir, write_in_background};
+use gitviber_ui::store::{config_dir, read_or_set_aside, write_in_background};
 use gpui_kit::{App, Global};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -31,10 +31,7 @@ fn path() -> std::path::PathBuf {
 
 pub fn get(cx: &mut App) -> &Saved {
     if !cx.has_global::<Saved>() {
-        let saved = std::fs::read_to_string(path())
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default();
+        let saved = read_or_set_aside(&path());
         cx.set_global::<Saved>(saved);
     }
     cx.global::<Saved>()
