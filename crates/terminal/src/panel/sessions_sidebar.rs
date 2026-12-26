@@ -299,11 +299,11 @@ impl SessionsSidebar {
         let target_window = entry.window;
         let pane = entry.pane_id;
         if target_window == window.window_handle() {
-            panel.update(cx, |p, cx| p.close_pane(pane, window, cx));
+            panel.update(cx, |p, cx| p.close_from_sidebar(pane, window, cx));
         } else {
             let _ = target_window.update(cx, |_, target_win, cx| {
                 target_win.activate_window();
-                panel.update(cx, |p, cx| p.close_pane(pane, target_win, cx));
+                panel.update(cx, |p, cx| p.close_from_sidebar(pane, target_win, cx));
             });
         }
     }
@@ -960,6 +960,98 @@ fn format_age(now: f64, since: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::{TerminalConfig, TerminalTheme};
+    use std::sync::Arc;
+
+    /// A window drawing a terminal panel (so its shells start), and a sidebar beside it.
+    fn with_panel(
+        cx: &mut gpui::TestAppContext,
+    ) -> (
+        Entity<TerminalPanel>,
+        Entity<SessionsSidebar>,
+        &mut gpui::VisualTestContext,
+    ) {
+        cx.executor().allow_parking();
+        cx.executor().forbid_parking();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            gitviber_ui::test_support::install_theme(cx);
+            crate::init(cx);
+        });
+        let core = Arc::new(gitviber_core::Core::new(Arc::new(|_| {})));
+        let (panel, cx) = cx.add_window_view(|window, cx| {
+            TerminalPanel::new(
+                core,
+                std::env::temp_dir(),
+                TerminalConfig::default(),
+                TerminalTheme::dark(),
+                window,
+                cx,
+            )
+        });
+        let sidebar = cx.update(|window, cx| cx.new(|cx| SessionsSidebar::new(window, cx)));
+        (panel, sidebar, cx)
+    }
+
+    fn draw(cx: &mut gpui::VisualTestContext) {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+    }
+
+    fn entries(
+        panel: &Entity<TerminalPanel>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> Vec<SessionEntry> {
+        let weak = panel.downgrade();
+        panel.read_with(cx, |p, cx| p.session_entries(&weak, cx))
+    }
+
+    /// The row's × (and the menu's Close) asks before it stops a running command, as every other
+    /// close does; a shell at its prompt goes at once.
+    #[gpui::test]
+    fn closing_a_session_asks_first_when_a_command_runs(cx: &mut gpui::TestAppContext) {
+        let (panel, sidebar, cx) = with_panel(cx);
+        panel.update_in(cx, |p, window, cx| p.new_terminal(window, cx));
+        panel.update_in(cx, |p, window, cx| p.new_terminal(window, cx));
+        // The second tab is drawn, so its shell starts and can run something.
+        draw(cx);
+        let busy = panel.read_with(cx, |p, _| p.active_pane().expect("a pane"));
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while busy.read_with(cx, |p, _| p.pty_id().is_none()) {
+            assert!(std::time::Instant::now() < deadline, "no shell");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        busy.update(cx, |p, _| p.session.write("sleep 60\r"));
+        while !busy.read_with(cx, |p, _| p.session.busy()) {
+            assert!(std::time::Instant::now() < deadline, "sleep never ran");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        let rows = entries(&panel, cx);
+        let close = |row: &SessionEntry, cx: &mut gpui::VisualTestContext| {
+            let row = row.clone();
+            sidebar.update_in(cx, |s, window, cx| s.close_entry(&row, window, cx));
+            cx.run_until_parked();
+        };
+        // The first never drew: nothing runs there, so it just closes.
+        close(&rows[0], cx);
+        assert!(!cx.has_pending_prompt());
+        assert_eq!(entries(&panel, cx).len(), 1);
+
+        close(&rows[1], cx);
+        assert!(cx.has_pending_prompt(), "a running command asks first");
+        cx.simulate_prompt_answer("Cancel");
+        cx.run_until_parked();
+        assert_eq!(entries(&panel, cx).len(), 1);
+
+        close(&rows[1], cx);
+        cx.simulate_prompt_answer("Kill");
+        cx.run_until_parked();
+        assert!(entries(&panel, cx).is_empty());
+
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+    }
 
     #[gpui::test]
     fn session_search_resets_selection_and_escape_returns_to_the_list(

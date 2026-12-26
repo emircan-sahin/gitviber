@@ -2806,6 +2806,17 @@ impl TerminalPanel {
         self.reveal_pane(pane_id, window, cx);
     }
 
+    /// Closes one pane from [`sessions_sidebar::SessionsSidebar`], asking first as every other
+    /// close does when a command runs in it.
+    pub(super) fn close_from_sidebar(
+        &mut self,
+        pane_id: PaneId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.kill(vec![pane_id], "this terminal", window, cx);
+    }
+
     /// Opens a fresh terminal session from [`sessions_sidebar::SessionsSidebar`].
     pub(super) fn open_session_from_sidebar(
         &mut self,
