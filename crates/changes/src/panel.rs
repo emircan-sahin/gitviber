@@ -2502,7 +2502,10 @@ impl ChangesPanel {
                 _ => None,
             };
             match icon.filter(|_| narrow) {
-                Some(icon) => button.icon(icon).tooltip(label),
+                Some(icon) => button
+                    .icon(icon)
+                    .accessibility_label(label.clone())
+                    .tooltip(label),
                 None => button.label(label),
             }
         };

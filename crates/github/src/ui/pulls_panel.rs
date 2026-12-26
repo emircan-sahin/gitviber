@@ -1133,6 +1133,7 @@ impl Render for PullsPanel {
                                 .small()
                                 .icon(IconName::Plus)
                                 .tooltip(new_label.clone())
+                                .accessibility_label(new_label.clone())
                                 .disabled(!can_create)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.create(false, window, cx)

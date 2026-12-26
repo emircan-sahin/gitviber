@@ -780,6 +780,7 @@ impl Render for IssuesPanel {
                                 .small()
                                 .icon(IconName::Plus)
                                 .tooltip("New issue")
+                                .accessibility_label("New issue")
                                 .disabled(origin.is_none())
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.create(None, repo.clone(), window, cx)

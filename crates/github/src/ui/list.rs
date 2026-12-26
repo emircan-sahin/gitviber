@@ -322,37 +322,21 @@ fn chip(
         .child(label.into())
 }
 
-/// The label filter: a tag alone, with how many are picked beside it.
+/// The label filter: a tag alone, tinted with how many are picked beside it.
 fn label_chip<P: ListPanel>(c: &ListControls, t: &AppTheme, cx: &mut Context<P>) -> AnyElement {
     let picked = c.labels.len();
-    let on = picked > 0;
-    let hover = t.hover;
-    div()
-        .id("pick-labels")
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(px(4.))
-        .h(t.scaled(22.))
-        .px(px(7.))
-        .rounded_full()
-        .border_1()
-        .cursor_pointer()
-        .text_size(rems(0.69))
-        .when(on, |d| {
-            d.border_color(t.primary.opacity(0.5))
-                .bg(t.primary.opacity(0.15))
-        })
-        .when(!on, |d| {
-            d.border_color(t.border).hover(move |s| s.bg(hover))
-        })
-        .child(
-            Icon::new(IconName::Tag)
-                .xsmall()
-                .text_color(t.muted_foreground),
-        )
-        .when(on, |d| d.child(picked.to_string()))
-        .tooltip(|window, cx| Tooltip::new("Filter by label").build(window, cx))
+    let tint = if picked > 0 {
+        t.primary
+    } else {
+        t.muted_foreground
+    };
+    Button::new("pick-labels")
+        .ghost()
+        .xsmall()
+        .icon(Icon::new(IconName::Tag).text_color(tint))
+        .when(picked > 0, |b| b.label(picked.to_string()))
+        .tooltip("Filter by label")
+        .accessibility_label("Filter by label")
         .on_click(cx.listener(|this: &mut P, _, window, cx| this.pick_labels(window, cx)))
         .into_any_element()
 }
@@ -448,8 +432,8 @@ fn chip_row() -> Div {
 }
 
 /// The chips under a list's header: All, then whose work it is, and for pull requests drafts or
-/// those ready, and the label filter. One scope at a time; Draft and Ready toggle. `me_off`: why the ones that name the
-/// account are off.
+/// those ready, and the label filter. One scope at a time; Draft and Ready toggle. `me_off`: why
+/// the ones that name the account are off.
 pub fn narrow_bar<P: ListPanel>(
     c: &ListControls,
     me_off: Option<&'static str>,
