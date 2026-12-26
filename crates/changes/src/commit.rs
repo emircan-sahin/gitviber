@@ -1114,6 +1114,8 @@ impl Render for CommitBox {
             .child(
                 h_flex()
                     .gap_2()
+                    // Where even that isn't enough, as with large text, it takes its own line.
+                    .flex_wrap()
                     .child(
                         gpui_kit::component::checkbox::Checkbox::new("amend")
                             .label("Amend")
@@ -1277,6 +1279,7 @@ impl Render for CommitBox {
                             .primary()
                             .small()
                             .flex_1()
+                            .min_w(t.scaled(20. + 7. * label.chars().count() as f32))
                             .label(label)
                             .disabled(!can)
                             .tooltip(tip)
