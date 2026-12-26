@@ -42,7 +42,7 @@ use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, AppContext as _, ClickEvent, Context, Entity, FocusHandle,
     Focusable, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, Modifiers,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Task, UniformListScrollHandle, WeakEntity, Window, div,
     prelude::FluentBuilder as _, px, uniform_list,
 };
@@ -373,6 +373,8 @@ pub struct ChangesPanel {
     _action: Task<()>,
     _stash: Task<()>,
     _subscriptions: Vec<Subscription>,
+    /// As last drawn: a narrow one says less in its headers.
+    width: Pixels,
     _live: Live,
 }
 
@@ -495,6 +497,7 @@ impl ChangesPanel {
             _action: Task::ready(()),
             _stash: Task::ready(()),
             _subscriptions: subscriptions,
+            width: px(0.),
             _live: Live::new("ChangesPanel"),
         };
         // Built at launch, while the repo is still opening, it starts on `Opened`.
@@ -2468,6 +2471,11 @@ impl ChangesPanel {
         }
     }
 
+    /// Too narrow for the headers' words.
+    fn narrow(&self, t: &AppTheme) -> bool {
+        self.width > px(0.) && self.width < t.scaled(260.)
+    }
+
     fn section_row(
         &self,
         ix: usize,
@@ -2479,13 +2487,24 @@ impl ChangesPanel {
         let collapsed = self.collapsed.contains(&section);
         let filtering = self.filtering(cx);
         let mut buttons: Vec<Button> = vec![];
+        let narrow = self.narrow(t);
+        // In a narrow sidebar the ones with an icon keep it alone, their words on hover.
         let small = |id: &str, label: String| {
-            Button::new(SharedString::from(format!("{id}-{ix}")))
+            let button = Button::new(SharedString::from(format!("{id}-{ix}")))
                 .ghost()
                 .xsmall()
-                // Three of them fit the narrowest sidebar.
-                .px_1()
-                .label(label)
+                .px_1();
+            let icon = match id {
+                "open-all" | "open-all-staged" | "open-all-branch" => Some(Lucide::Files),
+                "discard-all" => Some(Lucide::RotateCcw),
+                "stage-all" => Some(Lucide::Plus),
+                "unstage-all" => Some(Lucide::Minus),
+                _ => None,
+            };
+            match icon.filter(|_| narrow) {
+                Some(icon) => button.icon(icon).tooltip(label),
+                None => button.label(label),
+            }
         };
         let shown = self.shown_lists(cx);
         let picked_of = |kind: Kind| -> Vec<Arc<FileChange>> {
@@ -3649,6 +3668,7 @@ impl ChangesPanel {
         if n == 0 {
             return None;
         }
+        let narrow = self.narrow(t);
         let (add, del) = sum_lines(list.iter().map(|f| f.as_ref()));
         let reviewed = sels.iter().filter(|s| is_viewed(ws.read(cx), s)).count();
         let frac = reviewed as f32 / n as f32;
@@ -3687,8 +3707,16 @@ impl ChangesPanel {
                         .children(view_menu)
                         .child(div().flex_1())
                         .child(
-                            // Gives way in a narrow sidebar: "reviewed" is cut, not the counts.
+                            // A narrow sidebar says "0/3" alone, the rest on hover.
                             h_flex()
+                                .id("reviewed-count")
+                                .when(narrow, |d| {
+                                    d.tooltip(move |window, cx| {
+                                        let said = format!("{reviewed} of {n} files reviewed");
+                                        gpui_kit::component::tooltip::Tooltip::new(said)
+                                            .build(window, cx)
+                                    })
+                                })
                                 .min_w_0()
                                 .overflow_hidden()
                                 .child(
@@ -3707,7 +3735,11 @@ impl ChangesPanel {
                                         .min_w_0()
                                         .truncate()
                                         .text_color(t.muted_foreground)
-                                        .child(format!("/{n} reviewed")),
+                                        .child(if narrow {
+                                            format!("/{n}")
+                                        } else {
+                                            format!("/{n} reviewed")
+                                        }),
                                 ),
                         ),
                 )
@@ -3803,6 +3835,12 @@ impl Render for ChangesPanel {
             .key_context(CONTEXT)
             .track_focus(&self.focus)
             .size_full()
+            .relative()
+            .child(gitviber_ui::widgets::watch_width(
+                cx.weak_entity(),
+                self.width,
+                |this: &mut Self, w, _| this.width = w,
+            ))
             .bg(t.chrome(t.panel))
             .text_color(t.foreground)
             .children(filter)
@@ -4679,6 +4717,28 @@ mod tests {
             pointer('b', 2048)
         );
         assert_eq!(git(&dir, &["status", "--porcelain"]).trim(), "M  clip.mov");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui_kit::test]
+    fn a_narrow_panel_moves_the_commit_icons_into_the_menu(cx: &mut TestAppContext) {
+        let dir = repo("narrow");
+        setup(cx);
+        let (_ws, host, cx) = open(cx, &dir);
+        let p = panel(&host, cx);
+        let at = |width: f32, cx: &mut VisualTestContext| {
+            cx.simulate_resize(gpui_kit::size(px(width), px(800.)));
+            // The width is learnt in one frame and used in the next.
+            for _ in 0..2 {
+                cx.update(|window, _| window.refresh());
+                cx.run_until_parked();
+            }
+            let narrow = cx.update(|_, cx| p.read(cx).narrow(cx.app_theme()));
+            (narrow, cx.debug_bounds("commit-co-author").is_some())
+        };
+        assert_eq!(at(600., cx), (false, true));
+        assert_eq!(at(220., cx), (true, false));
+        assert_eq!(at(600., cx), (false, true));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

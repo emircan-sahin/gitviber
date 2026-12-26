@@ -34,7 +34,7 @@ use crate::ui::common::{ago, ci_badge, empty_note, list_error, pull_icon, signed
 use crate::ui::connect::{ConnectView, gate_view};
 use crate::ui::labels::LabelPicker;
 use crate::ui::list::{
-    ListControls, ListPanel, filter_tabs, find_box, narrow_bar, selected_labels,
+    ListControls, ListPanel, filter_tabs, find_box, narrow_bar, selected_labels, watch_list_width,
 };
 use crate::ui::rows::{ROW, RowKey, Rows, focus_page, row_key};
 
@@ -1240,6 +1240,8 @@ impl Render for PullsPanel {
         div()
             .id("pulls-panel")
             .track_focus(&self.focus)
+            .relative()
+            .child(watch_list_width(&self.controls, cx))
             .on_action(cx.listener(|this, _: &editor::Find, window, cx| {
                 this.controls.open_find(window, cx);
                 cx.notify();

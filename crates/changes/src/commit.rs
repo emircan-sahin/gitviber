@@ -24,6 +24,7 @@ use gitviber_refs::{RepoHold, hold_repo};
 use gitviber_review::model::agent::is_unknown_option;
 use gitviber_ui::actions::git;
 use gitviber_ui::memory::Live;
+use gitviber_ui::widgets::watch_width;
 use gitviber_ui::workspace::{Toast, Workspace};
 use gitviber_ui::{ActiveAppTheme as _, Settings};
 use gpui_kit::assets::IconName as Lucide;
@@ -36,7 +37,7 @@ use gpui_kit::component::popover::Popover;
 use gpui_kit::component::{Disableable as _, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     Anchor, App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _,
+    IntoElement, ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _,
     Styled as _, Subscription, Task, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
 };
 use std::collections::HashSet;
@@ -118,6 +119,8 @@ pub struct CommitBox {
     _task: Task<()>,
     _suggest: Task<()>,
     _template: Task<()>,
+    /// As last drawn: a narrow one keeps the commit button whole and moves icons into "…".
+    width: Pixels,
     _live: Live,
 }
 
@@ -154,6 +157,7 @@ impl CommitBox {
             _task: Task::ready(()),
             _suggest: Task::ready(()),
             _template: Task::ready(()),
+            width: px(0.),
             _live: Live::new("CommitBox"),
         }
     }
@@ -967,8 +971,15 @@ impl Render for CommitBox {
         let options_weak = weak.clone();
         let picker = self.co_author.clone();
         let co_weak = weak.clone();
+        // Amend, the icons and the gaps take about 180 px; the button's words come first.
+        let needed = t.scaled(180. + 24. + 7. * label.chars().count() as f32);
+        let compact = self.width > px(0.) && self.width < needed;
         v_flex()
             .key_context("CommitMessage")
+            .relative()
+            .child(watch_width(cx.weak_entity(), self.width, |this: &mut Self, w, _| {
+                this.width = w
+            }))
             // ⌘↵ in either field commits. Taken before the field sees it: the description's own
             // Enter would put a newline at the cursor first, into the message.
             .capture_action(cx.listener(|this, e: &Enter, window, cx| {
@@ -1111,7 +1122,7 @@ impl Render for CommitBox {
                                 this.toggle_amend(*on, window, cx)
                             })),
                     )
-                    .when(suggest_on, |el| {
+                    .when(suggest_on && (!compact || self.suggesting), |el| {
                         el.child(
                             Button::new("suggest")
                                 .ghost()
@@ -1136,9 +1147,9 @@ impl Render for CommitBox {
                                 })),
                         )
                     })
-                    .child(
+                    .when(!compact || picker.is_some(), |el| {
                         // Above the button and over the panel's width: Changes sits at the left.
-                        Popover::new("co-author-picker")
+                        let popover = Popover::new("co-author-picker")
                             .anchor(Anchor::BottomLeft)
                             .open(picker.is_some())
                             .when_some(picker.as_ref(), |p, picker| {
@@ -1163,11 +1174,19 @@ impl Render for CommitBox {
                                     .icon(Lucide::UserPlus)
                                     .tooltip("Add co-author"),
                             )
-                            .content(move |_, _, _| match &picker {
-                                Some(p) => p.clone().into_any_element(),
-                                None => div().into_any_element(),
-                            }),
-                    )
+                            .content({
+                                let picker = picker.clone();
+                                move |_, _, _| match &picker {
+                                    Some(p) => p.clone().into_any_element(),
+                                    None => div().into_any_element(),
+                                }
+                            });
+                        el.child(
+                            div()
+                                .debug_selector(|| "commit-co-author".into())
+                                .child(popover),
+                        )
+                    })
                     .child(
                         Button::new("commit-options")
                             .ghost()
@@ -1190,6 +1209,18 @@ impl Render for CommitBox {
                                     options_weak.clone(),
                                     options_weak.clone(),
                                 );
+                                let menu = if compact && suggest_on {
+                                    let suggest = options_weak.clone();
+                                    menu.item(PopupMenuItem::new("Suggest a message").on_click(
+                                        move |_, window, cx| {
+                                            suggest
+                                                .update(cx, |this, cx| this.suggest(window, cx))
+                                                .ok();
+                                        },
+                                    ))
+                                } else {
+                                    menu
+                                };
                                 menu.item(PopupMenuItem::new("Add co-author…").on_click(
                                     move |_, window, cx| {
                                         w0.update(cx, |this, cx| this.open_co_author(window, cx))

@@ -10,6 +10,7 @@ mod project_tile;
 mod relative_time;
 mod skeleton;
 mod toggle;
+mod watch_width;
 
 pub use badges::{
     ChangeKind, CountBadge, LineCounts, Look, PathLabel, StatusDot, StatusLetter, StatusPill,
@@ -28,6 +29,7 @@ pub use project_tile::{DraggedProject, project_tile, swatch_tile};
 pub use relative_time::{RelativeTime, full_date, now_unix, relative_time, repaint_next_minute};
 pub use skeleton::PanelSkeleton;
 pub use toggle::{Toggle, segmented};
+pub use watch_width::watch_width;
 
 pub(crate) fn init(cx: &mut gpui_kit::App) {
     keycaps::init(cx);
