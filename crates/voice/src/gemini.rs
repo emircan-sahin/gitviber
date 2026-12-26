@@ -7,8 +7,9 @@
 
 use std::io::ErrorKind;
 use std::net::TcpStream;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -357,16 +358,135 @@ pub fn extract_rest_transcript(val: &Value) -> String {
     out.trim().to_string()
 }
 
-/// Runs a live Gemini WebSocket streaming session until `audio_rx` closes or fails.
-/// Returns all finalized text collected during the live stream.
+/// Silence this long in the recording may end a sentence for the server.
+const PAUSE: Duration = Duration::from_millis(500);
+/// Such a pause this close to Stop: the sentence before it may still be on its way back.
+const IN_FLIGHT: Duration = Duration::from_secs(6);
+/// Silence this long before Stop, with nothing unheard: the server has had it all.
+const TAIL_SILENCE: Duration = Duration::from_millis(1500);
+/// How long the server must be quiet after its last word, and after a pause near Stop.
+const SETTLE: Duration = Duration::from_millis(800);
+const SETTLE_SPLIT: Duration = Duration::from_millis(2500);
+/// How long to wait for words known to be missing, and at the very most after Stop.
+const STALL: Duration = Duration::from_secs(3);
+const END_LIMIT: Duration = Duration::from_secs(10);
+
+/// What a live stream had transcribed when it ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveTranscript {
+    pub text: String,
+    /// False when words may be missing: the caller has the whole recording to fall back on.
+    pub complete: bool,
+}
+
+/// Decides when a stopped stream has said all it will. A turn's end alone doesn't: it may belong
+/// to an earlier sentence than the last one spoken. Times in the recording are counted in audio,
+/// so a slow upload doesn't stretch or squeeze them.
+#[derive(Default)]
+struct LiveEnd {
+    /// Audio handed to the server so far.
+    sent: Duration,
+    /// Where speech was last heard, and where it last started again after a pause.
+    speech: Option<Duration>,
+    resumed: Option<Duration>,
+    /// The quietest chunk yet: speech is told from the room's noise.
+    floor: Option<f32>,
+    /// Audio that had been sent when the last final text came: later speech can't be in it.
+    covered: Duration,
+    /// Words heard after the last final text.
+    interim: String,
+    /// Final text or a turn's end arrived since Stop.
+    answered: bool,
+    stopped: Option<Instant>,
+    last_word: Option<Instant>,
+}
+
+impl LiveEnd {
+    fn audio(&mut self, chunk: &AudioChunk) {
+        let samples = chunk.pcm_le.len() as u64 / 2;
+        let start = self.sent;
+        self.sent += Duration::from_micros(samples * 1_000_000 / u64::from(TARGET_SAMPLE_RATE));
+        let floor = self.floor.map_or(chunk.rms, |f| f.min(chunk.rms));
+        self.floor = Some(floor);
+        if chunk.rms >= (floor * 2.0).clamp(0.15, 0.35) {
+            if self.speech.is_some_and(|last| start >= last + PAUSE) {
+                self.resumed = Some(start);
+            }
+            self.speech = Some(self.sent);
+        }
+    }
+
+    fn message(&mut self, msg: &ParsedLiveMessage, now: Instant) {
+        if let Some(text) = &msg.interim {
+            self.interim.clone_from(text);
+        }
+        if msg.finalized.is_some() {
+            self.interim.clear();
+            self.covered = self.sent;
+        }
+        if msg.interim.is_some() || msg.finalized.is_some() || msg.turn_complete {
+            self.last_word = Some(now);
+            if self.stopped.is_some() && (msg.finalized.is_some() || msg.turn_complete) {
+                self.answered = true;
+            }
+        }
+    }
+
+    fn stop(&mut self, now: Instant) {
+        self.stopped = Some(now);
+    }
+
+    fn missing(&self) -> bool {
+        !self.interim.is_empty() || self.speech.is_some_and(|at| at > self.covered)
+    }
+
+    /// Once stopped: None to keep listening, else whether every word is in.
+    fn verdict(&self, now: Instant) -> Option<bool> {
+        let stopped = self.stopped?;
+        if now.saturating_duration_since(stopped) >= END_LIMIT {
+            return Some(self.answered && !self.missing());
+        }
+        let quiet =
+            now.saturating_duration_since(self.last_word.map_or(stopped, |at| at.max(stopped)));
+        if self.missing() {
+            return (quiet >= STALL).then_some(false);
+        }
+        let split = self
+            .resumed
+            .is_some_and(|at| self.sent.saturating_sub(at) < IN_FLIGHT);
+        let paused = self
+            .speech
+            .is_none_or(|at| self.sent.saturating_sub(at) >= TAIL_SILENCE);
+        if self.answered || paused {
+            let settle = if split { SETTLE_SPLIT } else { SETTLE };
+            (quiet >= settle).then_some(true)
+        } else {
+            (quiet >= STALL).then_some(false)
+        }
+    }
+}
+
+/// Runs a live Gemini WebSocket streaming session until `audio_rx` closes and the server has
+/// answered for all of it, or `cancel` is set.
 pub fn run_live_stream(
     opts: &TranscribeOptions,
     audio_rx: &mpsc::Receiver<AudioChunk>,
+    cancel: &AtomicBool,
     on_update: impl Fn(LiveUpdate),
-) -> Result<String, String> {
+) -> Result<LiveTranscript, String> {
+    let url = format!("{LIVE_WS_URL}?key={}", opts.api_key.trim());
+    stream_from(&url, opts, audio_rx, cancel, on_update)
+}
+
+fn stream_from(
+    url: &str,
+    opts: &TranscribeOptions,
+    audio_rx: &mpsc::Receiver<AudioChunk>,
+    cancel: &AtomicBool,
+    on_update: impl Fn(LiveUpdate),
+) -> Result<LiveTranscript, String> {
     let key = opts.api_key.trim();
-    let ws_url = format!("{LIVE_WS_URL}?key={key}");
-    let mut req = ws_url
+    let mut req = url
         .into_client_request()
         .map_err(|_| "Invalid Gemini Live WebSocket URL.".to_string())?;
     let header_val = HeaderValue::from_str(key)
@@ -417,12 +537,18 @@ pub fn run_live_stream(
     // Switch socket to short read timeout so we interleave upstream PCM and downstream text.
     set_ws_read_timeout(&mut ws, Some(Duration::from_millis(25)));
     let mut finalized = None;
+    let mut end = LiveEnd::default();
     let mut closed_audio = false;
 
     loop {
+        if cancel.load(Ordering::Relaxed) {
+            let _ = ws.close(None);
+            return Err("Cancelled.".into());
+        }
         if !closed_audio {
             match audio_rx.recv_timeout(Duration::from_millis(20)) {
                 Ok(chunk) => {
+                    end.audio(&chunk);
                     let frame = build_live_audio_frame(&chunk.pcm_le);
                     ws.send(Message::Text(frame.into()))
                         .map_err(|e| format!("Gemini Live send failed: {e}"))?;
@@ -430,53 +556,33 @@ pub fn run_live_stream(
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
                     closed_audio = true;
+                    end.stop(Instant::now());
                     // Signal end of audio stream so server flushes the final utterance.
                     let end_frame =
                         json!({ "realtimeInput": { "audioStreamEnd": true } }).to_string();
                     let _ = ws.send(Message::Text(end_frame.into()));
-                    set_ws_read_timeout(&mut ws, Some(Duration::from_millis(1200)));
                 }
             }
         }
 
-        // Drain any ready server messages; exit immediately once TurnComplete arrives after stop.
-        let mut saw_turn_end = false;
+        // Drain any ready server messages.
         loop {
-            match ws.read() {
-                Ok(Message::Text(txt)) => {
-                    handle_server_event(
-                        parse_live_message(txt.as_str()),
-                        opts.style,
-                        &mut finalized,
-                        &mut saw_turn_end,
-                        &on_update,
-                    );
-                    if closed_audio && saw_turn_end {
-                        break;
-                    }
-                }
-                Ok(Message::Binary(bin)) => {
-                    if let Ok(txt) = std::str::from_utf8(&bin) {
-                        handle_server_event(
-                            parse_live_message(txt),
-                            opts.style,
-                            &mut finalized,
-                            &mut saw_turn_end,
-                            &on_update,
-                        );
-                        if closed_audio && saw_turn_end {
-                            break;
-                        }
-                    }
-                }
+            let message = match ws.read() {
+                Ok(Message::Text(txt)) => parse_live_message(txt.as_str()),
+                Ok(Message::Binary(bin)) => match std::str::from_utf8(&bin) {
+                    Ok(txt) => parse_live_message(txt),
+                    Err(_) => continue,
+                },
                 Ok(Message::Ping(p)) => {
                     let _ = ws.send(Message::Pong(p));
+                    continue;
                 }
                 Ok(Message::Close(_)) => {
                     let _ = ws.close(None);
-                    return finish_live(finalized);
+                    let complete = closed_audio && end.answered && !end.missing();
+                    return finish_live(finalized, &end, complete);
                 }
-                Ok(_) => {}
+                Ok(_) => continue,
                 Err(tungstenite::Error::Io(ref io))
                     if matches!(io.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
                 {
@@ -484,33 +590,48 @@ pub fn run_live_stream(
                 }
                 Err(e) => {
                     if closed_audio {
-                        break;
+                        let complete = end.answered && !end.missing();
+                        return finish_live(finalized, &end, complete);
                     }
                     return Err(format!("Gemini Live stream error: {e}"));
                 }
+            };
+            end.message(&message, Instant::now());
+            handle_server_event(message, opts.style, &mut finalized, &on_update);
+            // A chatty server must not hold the verdict back.
+            if end.verdict(Instant::now()).is_some() {
+                break;
             }
         }
 
-        if closed_audio {
-            break;
+        if let Some(complete) = end.verdict(Instant::now()) {
+            let _ = ws.close(None);
+            return finish_live(finalized, &end, complete);
         }
     }
-
-    let _ = ws.close(None);
-    finish_live(finalized)
 }
 
-fn finish_live(finalized: Option<String>) -> Result<String, String> {
-    finalized
-        .map(|s| s.trim().to_owned())
-        .ok_or_else(|| "No finalized Live transcript.".into())
+/// The finalized text, with the unfinished words after it when the stream didn't get them all.
+fn finish_live(
+    finalized: Option<String>,
+    end: &LiveEnd,
+    complete: bool,
+) -> Result<LiveTranscript, String> {
+    let interim = end.interim.trim();
+    if finalized.is_none() && interim.is_empty() {
+        return Err("No finalized Live transcript.".into());
+    }
+    let mut text = finalized.unwrap_or_default().trim().to_owned();
+    if !complete {
+        append_transcript_chunk(&mut text, interim);
+    }
+    Ok(LiveTranscript { text, complete })
 }
 
 fn handle_server_event(
     ev: ParsedLiveMessage,
     style: TranscriptionStyle,
     finalized: &mut Option<String>,
-    saw_turn_end: &mut bool,
     on_update: &impl Fn(LiveUpdate),
 ) {
     if let Some(text) = ev.interim {
@@ -526,9 +647,6 @@ fn handle_server_event(
             TranscriptionStyle::Verbatim => append_transcript_chunk(transcript, &text),
         }
         on_update(LiveUpdate::Final(transcript.clone()));
-    }
-    if ev.turn_complete {
-        *saw_turn_end = true;
     }
 }
 
@@ -571,7 +689,6 @@ mod tests {
                     parse_live_message(&frame.to_string()),
                     style,
                     &mut transcript,
-                    &mut false,
                     &|u| *preview.borrow_mut() = Some(u),
                 );
             }
@@ -579,9 +696,190 @@ mod tests {
                 preview.into_inner(),
                 Some(LiveUpdate::Final(expected.into()))
             );
-            assert_eq!(finish_live(transcript).unwrap(), expected);
+            let end = LiveEnd::default();
+            assert_eq!(finish_live(transcript, &end, true).unwrap().text, expected);
         }
-        assert!(finish_live(None).is_err());
+        assert!(finish_live(None, &LiveEnd::default(), true).is_err());
+    }
+
+    /// 100 ms of audio at a meter level: speech is about 0.5, a quiet room 0.05.
+    fn chunk(rms: f32) -> AudioChunk {
+        AudioChunk {
+            pcm_le: vec![0; 3_200],
+            rms,
+        }
+    }
+
+    fn said(
+        finalized: Option<&str>,
+        interim: Option<&str>,
+        turn_complete: bool,
+    ) -> ParsedLiveMessage {
+        ParsedLiveMessage {
+            setup_complete: false,
+            finalized: finalized.map(String::from),
+            interim: interim.map(String::from),
+            turn_complete,
+        }
+    }
+
+    /// Speech, then `quiet` chunks of silence.
+    fn spoke(end: &mut LiveEnd, speech: usize, quiet: usize) {
+        for _ in 0..speech {
+            end.audio(&chunk(0.5));
+        }
+        for _ in 0..quiet {
+            end.audio(&chunk(0.05));
+        }
+    }
+
+    #[test]
+    fn an_earlier_sentences_end_does_not_end_the_dictation() {
+        let mut end = LiveEnd::default();
+        let t0 = Instant::now();
+        let at = |ms| t0 + Duration::from_millis(ms);
+        end.audio(&chunk(0.05));
+        spoke(&mut end, 10, 8);
+        spoke(&mut end, 10, 0);
+        end.stop(at(0));
+        // The first sentence's answer, late: the second was spoken after a pause.
+        end.message(&said(Some("Bir."), None, true), at(100));
+        assert_eq!(end.verdict(at(1_500)), None);
+        end.message(&said(None, Some("iki"), false), at(1_600));
+        assert_eq!(end.verdict(at(3_000)), None, "words still unfinished");
+        end.message(&said(Some("İki."), None, true), at(3_200));
+        assert_eq!(end.verdict(at(3_300)), None);
+        assert_eq!(end.verdict(at(5_800)), Some(true));
+    }
+
+    #[test]
+    fn missing_words_and_a_silent_server_are_not_complete() {
+        let t0 = Instant::now();
+        let at = |ms| t0 + Duration::from_millis(ms);
+        // Unfinished words that never settle.
+        let mut end = LiveEnd::default();
+        spoke(&mut end, 10, 0);
+        end.message(&said(None, Some("yarım"), false), at(0));
+        end.stop(at(0));
+        assert_eq!(end.verdict(at(2_000)), None);
+        assert_eq!(end.verdict(at(3_000)), Some(false));
+        // Speech after the last final text, and no word of it.
+        let mut end = LiveEnd::default();
+        end.audio(&chunk(0.05));
+        spoke(&mut end, 5, 2);
+        end.message(&said(Some("Bir."), None, true), at(0));
+        spoke(&mut end, 5, 0);
+        end.stop(at(100));
+        assert_eq!(end.verdict(at(3_100)), Some(false));
+        // Turn ends forever while words are missing: the limit still ends it.
+        let mut end = LiveEnd::default();
+        spoke(&mut end, 5, 0);
+        end.stop(at(0));
+        for i in 0..20 {
+            end.message(&said(None, None, true), at(i * 1_000));
+        }
+        assert_eq!(end.verdict(at(10_000)), Some(false));
+    }
+
+    #[test]
+    fn a_dictation_already_heard_ends_at_once() {
+        let t0 = Instant::now();
+        let at = |ms| t0 + Duration::from_millis(ms);
+        // Paused, then stopped: the server has nothing more to say.
+        let mut end = LiveEnd::default();
+        end.audio(&chunk(0.05));
+        spoke(&mut end, 10, 0);
+        end.message(&said(Some("Bir."), None, true), at(0));
+        spoke(&mut end, 0, 20);
+        end.stop(at(2_000));
+        assert_eq!(end.verdict(at(2_500)), None);
+        assert_eq!(end.verdict(at(2_800)), Some(true));
+        // Stopped while speaking: the answer that follows ends it.
+        let mut end = LiveEnd::default();
+        end.audio(&chunk(0.05));
+        spoke(&mut end, 10, 0);
+        end.stop(at(0));
+        assert_eq!(end.verdict(at(900)), None);
+        end.message(&said(Some("Bir."), None, true), at(1_000));
+        assert_eq!(end.verdict(at(1_800)), Some(true));
+    }
+
+    /// Gemini Live's side of one dictation, on a local socket: after the audio ends, each reply
+    /// that many milliseconds later, then silence until the client leaves.
+    fn fake_server(replies: Vec<(u64, Value)>) -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("ws://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let mut ws = tungstenite::accept(listener.accept().unwrap().0).unwrap();
+            while let Ok(message) = ws.read() {
+                let Message::Text(text) = message else {
+                    continue;
+                };
+                if text.contains("\"setup\"") {
+                    let ready = json!({ "setupComplete": {} }).to_string();
+                    ws.send(Message::Text(ready.into())).unwrap();
+                } else if text.contains("audioStreamEnd") {
+                    break;
+                }
+            }
+            for (after, reply) in replies {
+                std::thread::sleep(Duration::from_millis(after));
+                if ws.send(Message::Text(reply.to_string().into())).is_err() {
+                    return;
+                }
+            }
+            while ws.read().is_ok() {}
+        });
+        url
+    }
+
+    /// Two sentences with a pause between, stopped right after the second.
+    fn dictate(replies: Vec<(u64, Value)>) -> LiveTranscript {
+        let url = fake_server(replies);
+        let (tx, rx) = mpsc::sync_channel(64);
+        for (rms, chunks) in [(0.05, 1), (0.5, 3), (0.05, 6), (0.5, 3)] {
+            for _ in 0..chunks {
+                tx.send(chunk(rms)).unwrap();
+            }
+        }
+        drop(tx);
+        let opts = TranscribeOptions {
+            api_key: "test".into(),
+            model: VoiceModel::GeminiLiveTranscribe,
+            style: TranscriptionStyle::Verbatim,
+            language: None,
+            custom_vocabulary: Vec::new(),
+        };
+        stream_from(&url, &opts, &rx, &AtomicBool::new(false), |_| {}).unwrap()
+    }
+
+    fn sentence(text: &str) -> Value {
+        json!({"serverContent":{"inputTranscription":{"text":text},"turnComplete":true}})
+    }
+
+    #[test]
+    fn a_last_sentence_two_seconds_late_is_still_heard() {
+        let heard = dictate(vec![(0, sentence("Bir.")), (2_000, sentence("İki."))]);
+        assert_eq!(
+            heard,
+            LiveTranscript {
+                text: "Bir. İki.".into(),
+                complete: true
+            }
+        );
+    }
+
+    #[test]
+    fn an_unfinished_last_sentence_is_reported_as_missing_words() {
+        let interim = json!({"serverContent":{"interimInputTranscription":{"text":"iki"}}});
+        let heard = dictate(vec![(0, sentence("Bir.")), (100, interim)]);
+        assert_eq!(
+            heard,
+            LiveTranscript {
+                text: "Bir. iki".into(),
+                complete: false
+            }
+        );
     }
 
     #[test]

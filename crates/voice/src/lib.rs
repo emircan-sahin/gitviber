@@ -4,7 +4,7 @@
 //! - [`audio`]: `cpal` microphone capture with 16 kHz mono PCM software resampling & RMS metering.
 //! - [`gemini`]: Gemini Live streaming (`gemini-transcribe-live-1`) and Gemini 2.5 Flash/Pro REST.
 //! - [`hotkey`]: Debounced modifier-tap / hold state machine + macOS local `NSEvent` monitor.
-//! - [`session`]: Orchestrated [`VoiceSession`] with fallback and terminal text sanitization.
+//! - [`session`]: Orchestrated [`VoiceSession`] with fallback and text sanitization.
 
 pub mod audio;
 pub mod gemini;
@@ -19,4 +19,6 @@ pub use hotkey::{
     mic_permission,
 };
 pub use secret::{clear_api_key, has_env_key, has_saved_key, load_api_key, save_api_key};
-pub use session::{DEFAULT_MAX_DURATION, VoiceEvent, VoiceSession, sanitize_for_terminal};
+pub use session::{
+    DEFAULT_MAX_DURATION, VoiceEvent, VoiceSession, sanitize_for_field, sanitize_for_terminal,
+};

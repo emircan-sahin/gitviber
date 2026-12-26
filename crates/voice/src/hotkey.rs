@@ -72,6 +72,17 @@ impl ModifierTapMachine {
         self.state = MachineState::Idle;
     }
 
+    /// True while a Hold-to-Talk press that started recording is still down.
+    pub fn is_holding(&self) -> bool {
+        matches!(
+            self.state,
+            MachineState::Armed {
+                hold_started: true,
+                ..
+            }
+        )
+    }
+
     /// Any non-target key press, mouse click, or window blur disarms an in-progress tap so
     /// chords like `Cmd+C`, `Cmd+Tab`, or `Cmd+Click` never trigger voice dictation.
     pub fn cancel_chord(&mut self) {
@@ -169,7 +180,12 @@ impl ModifierTapMachine {
 /// Raw physical modifier event delivered from the macOS local `NSEvent` monitor.
 #[derive(Clone, Copy, Debug)]
 pub enum LocalKeyEvent {
-    Flags { key_code: u16, device_flags: u64 },
+    Flags {
+        key_code: u16,
+        device_flags: u64,
+        /// When it happened: events are read in batches, and a tap is told from a hold by time.
+        at: Instant,
+    },
     OtherKeyOrClick,
 }
 
@@ -185,6 +201,7 @@ pub enum MicPermission {
 #[cfg(target_os = "macos")]
 pub mod macos {
     use std::sync::mpsc;
+    use std::time::Instant;
 
     use block2::RcBlock;
     use objc2::msg_send;
@@ -256,6 +273,25 @@ pub mod macos {
         }
     }
 
+    /// `flags` as if `held` weren't down: its own bit, and the bit both sides share unless the
+    /// other side is down too. Lets another key be tapped while the hold-to-talk key stays down.
+    pub fn without(flags: u64, held: ModifierKey) -> u64 {
+        let (own, other, shared) = match held {
+            ModifierKey::LeftCommand => (NX_DEVICELCMDKEYMASK, NX_DEVICERCMDKEYMASK, MOD_CMD),
+            ModifierKey::RightCommand => (NX_DEVICERCMDKEYMASK, NX_DEVICELCMDKEYMASK, MOD_CMD),
+            ModifierKey::LeftOption => (NX_DEVICELALTKEYMASK, NX_DEVICERALTKEYMASK, MOD_OPT),
+            ModifierKey::RightOption => (NX_DEVICERALTKEYMASK, NX_DEVICELALTKEYMASK, MOD_OPT),
+            ModifierKey::AnyAlt => return flags & !MOD_OPT,
+            ModifierKey::AnySuper => return flags & !MOD_CMD,
+        };
+        let flags = flags & !own;
+        if flags & other == 0 {
+            flags & !shared
+        } else {
+            flags
+        }
+    }
+
     /// Guard owning an installed `NSEvent` local monitor. Removed automatically on drop.
     pub struct LocalMonitor {
         token: *mut AnyObject,
@@ -279,6 +315,7 @@ pub mod macos {
                             let _ = tx.try_send(LocalKeyEvent::Flags {
                                 key_code,
                                 device_flags,
+                                at: Instant::now(),
                             });
                         } else {
                             let _ = tx.try_send(LocalKeyEvent::OtherKeyOrClick);
@@ -354,6 +391,25 @@ pub fn mic_permission() -> MicPermission {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_held_key_can_be_left_out_of_another_keys_flags() {
+        use macos::{KEY_RIGHT_OPT, decode_flags, without};
+        // Left ⌘ held (its own bit and the shared one), right ⌥ pressed.
+        let flags = (1 << 20) | 0x08 | (1 << 19) | 0x40;
+        let decode = |flags| decode_flags(ModifierKey::RightOption, KEY_RIGHT_OPT, flags);
+        assert_eq!(decode(flags), Some((true, false)));
+        assert_eq!(
+            decode(without(flags, ModifierKey::LeftCommand)),
+            Some((true, true))
+        );
+        // The other ⌘ down too is still a chord.
+        assert_eq!(
+            decode(without(flags | 0x10, ModifierKey::LeftCommand)),
+            Some((true, false))
+        );
+    }
 
     #[test]
     fn quick_tap_toggles_and_respects_cooldown() {

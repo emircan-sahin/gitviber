@@ -211,7 +211,7 @@ impl WorkspaceView {
             } else {
                 this.wake.update(cx, |w, cx| w.left(cx));
                 this.overlay.update(cx, |o, cx| o.hide(cx));
-                this.voice.update(cx, |v, _| v.window_blurred());
+                this.voice.update(cx, |v, cx| v.window_blurred(cx));
             }
         }));
         // Set by the terminal whenever an agent's look changes; drawn again only when news did.
@@ -503,8 +503,14 @@ impl WorkspaceView {
     }
 
     #[cfg(feature = "snapshot")]
-    pub(crate) fn preview_voice_for_snapshot(&self, cx: &mut App) {
-        self.voice.update(cx, |v, cx| v.preview_for_snapshot(cx));
+    pub(crate) fn preview_voice_for_snapshot(
+        &self,
+        state: &str,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.voice
+            .update(cx, |v, cx| v.preview_for_snapshot(state, window, cx));
     }
 
     #[cfg(feature = "snapshot")]

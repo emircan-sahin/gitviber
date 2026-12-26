@@ -10,13 +10,14 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    Entity, IntoElement, ParentElement as _, Styled as _, Window, div, prelude::FluentBuilder as _,
-    px, rems,
+    Entity, IntoElement, ParentElement as _, SharedString, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px, rems,
 };
 
 use super::SettingsWindow;
-use super::fields::{choice, segmented, switch, text};
+use super::fields::{choice, pick, segmented, switch, text};
 use super::shell::{Group, Page, Row};
+use crate::voice_overlay::modifier_label;
 
 pub fn page(win: &SettingsWindow, cx: &gpui_kit::App) -> Page {
     let has_saved = win.data.voice_has_saved_key;
@@ -34,7 +35,7 @@ pub fn page(win: &SettingsWindow, cx: &gpui_kit::App) -> Page {
                 t.muted_foreground,
                 "Off",
                 "Voice dictation is off",
-                "Turn it on below to speak directly into your terminal.",
+                "Turn it on below to dictate into the text field you're in, or your terminal.",
             )
         } else if !has_key {
             (
@@ -65,11 +66,7 @@ pub fn page(win: &SettingsWindow, cx: &gpui_kit::App) -> Page {
             )
         };
         let key_chip = match (IS_MAC, s.voice_modifier) {
-            (true, VoiceModifierSetting::LeftCommand) => "Left ⌘",
-            (true, VoiceModifierSetting::RightCommand) => "Right ⌘",
-            (true, VoiceModifierSetting::LeftOption) => "Left ⌥",
-            (true, VoiceModifierSetting::RightOption) => "Right ⌥",
-            (true, VoiceModifierSetting::Off) => "Manual",
+            (true, key) => modifier_label(key).unwrap_or("Manual"),
             (false, VoiceModifierSetting::LeftOption | VoiceModifierSetting::RightOption) => {
                 "Alt · Ctrl+Alt+V"
             }
@@ -340,6 +337,30 @@ pub fn page(win: &SettingsWindow, cx: &gpui_kit::App) -> Page {
         ]
     };
 
+    // The cancel key can't be the trigger's, so that one isn't offered.
+    let trigger = Settings::get(cx).voice_modifier;
+    let cancel_options: Vec<(SharedString, SharedString)> = modifier_options
+        .iter()
+        .map(|(value, _)| {
+            let key = VoiceModifierSetting::parse(value).unwrap_or(VoiceModifierSetting::Off);
+            (value, key)
+        })
+        .filter(|(_, key)| *key == VoiceModifierSetting::Off || *key != trigger)
+        .map(|(value, key)| {
+            let label = modifier_label(key).map_or_else(
+                || "Off (Esc only)".to_string(),
+                |name| {
+                    if IS_MAC {
+                        name.to_string()
+                    } else {
+                        format!("{name} tap")
+                    }
+                },
+            );
+            (value.clone().into(), label.into())
+        })
+        .collect();
+
     let lang_options: Vec<(String, String)> = vec![
         ("auto".into(), "Auto-detect (88 languages)".into()),
         ("tr-TR".into(), "Türkçe (tr-TR)".into()),
@@ -465,10 +486,11 @@ pub fn page(win: &SettingsWindow, cx: &gpui_kit::App) -> Page {
                     }
                 },
             ),
+            cancel_key(cancel_options),
             switch(
                 "Press Enter automatically after dictation",
-                "Off by default so voice input never accidentally runs a shell command before you \
-                 review it.",
+                "Terminals only; text fields are never submitted. Off by default so voice input \
+                 never runs a shell command before you review it.",
                 |s| s.voice_auto_submit,
                 |s, v| s.voice_auto_submit = v,
             ),
@@ -484,6 +506,36 @@ pub fn page(win: &SettingsWindow, cx: &gpui_kit::App) -> Page {
             ),
         ]),
     ])
+}
+
+fn cancel_key(options: Vec<(SharedString, SharedString)>) -> Row {
+    // The default beside the trigger in use: resetting mustn't ask for the trigger's own key.
+    fn fallback(cx: &gpui_kit::App) -> VoiceModifierSetting {
+        Settings::default()
+            .voice_cancel_modifier
+            .cancel_beside(Settings::get(cx).voice_modifier, IS_MAC)
+    }
+    pick(
+        "Cancel key",
+        options,
+        |cx| Settings::get(cx).voice_cancel_modifier.as_str().into(),
+        |v, cx| {
+            if let Some(key) = VoiceModifierSetting::parse(&v) {
+                Settings::update(cx, |s| s.voice_cancel_modifier = key);
+            }
+        },
+    )
+    .description(
+        "Tap it alone while dictating to throw the recording away. Typing with it (⌥ characters) \
+         doesn't cancel, and Esc always does.",
+    )
+    .on_reset(
+        |cx| Settings::get(cx).voice_cancel_modifier != fallback(cx),
+        |cx| {
+            let key = fallback(cx);
+            Settings::update(cx, |s| s.voice_cancel_modifier = key);
+        },
+    )
 }
 
 fn key_placeholder(has_saved: bool) -> &'static str {

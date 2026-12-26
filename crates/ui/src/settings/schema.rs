@@ -190,6 +190,40 @@ string_enum!(
         Off = "off",
     }
 );
+impl VoiceModifierSetting {
+    /// The same modifier on the keyboard's other side.
+    fn other_side(self) -> Self {
+        match self {
+            Self::LeftCommand => Self::RightCommand,
+            Self::RightCommand => Self::LeftCommand,
+            Self::LeftOption => Self::RightOption,
+            Self::RightOption => Self::LeftOption,
+            Self::Off => Self::Off,
+        }
+    }
+
+    /// This cancel key beside `trigger`, which wins a clash. Outside macOS (`mac` false) the two
+    /// sides of a modifier are one key, so it is kept as the left one, and off on a clash.
+    pub fn cancel_beside(self, trigger: Self, mac: bool) -> Self {
+        if mac {
+            return if self == trigger {
+                self.other_side()
+            } else {
+                self
+            };
+        }
+        let left = |m| match m {
+            Self::RightCommand => Self::LeftCommand,
+            Self::RightOption => Self::LeftOption,
+            other => other,
+        };
+        if left(self) == left(trigger) {
+            Self::Off
+        } else {
+            left(self)
+        }
+    }
+}
 string_enum!(
     /// Two-finger horizontal trackpad swipe direction for switching terminal panes and tabs.
     TerminalSwipe {
@@ -907,6 +941,12 @@ settings! {
     voice_device: String = String::new(),
     voice_trigger: VoiceTriggerSetting = VoiceTriggerSetting::TapToToggle,
     voice_modifier: VoiceModifierSetting = VoiceModifierSetting::LeftCommand,
+    /// Tapped alone while dictating, drops the recording. Never the same key as `voice_modifier`.
+    voice_cancel_modifier: VoiceModifierSetting = if IS_MAC {
+        VoiceModifierSetting::RightOption
+    } else {
+        VoiceModifierSetting::LeftOption
+    },
     /// Off by default: voice never presses Enter to execute a shell command unless opted in.
     voice_auto_submit: bool = false,
     /// Comma- or newline-separated technical terms to bias recognition accuracy.
@@ -1011,6 +1051,9 @@ impl Settings {
         if self.light_theme.is_dark() {
             self.light_theme = d.light_theme;
         }
+        self.voice_cancel_modifier = self
+            .voice_cancel_modifier
+            .cancel_beside(self.voice_modifier, IS_MAC);
         self.window_opacity = WINDOW_OPACITY.snap(self.window_opacity);
         self.background_blur = BACKGROUND_BLUR.snap(self.background_blur);
         one_of(&mut self.ui_scale, UI_SCALES, d.ui_scale);
@@ -1104,6 +1147,50 @@ fn clamp_half(v: f32, min: f32, max: f32, fallback: f32) -> f32 {
         return fallback;
     }
     ((v * 2.0).round() / 2.0).clamp(min, max)
+}
+
+#[cfg(test)]
+mod voice_tests {
+    use super::VoiceModifierSetting::{self as Key, *};
+    use crate::Settings;
+    use crate::keymap::IS_MAC;
+
+    #[test]
+    fn trigger_and_cancel_are_never_the_same_after_loading() {
+        let load = |trigger: Key, cancel: Key| {
+            Settings::from_json(&format!(
+                r#"{{"voiceModifier":"{}","voiceCancelModifier":"{}"}}"#,
+                trigger.as_str(),
+                cancel.as_str()
+            ))
+        };
+        for trigger in [LeftCommand, RightCommand, LeftOption, RightOption] {
+            let s = load(trigger, trigger);
+            assert_eq!(s.voice_modifier, trigger, "the trigger wins");
+            assert_ne!(s.voice_cancel_modifier, trigger);
+        }
+        // A file from before the cancel key, with the trigger on its default key.
+        let old = Settings::from_json(r#"{"voiceModifier":"right-opt"}"#);
+        assert_eq!(old.voice_modifier, RightOption);
+        assert_ne!(old.voice_cancel_modifier, RightOption);
+        assert_eq!(load(RightOption, Off).voice_cancel_modifier, Off);
+        assert_eq!(
+            Settings::from_json("{}").voice_cancel_modifier,
+            if IS_MAC { RightOption } else { LeftOption }
+        );
+    }
+
+    #[test]
+    fn a_clash_moves_the_cancel_key_to_the_other_side_or_off() {
+        assert_eq!(RightOption.cancel_beside(RightOption, true), LeftOption);
+        assert_eq!(LeftCommand.cancel_beside(LeftCommand, true), RightCommand);
+        assert_eq!(LeftOption.cancel_beside(RightOption, true), LeftOption);
+        assert_eq!(Off.cancel_beside(Off, true), Off);
+        // Linux tells no sides apart: either Alt clashes with either.
+        assert_eq!(RightOption.cancel_beside(LeftOption, false), Off);
+        assert_eq!(LeftCommand.cancel_beside(RightCommand, false), Off);
+        assert_eq!(RightOption.cancel_beside(LeftCommand, false), LeftOption);
+    }
 }
 
 #[cfg(test)]
