@@ -26,6 +26,52 @@ struct FileAction {
     write: Write,
     /// "discarded": "a.txt (discarded 2026-09-22 14.03)".
     word: &'static str,
+    /// Taking a side of conflicted files: the conflict itself, for undo to bring back.
+    conflict: Option<Conflict>,
+}
+
+/// What git's index had for a resolved conflict's files before and after, `ls-files -s` lines, and
+/// the operation it belongs to: once that went on (a commit, an abort), the conflict's stages
+/// must not come back.
+#[derive(Clone)]
+struct Conflict {
+    paths: Vec<String>,
+    during: During,
+    index: [String; 2],
+}
+
+#[derive(Clone, PartialEq)]
+struct During {
+    head: Option<String>,
+    operation: Option<String>,
+}
+
+impl During {
+    fn now(repo: &Path) -> During {
+        During {
+            head: run_text(repo, &["rev-parse", "-q", "--verify", "HEAD"]).ok(),
+            operation: git::operation(repo).map(|o| o.kind),
+        }
+    }
+}
+
+/// The index's entries for `paths`, every stage of a conflicted one.
+fn index_of(repo: &Path, paths: &[String]) -> Result<String, String> {
+    let mut args = vec!["ls-files", "-s", "-z", "--"];
+    args.extend(paths.iter().map(String::as_str));
+    run_text(repo, &args)
+}
+
+/// Puts `entries` (as `index_of` gave them) in the index in place of what it has for `paths`.
+fn set_index(repo: &Path, paths: &[String], entries: &str) -> Result<(), String> {
+    let id = entries.split([' ', '\t']).nth(1).map_or(40, str::len);
+    let mut input: String = paths
+        .iter()
+        .map(|p| format!("0 {}\t{p}\0", "0".repeat(id)))
+        .collect();
+    input.push_str(entries);
+    let args = ["update-index", "-z", "--index-info"];
+    git::run_with(repo, &args, &[], Some(input.as_bytes())).map(|_| ())
 }
 
 /// How the checked-out branch's tip is moved back or forth.
@@ -293,8 +339,45 @@ impl Journal {
         index: &Mutex<()>,
         write: impl Fn(&Path) -> Result<Vec<String>, String> + Send + Sync + 'static,
     ) -> Result<(Vec<String>, Option<u64>), String> {
+        self.replaced(repo, label, word, paths, index, false, Arc::new(write))
+    }
+
+    /// `replace` for conflicted files taking one side whole: undo brings back what was there,
+    /// half resolved by hand maybe, and the conflict in the index with it.
+    pub fn resolve(
+        &self,
+        repo: &Path,
+        label: String,
+        paths: &[String],
+        index: &Mutex<()>,
+        write: impl Fn(&Path) -> Result<(), String> + Send + Sync + 'static,
+    ) -> Result<Option<u64>, String> {
+        let write = move |r: &Path| write(r).map(|()| vec![]);
+        self.replaced(
+            repo,
+            label,
+            "before resolve",
+            paths,
+            index,
+            true,
+            Arc::new(write),
+        )
+        .map(|(_, entry)| entry)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn replaced(
+        &self,
+        repo: &Path,
+        label: String,
+        word: &'static str,
+        paths: &[String],
+        index: &Mutex<()>,
+        conflicted: bool,
+        write: Write,
+    ) -> Result<(Vec<String>, Option<u64>), String> {
         let _one = lock(&self.acting);
-        let write: Write = Arc::new(write);
+        let before = conflicted.then(|| index_of(repo, paths)).transpose()?;
         let (files, conflicts) = replace_files(repo, paths, word, || {
             crate::state::with_index_lock(index, repo, |r| write(r))
         })?;
@@ -304,6 +387,19 @@ impl Journal {
         if files.is_empty() {
             return Ok((conflicts, None));
         }
+        let conflict = match before {
+            Some(before) => {
+                let Ok(after) = index_of(repo, paths) else {
+                    return Ok((conflicts, None));
+                };
+                Some(Conflict {
+                    paths: paths.to_vec(),
+                    during: During::now(repo),
+                    index: [before, after],
+                })
+            }
+            None => None,
+        };
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         let mut stacks = lock(&self.stacks);
         let s = stacks.entry(repo.to_path_buf()).or_default();
@@ -317,7 +413,12 @@ impl Journal {
             changes: vec![],
             tags: vec![],
             pushed: None,
-            files: Some(FileAction { files, write, word }),
+            files: Some(FileAction {
+                files,
+                write,
+                word,
+                conflict,
+            }),
         });
         if s.done.len() > KEEP {
             s.done.remove(0);
@@ -614,6 +715,14 @@ fn local_minute() -> String {
 /// Why moving `e` from state `from` to state `to` (0 before, 1 after) isn't safe now.
 fn blocked(repo: &Path, e: &Entry, from: usize, to: usize) -> Option<String> {
     if let Some(action) = &e.files {
+        if let Some(c) = &action.conflict {
+            let now = index_of(repo, &c.paths);
+            if During::now(repo) != c.during || now.as_ref() != Ok(&c.index[from]) {
+                return Some(
+                    "The conflict has moved on since, so it can't be brought back. The old version is in the Trash.".into(),
+                );
+            }
+        }
         return action
             .files
             .iter()
@@ -722,6 +831,9 @@ fn files(repo: &Path, action: &mut FileAction, to: usize) -> Result<Vec<String>,
         let (files, conflicts) = replace_files(repo, &paths, action.word, || (action.write)(repo))?;
         action.files = files;
         return Ok(conflicts);
+    }
+    if let Some(c) = &action.conflict {
+        set_index(repo, &c.paths, &c.index[0])?;
     }
     for f in &mut action.files {
         fs::put_back(repo, &f.path, f.copy.as_deref())?;

@@ -213,8 +213,16 @@ pub fn suggest_cancel(core: &Core, kind: suggest::Kind) {
     core.suggest.cancel(kind)
 }
 
-pub fn resolve_side(core: &Core, path: String, side: git::Side) -> Res<()> {
-    core.indexed(move |r| git::resolve_side(r, &path, side))
+/// Takes one side of each conflicted file whole. What was there goes to the Trash and the undo
+/// history: a file half resolved by hand, or by an agent, looks like any other. The entry's id.
+pub fn resolve_sides(core: &Core, paths: Vec<String>, side: git::Side) -> Res<Option<u64>> {
+    let (journal, index) = (core.journal.clone(), core.index.clone());
+    core.in_repo(move |r| {
+        let label = files_label("Resolve", &paths);
+        let list = paths.clone();
+        let write = move |r: &Path| git::resolve_sides(r, &list, side);
+        journal.resolve(r, label, &paths, &index, write)
+    })
 }
 
 /// A conflicted file's sides: merged again in diff3 style for each conflict's base, and how

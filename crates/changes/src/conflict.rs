@@ -8,11 +8,12 @@
 
 use crate::model::conflicts::{
     Choice, Pick, WholeFile, bases_for, ends_with_newline, for_terminal, is_crlf, lfs_file,
-    merging_what, resolve_prompt, result_lines, side_names, tool_can_open, tool_name, whole_file,
+    merging_what, partly_resolved, resolve_prompt, result_lines, same_blocks, side_names,
+    tool_can_open, tool_name, whole_file,
 };
 use crate::model::text::{Block, Parsed, Segment, parse_conflicts};
 use crate::model::versions::{Lines, Version, choice_source, result_sources, versions};
-use crate::toasts::git_error;
+use crate::toasts::{git_error, with_undo};
 use gitviber_core::api;
 use gitviber_core::git::Side as GitSide;
 use gitviber_diff::highlight::{self, Highlighted, LineStyles};
@@ -25,7 +26,7 @@ use gitviber_ui::keymap::shortcut_label;
 use gitviber_ui::memory::Live;
 use gitviber_ui::settings::PinchZoom;
 use gitviber_ui::widgets::{FileIcon, PathLabel, Toggle as _};
-use gitviber_ui::workspace::{Toast, Workspace};
+use gitviber_ui::workspace::{SaveDone, Toast, Workspace, save_signal};
 use gitviber_ui::{ActiveAppTheme as _, AppTheme, Settings};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::base::input::Rope;
@@ -62,6 +63,15 @@ struct Loaded {
     /// (boxed: a parse is large, and a State is mostly Loading).
     lines: Lines,
     colors: Box<[Option<Highlighted>; 3]>,
+}
+
+/// What a block's text box opens with: both sides, without the markers.
+fn both_sides(b: &Block) -> String {
+    let lines = b.ours.iter().chain(&b.theirs);
+    lines
+        .map(|l| l.strip_suffix('\r').unwrap_or(l))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// What a read gives, off the main thread.
@@ -147,6 +157,9 @@ pub struct ConflictView {
     choices: HashMap<usize, Choice>,
     /// Blocks being written by hand, by block.
     editing: HashMap<usize, Entity<TextareaState>>,
+    /// Text written by hand for blocks the file no longer has, shown to copy: it was read again
+    /// after something else changed it.
+    leftover: Vec<String>,
     /// Each block's merge base; None where it can't be told.
     bases: Vec<Option<Vec<String>>>,
     /// Blocks whose base is shown; the ones the file wrote a base for (diff3 style) start so.
@@ -193,6 +206,7 @@ impl ConflictView {
             state: State::Loading,
             choices: HashMap::new(),
             editing: HashMap::new(),
+            leftover: vec![],
             bases: vec![],
             open_bases: HashSet::new(),
             open_runs: HashSet::new(),
@@ -214,6 +228,58 @@ impl ConflictView {
         };
         view.refresh(cx);
         view
+    }
+
+    /// The choices made, with what's typed in the boxes still open.
+    fn choices_so_far(&self, cx: &App) -> HashMap<usize, Choice> {
+        let mut all = self.choices.clone();
+        let blocks = self.blocks();
+        for (i, state) in &self.editing {
+            let text = state.read(cx).value();
+            if blocks
+                .get(*i)
+                .is_some_and(|b| both_sides(b) != text.as_ref())
+            {
+                all.insert(*i, Choice::custom(&text));
+            }
+        }
+        all
+    }
+
+    /// Resolving has begun and the file doesn't have it yet.
+    pub fn is_dirty(&self, cx: &App) -> bool {
+        !self.leftover.is_empty() || !self.choices_so_far(cx).is_empty()
+    }
+
+    /// Don't Save: the choices and the text go.
+    pub fn discard(&mut self, cx: &mut Context<Self>) {
+        self.choices.clear();
+        self.editing.clear();
+        self.leftover.clear();
+        self.refresh(cx);
+    }
+
+    /// Save, when closing the tab would lose what's done so far: the blocks decided go into the
+    /// file, the rest keep their markers. It stays in conflict: only Mark resolved stages it.
+    pub fn save_progress(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Task<bool> {
+        let (done, saved) = save_signal(cx);
+        let choices = self.choices_so_far(cx);
+        if self.busy {
+            return saved;
+        }
+        let State::Loaded(l) = &self.state else {
+            return saved;
+        };
+        let complete = l
+            .parsed
+            .as_ref()
+            .filter(|p| choices.len() == conflict_blocks(p).len() && !choices.is_empty());
+        let out = match complete {
+            Some(parsed) => resolved_text(l, parsed, &choices),
+            None => partly_resolved(&l.text, &choices, l.crlf),
+        };
+        self.write(out, Some(done), window, cx);
+        saved
     }
 
     /// The repo changed on disk: read again, unless the user started resolving.
@@ -245,6 +311,8 @@ impl ConflictView {
                     this.rebase = rebase;
                     cx.notify();
                     let r = match read {
+                        // What was chosen stays, over the file as it was last read.
+                        Err(_) if this.is_dirty(cx) => return None,
                         Err(e) => {
                             this.state = State::Failed(e);
                             return None;
@@ -256,8 +324,7 @@ impl ConflictView {
                         .filter(|&i| blocks[i].base.is_some())
                         .collect();
                     let n = blocks.len();
-                    this.choices.retain(|i, _| *i < n);
-                    this.editing.retain(|i, _| *i < n);
+                    this.carry_over(&blocks, cx);
                     this.cursor = this.cursor.min(n.saturating_sub(1));
                     this.bases = r.bases;
                     this.state = State::Loaded(Loaded {
@@ -299,6 +366,33 @@ impl ConflictView {
         });
     }
 
+    /// Takes the choices along to the file's blocks as read again. Text written by hand for one
+    /// that isn't there any more is kept to copy.
+    fn carry_over(&mut self, blocks: &[&Block], cx: &App) {
+        let old: Vec<Block> = self.blocks().into_iter().cloned().collect();
+        let typed = self.choices_so_far(cx);
+        let mut lost: Vec<(usize, String)> = vec![];
+        let to = same_blocks(&old, blocks);
+        let to = |i: usize| to.get(i).copied().flatten();
+        for (i, c) in std::mem::take(&mut self.choices) {
+            if let Some(at) = to(i) {
+                self.choices.insert(at, c);
+            }
+        }
+        for (i, state) in std::mem::take(&mut self.editing) {
+            if let Some(at) = to(i) {
+                self.editing.insert(at, state);
+            }
+        }
+        for (i, c) in typed {
+            if c.kind == Pick::Custom && to(i).is_none() {
+                lost.push((i, c.lines.join("\n")));
+            }
+        }
+        lost.sort();
+        self.leftover.extend(lost.into_iter().map(|(_, text)| text));
+    }
+
     fn blocks(&self) -> Vec<&Block> {
         match &self.state {
             State::Loaded(Loaded {
@@ -318,11 +412,40 @@ impl ConflictView {
         }
     }
 
-    fn choose_all(&mut self, kind: Pick, cx: &mut Context<Self>) {
-        let all: Vec<Choice> = self.blocks().iter().map(|b| Choice::of(b, kind)).collect();
-        self.editing.clear();
-        self.choices = all.into_iter().enumerate().collect();
+    /// Every block takes a side, but those written by hand: as with the keys, only a click on
+    /// their card undoes them.
+    fn choose_all(&mut self, kind: Pick, window: &mut Window, cx: &mut Context<Self>) {
+        let mut all: HashMap<usize, Choice> = self
+            .blocks()
+            .iter()
+            .map(|b| Choice::of(b, kind))
+            .enumerate()
+            .collect();
+        let by_hand = self.choices_so_far(cx);
+        let by_hand = by_hand.iter().filter(|(_, c)| c.kind == Pick::Custom);
+        let mut kept: Vec<usize> = by_hand.map(|(i, _)| *i).collect();
+        kept.sort();
+        for i in &kept {
+            all.remove(i);
+            all.extend(self.choices.remove_entry(i));
+        }
+        self.editing.retain(|i, _| kept.contains(i));
+        self.choices = all;
         cx.notify();
+        if !kept.is_empty() {
+            let names: Vec<String> = kept.iter().map(|i| (i + 1).to_string()).collect();
+            let what = if kept.len() == 1 {
+                "Conflict"
+            } else {
+                "Conflicts"
+            };
+            let why = Toast::info("Written by hand. Undo it on its card to pick a side.");
+            self.toast(
+                why.title(format!("{what} {} kept", names.join(", "))),
+                window,
+                cx,
+            );
+        }
     }
 
     fn undo(&mut self, block: usize, cx: &mut Context<Self>) {
@@ -337,14 +460,8 @@ impl ConflictView {
         let Some(b) = self.blocks().get(block).copied() else {
             return;
         };
-        let lines: Vec<String> = b
-            .ours
-            .iter()
-            .chain(&b.theirs)
-            .map(|l| l.strip_suffix('\r').unwrap_or(l).to_string())
-            .collect();
-        let rows = (lines.len() + 1).min(24);
-        let text = lines.join("\n");
+        let rows = (b.ours.len() + b.theirs.len() + 1).min(24);
+        let text = both_sides(b);
         let state = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .rows(rows)
@@ -532,8 +649,7 @@ impl ConflictView {
         }
     }
 
-    /// Writes the file the choices make and stages it, unless something changed the file since
-    /// it was read: then the choices start over, so nothing is overwritten.
+    /// Mark resolved: writes the file the choices make and stages it.
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let State::Loaded(l) = &self.state else {
             return;
@@ -543,15 +659,26 @@ impl ConflictView {
         if n == 0 || self.choices.len() < n {
             return;
         }
-        let last = match parsed.segments.last() {
-            Some(Segment::Conflict(_)) => self.choices.get(&(n - 1)).map(|c| c.kind),
-            _ => None,
+        let out = resolved_text(l, parsed, &self.choices);
+        self.write(out, None, window, cx);
+    }
+
+    /// Writes `out` and stages it, or with `progress` only writes it and answers there. Nothing
+    /// is overwritten when something changed the file since it was read: it's read again, and
+    /// the choices stay on the conflicts that are still the same. A write that failed changes
+    /// nothing here.
+    fn write(
+        &mut self,
+        out: String,
+        progress: Option<SaveDone>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let State::Loaded(l) = &self.state else {
+            return;
         };
-        let mut out = result_lines(parsed, &self.choices, l.crlf).join("\n");
-        if ends_with_newline(parsed, last, l.sides) {
-            out.push('\n');
-        }
         let (core, path, read) = (crate::core(cx), self.path.clone(), l.text.clone());
+        let stage = progress.is_none();
         self.busy = true;
         cx.notify();
         self._save = cx.spawn_in(window, async move |this, cx| {
@@ -559,33 +686,49 @@ impl ConflictView {
             let result = cx
                 .background_spawn(async move {
                     let now = api::files::read_file(&core, p.clone())?;
-                    if now.text != read {
+                    // Written already, by a try whose staging failed.
+                    if now.text != read && now.text != out {
                         return Ok(Saved::Changed);
                     }
                     api::files::write_file(&core, p.clone(), out)?;
-                    api::changes::stage(&core, vec![p], false)?;
+                    if stage {
+                        api::changes::stage(&core, vec![p], false)?;
+                    }
                     Ok::<_, String>(Saved::Done)
                 })
                 .await;
-            this.update_in(cx, |this, window, cx| {
+            let saved = this.update_in(cx, |this, window, cx| {
                 this.busy = false;
-                if matches!(result, Ok(Saved::Done)) {
-                    this.move_on(window, cx);
-                }
+                cx.notify();
+                let written = matches!(result, Ok(Saved::Done));
                 let toast = match result {
-                    Ok(Saved::Done) => Toast::success(path.clone()).title("Conflict resolved"),
-                    Ok(Saved::Changed) => Toast::error(
-                        "Your choices were reset so nothing is overwritten. Resolve again.",
-                    )
-                    .title("File changed on disk"),
-                    Err(e) => git_error("Could not save resolution", &e, &vec![]),
+                    Ok(Saved::Done) => {
+                        if stage {
+                            this.move_on(window, cx);
+                        }
+                        this.choices.clear();
+                        this.editing.clear();
+                        this.refresh(cx);
+                        stage.then(|| Toast::success(path.clone()).title("Conflict resolved"))
+                    }
+                    Ok(Saved::Changed) => {
+                        this.refresh(cx);
+                        Some(
+                            Toast::error("Nothing was overwritten. Your choices stay on the conflicts that are still the same.")
+                                .title("File changed on disk"),
+                        )
+                    }
+                    Err(e) => Some(git_error("Could not save resolution", &e, &vec![])),
                 };
-                this.toast(toast, window, cx);
-                this.choices.clear();
-                this.editing.clear();
-                this.refresh(cx);
-            })
-            .ok();
+                if let Some(toast) = toast {
+                    this.toast(toast, window, cx);
+                }
+                // Text left over has no place in the file: the tab stays for it.
+                written && this.leftover.is_empty()
+            });
+            if let Some(done) = progress {
+                done.done(saved.unwrap_or(false));
+            }
         });
     }
 
@@ -597,6 +740,7 @@ impl ConflictView {
         cx: &mut Context<Self>,
     ) {
         let (core, path) = (crate::core(cx), self.path.clone());
+        let ws = Workspace::for_window(window, cx).map(|ws| ws.downgrade());
         let as_is = side.is_none();
         self.whole_pick = None;
         self.busy = true;
@@ -605,10 +749,14 @@ impl ConflictView {
             let p = path.clone();
             let result = cx
                 .background_spawn(async move {
-                    match side {
-                        Some(side) => api::changes::resolve_side(&core, p, side),
-                        None => api::changes::stage(&core, vec![p], false),
-                    }
+                    let entry = match side {
+                        Some(side) => api::changes::resolve_sides(&core, vec![p], side)?,
+                        None => {
+                            api::changes::stage(&core, vec![p], false)?;
+                            None
+                        }
+                    };
+                    Ok::<_, String>((entry, core.repo().ok()))
                 })
                 .await;
             this.update_in(cx, |this, window, cx| {
@@ -617,8 +765,14 @@ impl ConflictView {
                     this.move_on(window, cx);
                 }
                 let toast = match (result, as_is) {
-                    (Ok(()), true) => Toast::success(path.clone()).title("Marked resolved"),
-                    (Ok(()), false) => Toast::success(path.clone()).title("Conflict resolved"),
+                    (Ok(_), true) => Toast::success(path.clone()).title("Marked resolved"),
+                    (Ok((entry, repo)), false) => {
+                        let done = Toast::success(path.clone()).title("Conflict resolved");
+                        match ws {
+                            Some(ws) => with_undo(done, entry, repo, ws),
+                            None => done,
+                        }
+                    }
                     (Err(e), true) => git_error("Could not mark resolved", &e, &vec![]),
                     (Err(e), false) => git_error("Could not resolve", &e, &vec![]),
                 };
@@ -722,8 +876,7 @@ impl ConflictView {
                     Err(e) => Toast::info(e).title(format!("{path} is still in conflict")),
                 };
                 this.toast(toast, window, cx);
-                this.choices.clear();
-                this.editing.clear();
+                // Its blocks gone, text written by hand for them is kept to copy.
                 this.refresh(cx);
             })
             .ok();
@@ -731,10 +884,28 @@ impl ConflictView {
     }
 }
 
+/// The whole file, every block chosen.
+fn resolved_text(l: &Loaded, parsed: &Parsed, choices: &HashMap<usize, Choice>) -> String {
+    let n = conflict_blocks(parsed).len();
+    let last = match parsed.segments.last() {
+        Some(Segment::Conflict(_)) => choices.get(&(n - 1)).map(|c| c.kind),
+        _ => None,
+    };
+    let mut out = result_lines(parsed, choices, l.crlf).join("\n");
+    if ends_with_newline(parsed, last, l.sides) {
+        out.push('\n');
+    }
+    out
+}
+
 #[cfg(test)]
 impl ConflictView {
     pub(crate) fn bases_for_test(&self) -> Vec<Option<Vec<String>>> {
         self.bases.clone()
+    }
+
+    pub(crate) fn leftover_for_test(&self) -> &[String] {
+        &self.leftover
     }
 
     pub(crate) fn ask_agent_for_test(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -749,7 +920,7 @@ impl ConflictView {
     ) {
         match act {
             TestAct::Choose(b, kind) => self.choose(b, kind, cx),
-            TestAct::All(kind) => self.choose_all(kind, cx),
+            TestAct::All(kind) => self.choose_all(kind, window, cx),
             TestAct::Edit(b, text) => {
                 self.edit(b, window, cx);
                 if let Some(s) = self.editing.get(&b) {
@@ -1463,12 +1634,16 @@ impl Render for ConflictView {
                                     cx.notify();
                                 })),
                         )
-                        .child(small("all-current", "All current".into()).on_click(
-                            cx.listener(|this, _, _, cx| this.choose_all(Pick::Ours, cx)),
-                        ))
-                        .child(small("all-incoming", "All incoming".into()).on_click(
-                            cx.listener(|this, _, _, cx| this.choose_all(Pick::Theirs, cx)),
-                        ))
+                        .child(
+                            small("all-current", "All current".into()).on_click(cx.listener(
+                                |this, _, window, cx| this.choose_all(Pick::Ours, window, cx),
+                            )),
+                        )
+                        .child(
+                            small("all-incoming", "All incoming".into()).on_click(cx.listener(
+                                |this, _, window, cx| this.choose_all(Pick::Theirs, window, cx),
+                            )),
+                        )
                         .child(
                             small("mark-resolved", "Mark resolved".into())
                                 .primary()
@@ -1479,6 +1654,49 @@ impl Render for ConflictView {
                         )
                     }),
             )
+            .children(self.leftover_strip(&t, cx))
             .child(div().flex_1().min_h_0().child(body))
+    }
+}
+
+impl ConflictView {
+    /// Text written by hand that has no block left to go in.
+    fn leftover_strip(&self, t: &AppTheme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.leftover.is_empty() {
+            return None;
+        }
+        let strip = h_flex()
+            .flex_none()
+            .gap_2()
+            .px_3()
+            .py_1p5()
+            .border_b_1()
+            .border_color(t.border)
+            .bg(t.panel)
+            .text_size(px(12.))
+            .child(div().flex_1().min_w_0().child(
+                "The conflict changed on disk, so text you wrote by hand no longer fits in it.",
+            ))
+            .child(
+                Button::new("leftover-copy")
+                    .xsmall()
+                    .icon(Lucide::Copy)
+                    .label("Copy text")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let text = this.leftover.join("\n\n");
+                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                    })),
+            )
+            .child(
+                Button::new("leftover-drop")
+                    .xsmall()
+                    .label("Dismiss")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.leftover.clear();
+                        cx.notify();
+                        this.repo_changed(cx);
+                    })),
+            );
+        Some(strip.into_any_element())
     }
 }

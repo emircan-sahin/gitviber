@@ -1477,22 +1477,23 @@ impl ChangesPanel {
         });
     }
 
+    /// Takes one side of each file whole. Undo brings back what was there, and the conflict.
     fn resolve(&mut self, rows: Vec<Arc<FileChange>>, side: GitSide, cx: &mut Context<Self>) {
         let paths: Vec<String> = rows.iter().map(|f| f.path.clone()).collect();
-        let ours = matches!(side, GitSide::Ours);
+        let what = match paths.as_slice() {
+            [one] => one.rsplit('/').next().unwrap_or(one).to_string(),
+            many => files(many.len()),
+        };
+        let side_name = match side {
+            GitSide::Ours => "current",
+            GitSide::Theirs => "incoming",
+        };
+        let done = Toast::success("What was there before is in the Trash.")
+            .title(format!("Took the {side_name} version of {what}"));
         self.run(
             "Resolve failed",
-            None,
-            move |core| {
-                for p in paths {
-                    api::changes::resolve_side(
-                        core,
-                        p,
-                        if ours { GitSide::Ours } else { GitSide::Theirs },
-                    )?;
-                }
-                Ok(())
-            },
+            Some(done),
+            move |core| api::changes::resolve_sides(core, paths, side).map(|_| ()),
             cx,
         );
     }
@@ -6206,6 +6207,170 @@ mod tests {
             Some("conflict::b.txt"),
             "the tab moved on to the next conflict"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A conflict being resolved is unsaved work: its preview tab isn't replaced, a quit or a
+    /// switch asks, Save writes the blocks decided and leaves the rest in conflict.
+    #[gpui_kit::test]
+    fn a_conflict_half_resolved_is_unsaved(cx: &mut TestAppContext) {
+        use crate::conflict::TestAct;
+        let dir = two_conflicted("conflict-dirty");
+        setup(cx);
+        let (ws, host, cx) = open(cx, &dir);
+        let p = project_panel(&dir, &ws, &host, cx);
+        let rows = p.read_with(cx, |p, _| p.lists.conflicted.clone());
+        let show = |ix: usize, cx: &mut VisualTestContext| {
+            let sel = selection_of(Kind::Conflict, rows[ix].clone());
+            cx.update(|window, cx| p.update(cx, |p, cx| p.open(sel, true, window, cx)));
+            cx.run_until_parked();
+        };
+        let unsaved = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| ws.read(cx).unkept_dirty_tabs(cx))
+                .iter()
+                .map(|k| k.to_string())
+                .collect::<Vec<_>>()
+        };
+        show(0, cx);
+        let tab = cx.update(|_, cx| ws.read(cx).tabs().active().unwrap().item.clone());
+        let view = cx.update(|_, cx| {
+            let tab = tab.view().unwrap().downcast::<crate::tabs::ChangeTab>();
+            tab.unwrap().read(cx).conflict_for_test().unwrap()
+        });
+        assert!(unsaved(cx).is_empty());
+        let act = |a: TestAct, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| view.update(cx, |v, cx| v.act_for_test(a, window, cx)));
+        };
+        // Typed in a box still open: that counts too.
+        act(TestAct::Open(1, "mine".into()), cx);
+        assert_eq!(unsaved(cx), ["conflict::a.txt"]);
+        show(1, cx);
+        assert_eq!(unsaved(cx), ["conflict::a.txt"], "not replaced by the next");
+
+        let answer = Rc::new(Cell::new(None));
+        let slot = answer.clone();
+        cx.update(|window, cx| {
+            let save = tab.handle().unwrap().save(window, cx).unwrap();
+            cx.spawn(async move |_| slot.set(Some(save.await))).detach();
+        });
+        cx.run_until_parked();
+        assert_eq!(answer.get(), Some(true));
+        let text = std::fs::read_to_string(dir.join("a.txt")).unwrap();
+        assert!(
+            text.contains("<<<<<<<") && text.contains("h\nmine\nj\n"),
+            "{text}"
+        );
+        assert!(git(&dir, &["status", "--porcelain"]).contains("UU a.txt"));
+        assert!(unsaved(cx).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// "All incoming" leaves what was written by hand, and a save over an outside edit keeps it:
+    /// on its block when that's the same, else to copy.
+    #[gpui_kit::test]
+    fn text_written_by_hand_outlives_all_incoming_and_an_outside_edit(cx: &mut TestAppContext) {
+        use crate::conflict::TestAct;
+        use crate::model::conflicts::Pick;
+        let dir = conflicted("hand-kept", OURS, THEIRS);
+        setup(cx);
+        let (ws, host, cx) = open(cx, &dir);
+        let view = conflict_view(&host, "UU", cx);
+        let act = |a: TestAct, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| view.update(cx, |v, cx| v.act_for_test(a, window, cx)));
+            cx.run_until_parked();
+        };
+        let file = dir.join("a.txt");
+        act(TestAct::Edit(1, "I by hand".into()), cx);
+        act(TestAct::All(Pick::Theirs), cx);
+        assert_eq!(last_toast(&ws, cx).as_deref(), Some("Conflict 2 kept"));
+
+        // Another line changes first: nothing is overwritten, both choices stay.
+        let edited = std::fs::read_to_string(&file)
+            .unwrap()
+            .replace("d\n", "D\n");
+        std::fs::write(&file, &edited).unwrap();
+        act(TestAct::Save, cx);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), edited);
+        assert_eq!(last_toast(&ws, cx).as_deref(), Some("File changed on disk"));
+        act(TestAct::Save, cx);
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "a\nB2\nc\nD\ne\nf\ng\nh\nI by hand\nj\n"
+        );
+        assert!(cx.update(|_, cx| !view.read(cx).is_dirty(cx)));
+
+        // The conflict itself gone: the text is still there to copy.
+        std::fs::write(&file, &edited).unwrap();
+        cx.update(|_, cx| view.update(cx, |v, cx| v.repo_changed(cx)));
+        cx.run_until_parked();
+        act(TestAct::Edit(0, "typed".into()), cx);
+        act(TestAct::Choose(1, Pick::Ours), cx);
+        std::fs::write(&file, "agent\n").unwrap();
+        act(TestAct::Save, cx);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "agent\n");
+        view.read_with(cx, |v, cx| {
+            assert_eq!(v.leftover_for_test(), ["typed"]);
+            assert!(v.is_dirty(cx));
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A save that fails partway changes nothing here: the text is there to try again.
+    #[gpui_kit::test]
+    fn a_resolution_that_cant_be_staged_stays(cx: &mut TestAppContext) {
+        use crate::conflict::TestAct;
+        let dir = conflicted("write-fails", OURS, THEIRS);
+        setup(cx);
+        let (_ws, host, cx) = open(cx, &dir);
+        let view = conflict_view(&host, "UU", cx);
+        let act = |a: TestAct, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| view.update(cx, |v, cx| v.act_for_test(a, window, cx)));
+            cx.run_until_parked();
+        };
+        act(TestAct::Edit(0, "one".into()), cx);
+        act(TestAct::Edit(1, "two".into()), cx);
+        // Staging fails after the write: another git holds the index.
+        std::fs::write(dir.join(".git/index.lock"), "").unwrap();
+        act(TestAct::Save, cx);
+        assert!(cx.update(|_, cx| view.read(cx).is_dirty(cx)));
+        std::fs::remove_file(dir.join(".git/index.lock")).unwrap();
+        act(TestAct::Save, cx);
+        assert_eq!(git(&dir, &["status", "--porcelain"]).trim(), "M  a.txt");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            "a\none\nc\nd\ne\nf\ng\nh\ntwo\nj\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Take Current Version over a file half resolved: its toast's Undo brings that back.
+    #[gpui_kit::test]
+    fn taking_a_side_offers_undo(cx: &mut TestAppContext) {
+        let dir = two_conflicted("conflict-take");
+        setup(cx);
+        let (ws, host, cx) = open(cx, &dir);
+        let p = project_panel(&dir, &ws, &host, cx);
+        std::fs::write(dir.join("a.txt"), "by an agent\n").unwrap();
+        let rows = p.read_with(cx, |p, _| p.lists.conflicted.clone());
+        p.update(cx, |p, cx| p.resolve(rows, GitSide::Ours, cx));
+        cx.run_until_parked();
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), OURS);
+        let toast = cx
+            .update(|_, cx| ws.update(cx, |ws, _| ws.take_toasts()))
+            .pop()
+            .unwrap();
+        assert_eq!(
+            toast.title.as_deref(),
+            Some("Took the current version of 2 files")
+        );
+        let undo = toast.action.expect("Undo");
+        cx.update(|window, cx| (undo.run)(window, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            "by an agent\n"
+        );
+        assert!(git(&dir, &["status", "--porcelain"]).contains("UU a.txt"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -450,6 +450,27 @@ pub enum Side {
     Theirs,
 }
 
+/// `resolve_side` for each of `paths`, once all are known to be in conflict: one that isn't any
+/// more (resolved in a terminal) stops them before any file is changed.
+pub fn resolve_sides(repo: &Path, paths: &[String], side: Side) -> Result<(), String> {
+    for p in paths {
+        if conflict_stages(repo, p)?.is_empty() {
+            return Err(format!("{p} is not in conflict"));
+        }
+    }
+    paths.iter().try_for_each(|p| resolve_side(repo, p, side))
+}
+
+/// A path's unmerged index stages: 1 base, 2 ours, 3 theirs. Empty when it isn't in conflict.
+fn conflict_stages(repo: &Path, path: &str) -> Result<Vec<String>, String> {
+    let paths = [path.to_string()];
+    let raw = run_text(repo, &with_paths(vec!["ls-files", "-u", "-z"], &paths))?;
+    Ok(raw
+        .split('\0')
+        .filter_map(|l| Some(l.split('\t').next()?.split(' ').nth(2)?.to_string()))
+        .collect())
+}
+
 /// Resolves a conflicted file by taking one side whole. `side` is "ours" or "theirs";
 /// if that side deleted the file, the resolution is to delete it.
 pub fn resolve_side(repo: &Path, path: &str, side: Side) -> Result<(), String> {
@@ -458,17 +479,13 @@ pub fn resolve_side(repo: &Path, path: &str, side: Side) -> Result<(), String> {
         Side::Theirs => ("--theirs", "3"),
     };
     let paths = [path.to_string()];
-    // Unmerged index stages: 1 base, 2 ours, 3 theirs. Decide from them, never from a
-    // failed checkout, so an unrelated error can't turn into deleting the file.
-    let raw = run_text(repo, &with_paths(vec!["ls-files", "-u", "-z"], &paths))?;
-    let stages: Vec<&str> = raw
-        .split('\0')
-        .filter_map(|l| l.split('\t').next()?.split(' ').nth(2))
-        .collect();
+    // Decided from the stages, never from a failed checkout, so an unrelated error can't turn
+    // into deleting the file.
+    let stages = conflict_stages(repo, path)?;
     if stages.is_empty() {
         return Err(format!("{path} is not in conflict"));
     }
-    if stages.contains(&stage_no) {
+    if stages.iter().any(|s| s == stage_no) {
         run(repo, &with_paths(vec!["checkout", flag], &paths))?;
         stage(repo, &paths)
     } else {

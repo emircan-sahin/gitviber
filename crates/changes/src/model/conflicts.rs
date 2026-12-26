@@ -2,7 +2,7 @@
 //! base, what a conflict with no blocks offers, the prompt that hands the conflicts to an agent,
 //! and the merge tool by the name its app goes by.
 
-use super::text::{Block, Parsed, Segment};
+use super::text::{Block, Parsed, Segment, marker};
 use std::collections::HashMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,22 +66,63 @@ pub fn result_lines(parsed: &Parsed, choices: &HashMap<usize, Choice>, crlf: boo
                         out.extend(b.theirs.iter().cloned());
                         out.push(">>>>>>> incoming".into());
                     }
-                    Some(c) if c.kind == Pick::Custom && crlf => {
-                        out.extend(c.lines.iter().map(|l| {
-                            if l.ends_with('\r') {
-                                l.clone()
-                            } else {
-                                format!("{l}\r")
-                            }
-                        }))
-                    }
-                    Some(c) => out.extend(c.lines.iter().cloned()),
+                    Some(c) => out.extend(chosen_lines(c, crlf)),
                 }
                 block += 1;
             }
         }
     }
     out
+}
+
+fn chosen_lines(c: &Choice, crlf: bool) -> impl Iterator<Item = String> + '_ {
+    let back = c.kind == Pick::Custom && crlf;
+    c.lines.iter().map(move |l| match l.ends_with('\r') {
+        false if back => format!("{l}\r"),
+        _ => l.clone(),
+    })
+}
+
+/// The file with only the chosen blocks resolved, for a save before all are: every other line,
+/// the markers and labels of the blocks left among them, is as it was read.
+pub fn partly_resolved(text: &str, choices: &HashMap<usize, Choice>, crlf: bool) -> String {
+    let (mut out, mut held): (Vec<String>, Vec<String>) = (vec![], vec![]);
+    let (mut block, mut theirs) = (0, false);
+    // The same walk as parse_conflicts, which took this text: no block is left open.
+    for line in text.split('\n') {
+        if held.is_empty() && marker(line, "<<<<<<<").is_none() {
+            out.push(line.to_string());
+            continue;
+        }
+        held.push(line.to_string());
+        if theirs && marker(line, ">>>>>>>").is_some() {
+            let raw = std::mem::take(&mut held);
+            match choices.get(&block) {
+                Some(c) => out.extend(chosen_lines(c, crlf)),
+                None => out.extend(raw),
+            }
+            block += 1;
+            theirs = false;
+        } else if !theirs && marker(line, "=======").as_deref() == Some("") {
+            theirs = true;
+        }
+    }
+    out.extend(held);
+    out.join("\n")
+}
+
+/// Where each of the `old` blocks is among the `new` ones, after the file was read again: the
+/// next with the same two sides. None for one that changed or went.
+pub fn same_blocks(old: &[Block], new: &[&Block]) -> Vec<Option<usize>> {
+    let mut from = 0;
+    old.iter()
+        .map(|o| {
+            let same = |n: &&Block| n.ours == o.ours && n.theirs == o.theirs;
+            let at = from + new[from..].iter().position(same)?;
+            from = at + 1;
+            Some(at)
+        })
+        .collect()
 }
 
 /// Whether the file the choices make ends with a newline. Git ends a closing marker line with
@@ -430,6 +471,32 @@ pub fn resolve_question(markers: &[String], unread: &[String]) -> String {
 mod tests {
     use super::*;
     use crate::model::text::{Segment, parse_conflicts};
+
+    #[test]
+    fn a_save_halfway_leaves_the_other_blocks_as_they_were() {
+        let text = "a\r\n<<<<<<< HEAD\r\nx\r\n||||||| 1a2b\r\no\r\n=======\r\ny\r\n>>>>>>> feat\r\nb\r\n<<<<<<< HEAD\r\n=======\r\nz\r\n>>>>>>> feat\r\n";
+        assert_eq!(partly_resolved(text, &HashMap::new(), true), text);
+        let choices = HashMap::from([(1, Choice::custom("mine\ntoo"))]);
+        let half = partly_resolved(text, &choices, true);
+        let (first, _) = text.split_once("\r\nb\r\n").unwrap();
+        assert_eq!(half, format!("{first}\r\nb\r\nmine\r\ntoo\r\n"));
+    }
+
+    #[test]
+    fn blocks_are_found_again_after_the_file_changed() {
+        let block = |ours: &str| Block {
+            ours: vec![ours.into()],
+            base: None,
+            theirs: vec!["t".into()],
+            ours_label: String::new(),
+            theirs_label: String::new(),
+        };
+        let old = ["a", "same", "same", "gone"].map(block);
+        let new = ["new", "a", "same", "changed", "same"].map(block);
+        let new: Vec<&Block> = new.iter().collect();
+        assert_eq!(same_blocks(&old, &new), [Some(1), Some(2), Some(4), None]);
+        assert_eq!(same_blocks(&old, &[]), [None; 4]);
+    }
 
     #[test]
     fn mark_resolved_asks_about_markers_and_what_it_cant_read() {

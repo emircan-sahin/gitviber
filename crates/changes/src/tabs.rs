@@ -496,6 +496,14 @@ impl ChangeTab {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn conflict_for_test(&self) -> Option<Entity<ConflictView>> {
+        match &self.body {
+            Body::Conflict(v) => Some(v.clone()),
+            _ => None,
+        }
+    }
+
     pub(crate) fn diff(&self) -> Option<&Entity<DiffView>> {
         if let Body::Diff(v) = &self.body {
             Some(v)
@@ -544,13 +552,19 @@ impl TabItem for ChangeTab {
     }
 
     fn is_dirty(&self, cx: &App) -> bool {
-        self.diff()
-            .is_some_and(|v| v.read(cx).has_unsaved_edits(cx))
+        match &self.body {
+            Body::Diff(v) => v.read(cx).has_unsaved_edits(cx),
+            Body::Conflict(v) => v.read(cx).is_dirty(cx),
+            Body::Stacked(_) => false,
+        }
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Task<bool>> {
-        let diff = self.diff()?.clone();
-        diff.update(cx, |v, cx| v.save_task(window, cx))
+        match &self.body {
+            Body::Diff(v) => v.update(cx, |v, cx| v.save_task(window, cx)),
+            Body::Conflict(v) => Some(v.update(cx, |v, cx| v.save_progress(window, cx))),
+            Body::Stacked(_) => None,
+        }
     }
 
     fn can_save(&self, cx: &App) -> bool {
@@ -563,11 +577,15 @@ impl TabItem for ChangeTab {
         if let (Some(root), Some(path)) = (&self.root, self.sel.edit_path()) {
             store::set_edit(root, &path, None, cx);
         }
+        if let Body::Conflict(v) = &self.body {
+            v.update(cx, |v, cx| v.discard(cx));
+        }
     }
 
-    /// Typing is kept in the store as the tab goes and comes back with it.
+    /// Typing in a diff is kept in the store as the tab goes and comes back with it; a conflict's
+    /// choices aren't.
     fn keeps_edits(&self, _: &App) -> bool {
-        true
+        !matches!(self.body, Body::Conflict(_))
     }
 
     fn tab_focus(&self, cx: &App) -> Option<FocusHandle> {
