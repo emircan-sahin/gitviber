@@ -384,25 +384,11 @@ impl TerminalPanel {
     }
 }
 
-/// A look as a dot: the app's, with a ring while an agent works, so a turn in progress reads at a
-/// glance beside one that's done; the working one pulses.
-pub(super) fn look_dot(look: Look, cx: &App) -> AnyElement {
+/// A look as the app's mark, the working one pulsing, so a turn in progress reads at a glance
+/// beside one that's done.
+pub(super) fn look_dot(look: Look, _: &App) -> AnyElement {
     let dot = gitviber_ui::widgets::StatusDot(ui_look(look));
-    if look != Look::Working {
-        return dot.into_any_element();
-    }
-    let ring = cx.app_theme().modified.opacity(0.45);
-    pulsing(
-        look,
-        div()
-            .flex_none()
-            .p(px(1.5))
-            .rounded_full()
-            .border_1()
-            .border_color(ring)
-            .child(dot)
-            .into_any_element(),
-    )
+    pulsing(look, dot.into_any_element())
 }
 
 /// What an icon's badge shows of its agents' most urgent look: a finished, seen one is nothing to
@@ -433,30 +419,7 @@ pub(super) fn menu_dot(look: Look, ink: Option<Hsla>, cx: &App) -> AnyElement {
     let Some(ink) = ink else {
         return look_dot(look, cx);
     };
-    let dot = div().flex_none().size(px(6.)).rounded_full();
-    let dot = match look {
-        Look::Done => dot.border_1().border_color(ink),
-        Look::Needs => dot.bg(ink).shadow(vec![gpui::BoxShadow {
-            color: ink.opacity(0.3),
-            offset: gpui::point(px(0.), px(0.)),
-            blur_radius: px(0.),
-            spread_radius: px(2.),
-            inset: false,
-        }]),
-        _ => dot.bg(ink),
-    };
-    let dot = if look == Look::Working {
-        div()
-            .flex_none()
-            .p(px(1.5))
-            .rounded_full()
-            .border_1()
-            .border_color(ink.opacity(0.45))
-            .child(dot)
-            .into_any_element()
-    } else {
-        dot.into_any_element()
-    };
+    let dot = gitviber_ui::widgets::state_mark(ui_look(look), ink);
     pulsing(look, dot)
 }
 
