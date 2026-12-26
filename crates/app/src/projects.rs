@@ -560,11 +560,10 @@ pub fn list(
                         PopupMenuItem::new("Use Website Icon…")
                             .on_click(move |_, w, cx| icons::website(site.clone(), w, cx)),
                     )
-                    .item(PopupMenuItem::new("Use Initial").on_click(move |_, _, cx| {
-                        UiState::update(cx, |s| {
-                            s.project_org.icons.remove(&reset);
-                        })
-                    }))
+                    .item(
+                        PopupMenuItem::new("Use Initial")
+                            .on_click(move |_, _, cx| icons::reset(&reset, cx)),
+                    )
                     .separator();
                 if missing {
                     let l = p.clone();

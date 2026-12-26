@@ -37,14 +37,24 @@ fn image_id(source: Source) -> Option<u64> {
     png.hash(&mut hash);
     let key = hash.finish();
     let dir = gitviber_ui::store::config_dir().join("project-icons");
-    std::fs::create_dir_all(&dir).ok()?;
-    std::fs::write(dir.join(format!("{key}.png")), png).ok()?;
+    gitviber_ui::store::write_atomic_bytes(&dir.join(format!("{key}.png")), &png).ok()?;
     Some(key)
 }
 fn thumbnail(bytes: Vec<u8>) -> Option<Vec<u8>> {
     let mut reader = image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
+    if !matches!(
+        reader.format(),
+        Some(
+            image::ImageFormat::Png
+                | image::ImageFormat::Jpeg
+                | image::ImageFormat::WebP
+                | image::ImageFormat::Ico
+        )
+    ) {
+        return None;
+    }
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(4096);
     limits.max_image_height = Some(4096);
@@ -67,11 +77,50 @@ fn project_tile_converts_icons_and_rejects_unknown_data() {
     assert!(thumbnail(b"<html>Not an icon</html>".to_vec()).is_none());
 }
 
+// File decoding and site fetches may finish in a different order than the user's choices.
+#[derive(Default)]
+struct Pending(HashMap<String, Rc<()>>);
+impl Global for Pending {}
+impl Pending {
+    fn start(&mut self, project: &str) -> Rc<()> {
+        let ticket = Rc::new(());
+        self.0.insert(project.to_owned(), ticket.clone());
+        ticket
+    }
+    fn finish(&mut self, project: &str, ticket: &Rc<()>) -> bool {
+        if !self.0.get(project).is_some_and(|t| Rc::ptr_eq(ticket, t)) {
+            return false;
+        }
+        self.0.remove(project);
+        true
+    }
+}
+pub(super) fn reset(project: &str, cx: &mut App) {
+    cx.default_global::<Pending>().0.remove(project);
+    UiState::update(cx, |s| {
+        s.project_org.icons.remove(project);
+    });
+}
+
+#[test]
+fn late_icons_cannot_overwrite_newer_choices() {
+    let mut pending = Pending::default();
+    let first = pending.start("app");
+    let second = pending.start("app");
+    assert!(!pending.finish("app", &first));
+    assert!(pending.finish("app", &second));
+    assert!(pending.0.is_empty());
+}
+
 fn set(project: String, source: Source, cx: &mut App) {
+    let ticket = cx.default_global::<Pending>().start(&project);
     let website = matches!(source, Source::Website(_));
     cx.spawn(async move |cx| {
         let id = cx.background_spawn(async move { image_id(source) }).await;
         cx.update(|cx| {
+            if !cx.default_global::<Pending>().finish(&project, &ticket) {
+                return;
+            }
             if let Some(id) = id {
                 UiState::update(cx, |s| {
                     if s.recent_projects.contains(&project) {
