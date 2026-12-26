@@ -1832,4 +1832,44 @@ mod tests {
             .expect("a copy");
         assert_eq!(std::fs::read_to_string(copy.path()).unwrap(), text);
     }
+
+    struct MenuHost(Entity<PopupMenu>);
+    impl Render for MenuHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(self.0.clone())
+        }
+    }
+
+    /// The + menu's first item restores what's on offer; once taken, the items are gone.
+    #[gpui::test]
+    fn the_plus_menu_restores_the_offer(cx: &mut TestAppContext) {
+        let (_, (_ws, panel), cx) = launched(
+            "term-offer-menu",
+            |home| json!([{"name": "last run", "focused": 0, "panes": [{"cwd": home}]}]),
+            false,
+            cx,
+        );
+        let weak = panel.downgrade();
+        let (host, vcx) = cx.cx.add_window_view(|window, cx| {
+            MenuHost(PopupMenu::build(window, cx, |menu, _, cx| {
+                offer_items(menu, &weak, cx)
+            }))
+        });
+        vcx.update(|window, cx| {
+            let focus = host.read(cx).0.focus_handle(cx);
+            window.focus(&focus, cx);
+            window.draw(cx).clear(cx);
+        });
+        vcx.simulate_keystrokes("down enter");
+        vcx.run_until_parked();
+        let names = panel.read_with(vcx, |p, _| {
+            p.tabs
+                .groups
+                .iter()
+                .filter_map(|g| g.name.clone())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(names, ["last run"]);
+        assert!(vcx.update(|_, cx| store(cx).taken));
+    }
 }
