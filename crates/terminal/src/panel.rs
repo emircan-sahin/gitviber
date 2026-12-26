@@ -4482,8 +4482,6 @@ impl TerminalPanel {
             .into_any_element()
     }
 
-    /// A split pane's title bar: its drag grip, number, name or what runs there, and its own split
-    /// and kill.
     /// The other panes of a zoomed split are still there: "2 of 4", and all of them again.
     fn render_zoomed(&self, order: &[PaneId], shown: PaneId, cx: &mut Context<Self>) -> AnyElement {
         let at = order.iter().position(|&p| p == shown).map_or(0, |i| i + 1);
@@ -4513,6 +4511,8 @@ impl TerminalPanel {
             .into_any_element()
     }
 
+    /// A split pane's title bar: its drag grip, number, name or what runs there, and its own split
+    /// and kill.
     fn render_header(
         &self,
         gid: u64,
