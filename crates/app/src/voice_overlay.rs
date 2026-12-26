@@ -42,7 +42,7 @@ enum Phase {
         started: Instant,
         levels: [f32; BAR_COUNT],
         interim: String,
-        segments: Vec<String>,
+        transcript: String,
     },
     Finalizing {
         started: Instant,
@@ -65,6 +65,7 @@ enum Phase {
 pub struct VoiceOverlay {
     phase: Phase,
     session: Option<VoiceSession>,
+    target: Option<gpui_kit::WeakEntity<gitviber_terminal::TerminalPane>>,
     tap: ModifierTapMachine,
     /// Polls active recording events at ~30 Hz (None while idle).
     poll_task: Option<Task<()>>,
@@ -90,6 +91,7 @@ impl VoiceOverlay {
         let mut this = Self {
             phase: Phase::Idle,
             session: None,
+            target: None,
             tap: ModifierTapMachine::new(),
             poll_task: None,
             #[cfg(target_os = "macos")]
@@ -192,7 +194,7 @@ impl VoiceOverlay {
                 0.24, 0.18,
             ],
             interim: "refactor the sidebar layout and commit cleanly".into(),
-            segments: Vec::new(),
+            transcript: String::new(),
         };
         cx.notify();
     }
@@ -396,6 +398,7 @@ impl VoiceOverlay {
         };
         let preferred_device = (!s.voice_device.trim().is_empty()).then(|| s.voice_device.clone());
 
+        self.target = gitviber_terminal::voice_target(window, cx);
         self.session = Some(VoiceSession::start(
             opts,
             preferred_device,
@@ -417,10 +420,10 @@ impl VoiceOverlay {
             Phase::Listening {
                 started,
                 interim,
-                segments,
+                transcript,
                 ..
             } => {
-                let mut combined = segments.join(" ");
+                let mut combined = transcript.clone();
                 if !interim.is_empty() {
                     if !combined.is_empty() {
                         combined.push(' ');
@@ -482,7 +485,7 @@ impl VoiceOverlay {
                         started,
                         levels: [0.08; BAR_COUNT],
                         interim: String::new(),
-                        segments: Vec::new(),
+                        transcript: String::new(),
                     };
                 }
                 VoiceEvent::Level(rms) => {
@@ -496,12 +499,14 @@ impl VoiceOverlay {
                         *interim = text;
                     }
                 }
-                VoiceEvent::Segment(text) => {
+                VoiceEvent::Transcript(text) => {
                     if let Phase::Listening {
-                        interim, segments, ..
+                        interim,
+                        transcript,
+                        ..
                     } = &mut self.phase
                     {
-                        segments.push(text);
+                        *transcript = text;
                         interim.clear();
                     }
                 }
@@ -509,11 +514,11 @@ impl VoiceOverlay {
                     if let Phase::Listening {
                         started,
                         interim,
-                        segments,
+                        transcript,
                         ..
                     } = &self.phase
                     {
-                        let mut preview = segments.join(" ");
+                        let mut preview = transcript.clone();
                         if !interim.is_empty() {
                             if !preview.is_empty() {
                                 preview.push(' ');
@@ -535,7 +540,13 @@ impl VoiceOverlay {
                         return false;
                     }
                     let auto_submit = Settings::get(cx).voice_auto_submit;
-                    if gitviber_terminal::inject_dictated_text(window, &clean, auto_submit, cx) {
+                    if gitviber_terminal::inject_dictated_text(
+                        window,
+                        self.target.as_ref(),
+                        &clean,
+                        auto_submit,
+                        cx,
+                    ) {
                         self.phase = Phase::Inserted {
                             preview: clean,
                             until: Instant::now() + Duration::from_millis(1200),
@@ -683,9 +694,9 @@ impl Render for VoiceOverlay {
                 started,
                 levels,
                 interim,
-                segments,
+                transcript,
             } => {
-                let mut live = segments.join(" ");
+                let mut live = transcript.clone();
                 if !interim.is_empty() {
                     if !live.is_empty() {
                         live.push(' ');
@@ -793,7 +804,7 @@ impl Render for VoiceOverlay {
                             div()
                                 .text_size(rems(0.78))
                                 .text_color(t.muted_foreground)
-                                .child("No active terminal"),
+                                .child("Transcript ready to copy"),
                         )
                         .child(
                             Button::new("voice-copy-btn")

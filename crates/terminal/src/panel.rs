@@ -433,65 +433,55 @@ fn find_option_key(key: &str, m: &gpui::Modifiers, mac: bool) -> Option<u8> {
     }
 }
 
-/// Inserts dictated text safely into a visible, live (non-exited) terminal pane in `window` (or
-/// an active pop-out terminal window), honoring bracketed paste and never clobbering the OS
-/// clipboard. Never silently writes into a hidden bottom dock or exited shell. Returns `true` if a
-/// live terminal pane accepted the text.
+fn visible_voice_pane(window: &mut Window, cx: &mut App) -> Option<Entity<TerminalPane>> {
+    let panel = if let Some(ws) = Workspace::for_window(window, cx) {
+        if !ws.read(cx).is_open(Slot::Bottom) {
+            return None;
+        }
+        window_panel(window, cx, false)?
+    } else {
+        cx.try_global::<LivePanels>()?
+            .0
+            .iter()
+            .find(|e| e.is_popout && e.window == window.window_handle())?
+            .panel
+            .upgrade()?
+    };
+    panel
+        .read(cx)
+        .active_pane()
+        .filter(|pane| !pane.read(cx).has_exited())
+}
+
+pub fn voice_target(window: &mut Window, cx: &mut App) -> Option<WeakEntity<TerminalPane>> {
+    visible_voice_pane(window, cx).map(|pane| pane.downgrade())
+}
+
+/// A delayed response must never paste or press Enter in a different terminal.
 pub fn inject_dictated_text(
     window: &mut Window,
+    target: Option<&WeakEntity<TerminalPane>>,
     text: &str,
     auto_submit: bool,
     cx: &mut App,
 ) -> bool {
     let trimmed = text.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || !window.is_window_active() {
         return false;
     }
-    let dock_open =
-        Workspace::for_window(window, cx).is_some_and(|ws| ws.read(cx).is_open(Slot::Bottom));
-
-    let docked_pane = dock_open
-        .then(|| window_panel(window, cx, false))
-        .flatten()
-        .and_then(|p| p.read(cx).active_pane())
-        .filter(|pane| !pane.read(cx).has_exited());
-
-    if let Some(pane) = docked_pane {
-        pane.update(cx, |pane, cx| {
-            pane.paste_text(trimmed.to_string(), window, cx);
-            if auto_submit {
-                pane.session.write("\r");
-            }
-        });
-        return true;
+    let Some(pane) = visible_voice_pane(window, cx) else {
+        return false;
+    };
+    if target.map(|t| t.entity_id()) != Some(pane.entity_id()) {
+        return false;
     }
-
-    // Fall back to a live pop-out terminal window when the docked terminal is hidden or empty.
-    let popout_target = cx.try_global::<LivePanels>().and_then(|l| {
-        l.0.iter().find_map(|e| {
-            if !e.is_popout {
-                return None;
-            }
-            let panel = e.panel.upgrade()?;
-            let pane = panel.read(cx).active_pane()?;
-            (!pane.read(cx).has_exited()).then_some((e.window, pane))
-        })
+    pane.update(cx, |pane, cx| {
+        pane.paste_text(trimmed.to_string(), window, cx);
+        if auto_submit {
+            pane.session.write("\r");
+        }
     });
-    if let Some((target_win, pane)) = popout_target {
-        let ok = target_win
-            .update(cx, |_, win, cx| {
-                pane.update(cx, |pane, cx| {
-                    pane.paste_text(trimmed.to_string(), win, cx);
-                    if auto_submit {
-                        pane.session.write("\r");
-                    }
-                });
-            })
-            .is_ok();
-        return ok;
-    }
-
-    false
+    true
 }
 
 /// Opens a fresh terminal session in `window`'s terminal panel without double-spawning when
@@ -5670,11 +5660,28 @@ mod tests {
         p.update_in(cx, |p, window, cx| p.accept_restore(window, cx));
         assert_eq!(count(&p, cx), 2);
 
+        let original = cx
+            .update(super::voice_target)
+            .expect("visible voice target");
         ws.update(cx, |ws, cx| ws.set_open(Slot::Bottom, false, cx));
+        assert!(cx.update(super::voice_target).is_none());
         cx.dispatch_action(terminal::New);
         cx.run_until_parked();
         assert!(shown(cx));
         assert_eq!(count(&p, cx), 3);
+        cx.update(|window, cx| {
+            assert_ne!(
+                super::voice_target(window, cx).unwrap().entity_id(),
+                original.entity_id()
+            );
+            assert!(!super::inject_dictated_text(
+                window,
+                Some(&original),
+                "old draft",
+                false,
+                cx
+            ));
+        });
 
         p.update_in(cx, |p, window, cx| {
             while p.has_terminals() {

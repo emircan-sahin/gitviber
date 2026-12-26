@@ -394,8 +394,8 @@ pub fn page(win: &SettingsWindow, cx: &gpui_kit::App) -> Page {
             segmented(
                 "voice-style",
                 "Transcription style",
-                "Smart Cleanup removes filler words and adds clean punctuation; Verbatim keeps \
-                 every word as spoken.",
+                "Smart cleans up speech and punctuation. In Live mode, you can correct earlier \
+                 words by voice. Verbatim keeps the words as spoken.",
                 vec![
                     (VoiceStyleSetting::Smart.as_str().into(), "Smart".into()),
                     (

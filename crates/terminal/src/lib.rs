@@ -58,8 +58,8 @@ pub use pane::{FindResult, PaneEvent, TerminalPane};
 pub use panel::{
     PanelEvent, TerminalPanel, WorktreeInfo, agents_in, all_ptys_in, calling, config_from,
     inject_dictated_text, paste_to_agent, run_in_new_tab, save_before_quit,
-    sessions_sidebar::SessionsSidebar, stopped_by_quit, theme_from, window_panel, workspace_of_pty,
-    worktree_agent,
+    sessions_sidebar::SessionsSidebar, stopped_by_quit, theme_from, voice_target, window_panel,
+    workspace_of_pty, worktree_agent,
 };
 
 use gpui::{App, KeyBinding, NoAction};

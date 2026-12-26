@@ -27,7 +27,7 @@ pub enum VoiceEvent {
     Listening,
     Level(f32),
     Interim(String),
-    Segment(String),
+    Transcript(String),
     Finalizing,
     /// Dictation finished cleanly with the full transcript (may be empty on silence).
     Finished(String),
@@ -156,7 +156,7 @@ fn run_session_worker(
                             let _ = ui_ws.send(VoiceEvent::Interim(t));
                         }
                         LiveUpdate::Final(t) => {
-                            let _ = ui_ws.send(VoiceEvent::Segment(t));
+                            let _ = ui_ws.send(VoiceEvent::Transcript(t));
                         }
                     }
                 })
@@ -222,7 +222,7 @@ fn run_session_worker(
             .unwrap_or_else(|| Err("Gemini Live worker stopped unexpectedly.".into()));
 
         match live_res {
-            Ok(text) if !text.is_empty() && !ws_dropped => {
+            Ok(text) if !ws_dropped => {
                 let _ = ui_tx.send(VoiceEvent::Finished(text));
             }
             Ok(_) if !saw_speech => {

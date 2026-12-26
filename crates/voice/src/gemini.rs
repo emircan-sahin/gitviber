@@ -155,7 +155,6 @@ pub fn parse_live_message(raw: &str) -> ParsedLiveMessage {
     let finalized = content
         .pointer("/inputTranscription/text")
         .and_then(Value::as_str)
-        .filter(|t| !t.trim().is_empty())
         .map(String::from);
     let interim = content
         .pointer("/interimInputTranscription/text")
@@ -417,7 +416,7 @@ pub fn run_live_stream(
 
     // Switch socket to short read timeout so we interleave upstream PCM and downstream text.
     set_ws_read_timeout(&mut ws, Some(Duration::from_millis(25)));
-    let mut finalized = String::new();
+    let mut finalized = None;
     let mut closed_audio = false;
 
     loop {
@@ -447,6 +446,7 @@ pub fn run_live_stream(
                 Ok(Message::Text(txt)) => {
                     handle_server_event(
                         parse_live_message(txt.as_str()),
+                        opts.style,
                         &mut finalized,
                         &mut saw_turn_end,
                         &on_update,
@@ -459,6 +459,7 @@ pub fn run_live_stream(
                     if let Ok(txt) = std::str::from_utf8(&bin) {
                         handle_server_event(
                             parse_live_message(txt),
+                            opts.style,
                             &mut finalized,
                             &mut saw_turn_end,
                             &on_update,
@@ -473,7 +474,7 @@ pub fn run_live_stream(
                 }
                 Ok(Message::Close(_)) => {
                     let _ = ws.close(None);
-                    return Ok(finalized.trim().to_string());
+                    return finish_live(finalized);
                 }
                 Ok(_) => {}
                 Err(tungstenite::Error::Io(ref io))
@@ -496,21 +497,35 @@ pub fn run_live_stream(
     }
 
     let _ = ws.close(None);
-    Ok(finalized.trim().to_string())
+    finish_live(finalized)
+}
+
+fn finish_live(finalized: Option<String>) -> Result<String, String> {
+    finalized
+        .map(|s| s.trim().to_owned())
+        .ok_or_else(|| "No finalized Live transcript.".into())
 }
 
 fn handle_server_event(
     ev: ParsedLiveMessage,
-    finalized: &mut String,
+    style: TranscriptionStyle,
+    finalized: &mut Option<String>,
     saw_turn_end: &mut bool,
     on_update: &impl Fn(LiveUpdate),
 ) {
     if let Some(text) = ev.interim {
         on_update(LiveUpdate::Interim(text));
     }
-    if let Some(text) = ev.finalized {
-        append_transcript_chunk(finalized, &text);
-        on_update(LiveUpdate::Final(text));
+    if let Some(text) = ev.finalized
+        && (!text.trim().is_empty() || (style == TranscriptionStyle::Smart && finalized.is_some()))
+    {
+        // Smart can rewrite or erase earlier turns. Only Verbatim sends deltas.
+        let transcript = finalized.get_or_insert_default();
+        match style {
+            TranscriptionStyle::Smart => *transcript = text,
+            TranscriptionStyle::Verbatim => append_transcript_chunk(transcript, &text),
+        }
+        on_update(LiveUpdate::Final(transcript.clone()));
     }
     if ev.turn_complete {
         *saw_turn_end = true;
@@ -532,6 +547,42 @@ fn set_ws_read_timeout(ws: &mut WebSocket<MaybeTlsStream<TcpStream>>, timeout: O
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_preview_and_result_follow_the_selected_mode() {
+        for (style, chunks, expected) in [
+            (
+                TranscriptionStyle::Smart,
+                ["Salı.", "Çarşamba.", "Çarşamba. Saat üç."],
+                "Çarşamba. Saat üç.",
+            ),
+            (
+                TranscriptionStyle::Verbatim,
+                ["Salı", ",", "çarşamba."],
+                "Salı, çarşamba.",
+            ),
+            (TranscriptionStyle::Smart, ["Salı.", "Çarşamba.", ""], ""),
+        ] {
+            let mut transcript = None;
+            let preview = std::cell::RefCell::new(None);
+            for text in chunks {
+                let frame = json!({"serverContent":{"inputTranscription":{"text":text},"turnComplete":true}});
+                handle_server_event(
+                    parse_live_message(&frame.to_string()),
+                    style,
+                    &mut transcript,
+                    &mut false,
+                    &|u| *preview.borrow_mut() = Some(u),
+                );
+            }
+            assert_eq!(
+                preview.into_inner(),
+                Some(LiveUpdate::Final(expected.into()))
+            );
+            assert_eq!(finish_live(transcript).unwrap(), expected);
+        }
+        assert!(finish_live(None).is_err());
+    }
 
     #[test]
     fn setup_frame_includes_model_mode_language_and_vocab() {
