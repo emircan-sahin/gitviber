@@ -393,6 +393,7 @@ impl gpui::Global for SkillsChanged {}
 #[derive(Default)]
 pub(super) struct Studio {
     composer: Option<Composer>,
+    drafts: std::collections::VecDeque<(String, String)>,
     list: Vec<Skill>,
     editor: Option<Editor>,
     load: Option<Task<()>>,
@@ -428,6 +429,9 @@ impl SessionsSidebar {
                         s.studio.composer = None;
                     }
                 }
+                s.studio
+                    .drafts
+                    .retain(|(name, _)| list.iter().any(|a| a.name == *name));
                 s.studio.list = list;
                 cx.notify()
             });

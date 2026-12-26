@@ -137,10 +137,31 @@ impl SessionsSidebar {
             }
         }
     }
+    fn leave_composer(&mut self, cx: &mut Context<Self>) {
+        if let Some(c) = self.studio.composer.take() {
+            let text = c.input.read(cx).value();
+            if !text.trim().is_empty() {
+                self.studio
+                    .drafts
+                    .push_front((c.skill.name, text.to_string()));
+                self.studio.drafts.truncate(8);
+            }
+        }
+        cx.notify();
+    }
+
     pub(super) fn compose(&mut self, skill: Skill, w: &mut Window, cx: &mut Context<Self>) {
+        let drafts = &mut self.studio.drafts;
+        let draft = drafts
+            .iter()
+            .position(|(name, _)| name == &skill.name)
+            .and_then(|i| drafts.remove(i))
+            .map(|(_, text)| text)
+            .unwrap_or_default();
         let input = cx.new(|cx| {
             TextareaState::new(w, cx)
                 .rows(5)
+                .default_value(draft)
                 .placeholder("What should this agent do?")
         });
         w.focus(&input.read(cx).focus_handle(cx), cx);
@@ -200,12 +221,13 @@ impl SessionsSidebar {
                 .child(
                     h_flex()
                         .gap_2()
-                        .child(Button::new("back").ghost().xsmall().label("Back").on_click(
-                            cx.listener(|s, _, _, cx| {
-                                s.studio.composer = None;
-                                cx.notify()
-                            }),
-                        ))
+                        .child(
+                            Button::new("back")
+                                .ghost()
+                                .xsmall()
+                                .label("Back")
+                                .on_click(cx.listener(|s, _, _, cx| s.leave_composer(cx))),
+                        )
                         .child(
                             div()
                                 .flex_1()
@@ -345,7 +367,7 @@ mod tests {
                     },
                 );
             }
-            s.compose(role, w, cx);
+            s.compose(role.clone(), w, cx);
             let c = s.studio.composer.as_ref().unwrap();
             c.input
                 .update(cx, |input, cx| input.set_value("Hi, how are u?", w, cx));
@@ -353,6 +375,19 @@ mod tests {
             assert!(!jobs["translator"].unread);
             assert!(jobs["reviewer"].unread);
             assert!(jobs["translator"].worker.is_none());
+            s.leave_composer(cx);
+            s.compose(role, w, cx);
+            assert_eq!(
+                s.studio
+                    .composer
+                    .as_ref()
+                    .unwrap()
+                    .input
+                    .read(cx)
+                    .value()
+                    .as_ref(),
+                "Hi, how are u?"
+            );
         });
         cx.update(|w, cx| w.draw(cx).clear(cx));
         cx.update(|w, _| w.remove_window());
