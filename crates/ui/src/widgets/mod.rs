@@ -2,6 +2,7 @@
 
 mod badges;
 mod drag;
+mod field_name;
 pub use gitviber_assets::file_icon;
 mod keycaps;
 pub(crate) mod list_keys;
@@ -20,6 +21,7 @@ pub use drag::{
     drag_outside_mode, drop_edge, drop_line, insert_index, is_outside_viewport, pointer_on_right,
     reorder_target, set_drag_outside, tab_zone,
 };
+pub use field_name::{field_name, name_field};
 pub use file_icon::{FileIcon, file_icon_path, folder_icon_path};
 pub use keycaps::{Keycaps, chord_kbd, command_kbd, find_option_kbd, key_hint, key_hints};
 pub use list_keys::{Ends, PAGE, list_step, on_list_keys};
