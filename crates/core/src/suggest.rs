@@ -783,6 +783,23 @@ impl Options {
     }
 }
 
+/// Keep task text on stdin, including quotes, newlines and pasted shell commands.
+pub fn run_skill(command: &str, instructions: &str, task: &str) -> Result<String, String> {
+    let prompt=format!("Follow the following role for this single request. Respond directly with the result. Do not use tools or modify files.\n\n{instructions}\n\nUser request:");
+    let answer = ask(
+        &std::env::temp_dir(),
+        command,
+        &prompt,
+        task,
+        &AtomicBool::new(false),
+        &Options::new(TIMEOUT, None),
+    )?;
+    if answer.trim().is_empty() {
+        return Err("The model returned an empty response.".into());
+    }
+    Ok(answer.trim().into())
+}
+
 /// Draft a reusable role from the user's brief without attaching repository data.
 pub fn draft_skill(command: &str, brief: &str) -> Result<String, String> {
     ask(&std::env::temp_dir(), command,
@@ -962,6 +979,14 @@ fn ask(
 mod tests {
     use super::*;
 
+    #[test]
+    fn skill_sends_text_as_data_and_surfaces_cli_failures() {
+        let task = "Hi, how are u?\n$(echo unexpected)";
+        let out = run_skill("/usr/bin/tr a-z A-Z", "Translate", task).unwrap();
+        assert!(out.ends_with(&task.to_ascii_uppercase()));
+        assert!(run_skill("/usr/bin/false", "role", task).is_err());
+        assert!(run_skill("/usr/bin/true", "role", task).is_err());
+    }
     #[test]
     fn each_kind_starts_and_cancels_its_own_run() {
         let s = Suggester::default();

@@ -6,24 +6,76 @@ use gitviber_ui::{
 use gpui_kit::component::input::{Textarea, TextareaState};
 use std::{fs, path::PathBuf};
 
-const MODELS: &[(&str, &str, &str)] = &[
-    ("Neon Medium", "gemini-4-neon-medium", "agy"),
-    ("Neon High", "gemini-4-neon-high", "agy"),
-    ("Sonnet", "sonnet", "claude"),
-    ("Opus", "opus", "claude"),
-    ("GPT-6 Luna", "gpt-6-luna", "codex"),
-];
+mod runs;
+use gitviber_ui::{Settings, settings::AgentPreset};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use runs::Composer;
 
-fn provider(key: &str) -> &'static gitviber_ui::settings::AgentPreset {
-    AGENT_PRESETS
-        .iter()
-        .find(|p| p.key == key)
-        .expect("supported skill provider")
+const MODEL_IDS: &[(&str, &str)] = &[
+    ("gemini-4-neon-medium", "agy"),
+    ("gemini-4-neon-high", "agy"),
+    ("gemini-4-neon-low", "agy"),
+    ("gemini-4-neon-xhigh", "agy"),
+    ("haiku", "claude"),
+    ("sonnet", "claude"),
+    ("opus", "claude"),
+    ("gpt-6-luna", "codex"),
+];
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct Schedule {
+    minutes: u32,
+    task: String,
+    start: u64,
+}
+
+struct Config {
+    preset: &'static AgentPreset,
+    model: String,
+    effort: String,
+}
+impl Config {
+    fn command(&self) -> String {
+        let p = self.preset;
+        let cmd = command_line(
+            p.command,
+            &[(p.key.into(), self.model.clone())].into(),
+            &[(p.key.into(), self.effort.clone())].into(),
+            false,
+            true,
+        );
+        match p.key {
+            "codex" => format!("{cmd} --skip-git-repo-check --sandbox read-only"),
+            "agy" => format!("{cmd} --mode plan"),
+            _ => cmd,
+        }
+    }
+    fn label(&self) -> String {
+        [self.preset.label, self.model.as_str(), self.effort.as_str()]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ")
+    }
+}
+
+fn safe_id(id: &str) -> bool {
+    !id.starts_with('-')
+        && id.len() <= 180
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_./:@".contains(c))
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 struct Skill {
     name: String,
+    #[serde(default)]
+    provider: String,
+    #[serde(default)]
+    effort: String,
+    #[serde(default)]
+    schedule: Schedule,
     model: String,
     avatar: usize,
     #[serde(default)]
@@ -53,7 +105,12 @@ impl Skill {
         if self.body.trim().is_empty() {
             return Err("Write a brief or instructions first.".into());
         }
-        if self.avatar >= avatars::ALL.len() || !MODELS.iter().any(|m| m.1 == self.model) {
+        if self.avatar >= avatars::ALL.len()
+            || !safe_id(&self.model)
+            || !safe_id(&self.effort)
+            || !matches!(self.schedule.minutes, 0 | 15 | 60 | 360 | 1440)
+            || (!self.provider.is_empty() && !AGENT_PRESETS.iter().any(|p| p.key == self.provider))
+        {
             return Err("Select a model and portrait.".into());
         }
         Ok(())
@@ -72,6 +129,12 @@ impl Skill {
         let mut s: Self =
             serde_json::from_str(header.lines().find_map(|l| l.strip_prefix("metadata: "))?)
                 .ok()?;
+        if s.provider.is_empty() && !s.model.is_empty() {
+            s.provider = MODEL_IDS.iter().find(|m| m.0 == s.model)?.1.into();
+            if s.provider == "agy" {
+                s.effort = "auto".into()
+            }
+        }
         s.body = body.into();
         s.validate().ok()?;
         Some(s)
@@ -135,14 +198,52 @@ impl Skill {
         }
         result
     }
-    fn choice(&self) -> usize {
-        MODELS.iter().position(|m| m.1 == self.model).unwrap_or(0)
+    fn config(&self, s: &Settings) -> Result<Config, String> {
+        let p = if self.provider.is_empty() {
+            AgentPreset::of(s.review_command.as_deref().unwrap_or(&s.suggest_command))
+        } else {
+            AGENT_PRESETS.iter().find(|p| p.key == self.provider)
+        }
+        .ok_or("Choose a supported provider. The global command is custom.")?;
+        let model = if self.model.is_empty() {
+            s.review_models
+                .get(p.key)
+                .cloned()
+                .unwrap_or_else(|| p.model_in(&s.suggest_models))
+        } else {
+            self.model.clone()
+        };
+        let effort = match self.effort.as_str() {
+            "auto" => String::new(),
+            "" => s
+                .review_efforts
+                .get(p.key)
+                .cloned()
+                .unwrap_or_else(|| p.effort_in(&s.suggest_efforts)),
+            _ => self.effort.clone(),
+        };
+        if !safe_id(&model)
+            || (!effort.is_empty()
+                && !p
+                    .effort
+                    .is_some_and(|(_, choices, _)| choices.contains(&effort.as_str())))
+        {
+            return Err("Check the model ID and effort for this provider.".into());
+        }
+        Ok(Config {
+            preset: p,
+            model,
+            effort,
+        })
     }
     fn launch(&self, window: &mut Window, cx: &mut App) {
+        let Ok(config) = self.config(Settings::get(cx)) else {
+            return;
+        };
         let Some(panel) = super::super::window_panel(window, cx, true) else {
             return;
         };
-        let preset = provider(MODELS[self.choice()].2);
+        let preset = config.preset;
         let prompt = format!(
             "Read the skill at {} and follow its instructions for this session. Introduce yourself briefly and ask for my task.",
             self.path().display()
@@ -151,11 +252,16 @@ impl Skill {
             return;
         }
         let flag = if preset.key == "agy" { " -i" } else { "" };
+        let mut args = vec![preset.key.to_string()];
+        if !config.model.is_empty() {
+            args.extend([preset.model_flag.into(), config.model]);
+        }
+        if !config.effort.is_empty() {
+            args.push(preset.effort_arg(&config.effort));
+        }
         let line = format!(
-            "{} {} {}{} {}\r",
-            preset.key,
-            preset.model_flag,
-            self.model,
+            "{}{} {}\r",
+            args.join(" "),
             flag,
             gitviber_core::agents::quote(&prompt)
         );
@@ -211,18 +317,92 @@ impl Render for DraggedSkill {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Action {
+    Save,
+    Draft,
+    Test,
+}
+fn picker(
+    id: &'static str,
+    value: &str,
+    items: Vec<(String, String)>,
+    busy: bool,
+    cx: &mut Context<SessionsSidebar>,
+) -> impl IntoElement {
+    use gpui_kit::component::Disableable as _;
+    let weak = cx.weak_entity();
+    let selected = value.to_owned();
+    let label = items.iter().find(|m| m.0 == value).map_or_else(
+        || {
+            if value.is_empty() {
+                "Choose…".into()
+            } else {
+                value.into()
+            }
+        },
+        |m| m.1.clone(),
+    );
+    Button::new(id)
+        .small()
+        .disabled(busy)
+        .label(label)
+        .icon(IconName::ChevronDown)
+        .dropdown_menu(move |mut menu, _, _| {
+            for (value, label) in &items {
+                let weak = weak.clone();
+                let value = value.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(label.clone())
+                        .checked(value == selected)
+                        .on_click(move |_, w, cx| {
+                            let _ = weak.update(cx, |s, cx| {
+                                if let Some(e) = s.studio.editor.as_mut() {
+                                    match id {
+                                        "provider" => {
+                                            e.provider = value.clone();
+                                            e.effort.clear();
+                                            e.model.update(cx, |m, cx| m.set_value("", w, cx));
+                                        }
+                                        "model" => e
+                                            .model
+                                            .update(cx, |m, cx| m.set_value(value.clone(), w, cx)),
+                                        "effort" => e.effort = value.clone(),
+                                        _ => e.minutes = value.parse().unwrap_or_default(),
+                                    }
+                                    e.test = None;
+                                    cx.notify()
+                                }
+                            });
+                        }),
+                );
+            }
+            menu
+        })
+}
 struct Editor {
     global: bool,
     original: Option<Skill>,
     name: Entity<InputState>,
     body: Entity<TextareaState>,
     avatar: usize,
-    model: usize,
+    provider: String,
+    model: Entity<InputState>,
+    effort: String,
+    minutes: u32,
+    task: Entity<TextareaState>,
+    test: Option<String>,
+    _changes: Vec<Subscription>,
     busy: Option<Task<()>>,
     error: Option<String>,
 }
 #[derive(Default)]
+pub(super) struct SkillsChanged;
+impl gpui::Global for SkillsChanged {}
+
+#[derive(Default)]
 pub(super) struct Studio {
+    composer: Option<Composer>,
     list: Vec<Skill>,
     editor: Option<Editor>,
     load: Option<Task<()>>,
@@ -270,30 +450,88 @@ impl SessionsSidebar {
                 .placeholder("Describe the role, tasks and output…")
                 .default_value(skill.map(|s| s.body.clone()).unwrap_or_default())
         });
+        let model = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Use global model")
+                .default_value(skill.map(|s| s.model.clone()).unwrap_or_default())
+        });
+        let task = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .rows(3)
+                .placeholder("Task to repeat…")
+                .default_value(skill.map(|s| s.schedule.task.clone()).unwrap_or_default())
+        });
+        let changes = vec![
+            cx.subscribe(&model, |s, _, event: &InputEvent, cx| {
+                s.clear_test(event, cx)
+            }),
+            cx.subscribe(&body, |s, _, event: &InputEvent, cx| {
+                s.clear_test(event, cx)
+            }),
+            cx.subscribe(&task, |s, _, event: &InputEvent, cx| {
+                s.clear_test(event, cx)
+            }),
+        ];
         self.studio.editor = Some(Editor {
+            _changes: changes,
             global: skill.is_some_and(|s| s.global),
             name,
             body,
             avatar: skill.map_or(self.studio.list.len() % avatars::ALL.len(), |s| s.avatar),
-            model: skill.map_or(0, Skill::choice),
+            provider: skill.map(|s| s.provider.clone()).unwrap_or_default(),
+            model,
+            effort: skill.map(|s| s.effort.clone()).unwrap_or_default(),
+            minutes: skill.map_or(0, |s| s.schedule.minutes),
+            task,
+            test: None,
             original,
             busy: None,
             error: None,
         });
         cx.notify();
     }
-    fn submit_skill(&mut self, draft: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn clear_test(&mut self, event: &InputEvent, cx: &mut Context<Self>) {
+        if matches!(event, InputEvent::Change)
+            && let Some(editor) = &mut self.studio.editor
+        {
+            editor.test = None;
+            editor.error = None;
+            cx.notify();
+        }
+    }
+    fn submit_skill(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
         let Some(e) = self.studio.editor.as_mut() else {
             return;
         };
         if e.busy.is_some() {
             return;
         }
-        let (_, model, key) = MODELS[e.model];
+        let task = if e.minutes == 0 {
+            String::new()
+        } else {
+            e.task.read(cx).value().trim().to_owned()
+        };
+        let old = e.original.as_ref().map(|s| &s.schedule);
+        let start = old
+            .filter(|s| s.minutes == e.minutes && s.task == task)
+            .map_or_else(|| now_secs() as u64, |s| s.start);
+        if action == Action::Save && e.minutes > 0 && task.is_empty() {
+            e.error = Some("Add a task before enabling a schedule.".into());
+            cx.notify();
+            return;
+        }
+
         let skill = Skill {
             global: e.global,
             name: e.name.read(cx).value().trim().to_ascii_lowercase(),
-            model: model.into(),
+            provider: e.provider.clone(),
+            model: e.model.read(cx).value().trim().into(),
+            effort: e.effort.clone(),
+            schedule: Schedule {
+                minutes: e.minutes,
+                task,
+                start,
+            },
             avatar: e.avatar,
             body: e.body.read(cx).value().to_string(),
         };
@@ -304,24 +542,27 @@ impl SessionsSidebar {
         }
         e.error = None;
         let original = e.original.clone();
-        let preset = provider(key);
-        // Neon already specifies its reasoning level in the model id.
-        let mut efforts = std::collections::BTreeMap::new();
-        if key == "agy" {
-            efforts.insert(key.into(), String::new());
-        }
-        let command = command_line(
-            preset.command,
-            &[(preset.key.into(), model.into())].into(),
-            &efforts,
-            false,
-            true,
-        );
+        let command = match skill.config(Settings::get(cx)) {
+            Ok(c) => c.command(),
+            Err(err) => {
+                e.error = Some(err);
+                cx.notify();
+                return;
+            }
+        };
+        e.test = None;
         let weak = cx.weak_entity();
         e.busy = Some(window.spawn(cx, async move |cx| {
             let result = cx
                 .background_spawn(async move {
-                    if draft {
+                    if action == Action::Test {
+                        let task = if skill.schedule.task.is_empty() {
+                            "Reply briefly to confirm you received the request."
+                        } else {
+                            &skill.schedule.task
+                        };
+                        gitviber_core::suggest::run_skill(&command, &skill.body, task).map(Some)
+                    } else if action == Action::Draft {
                         gitviber_core::suggest::draft_skill(&command, &skill.body).map(Some)
                     } else {
                         skill.save(original.as_ref()).map(|_| None)
@@ -335,11 +576,16 @@ impl SessionsSidebar {
                     };
                     e.busy = None;
                     match result {
+                        Ok(Some(text)) if action == Action::Test => e.test = Some(text),
                         Ok(Some(text)) => e.body.update(cx, |b, cx| b.set_value(text, window, cx)),
                         Ok(None) => {
                             s.studio.editor = None;
+                            s.studio.composer = None;
                             s.studio.collapsed = false;
-                            s.load_skills(cx)
+                            gpui::BorrowAppContext::update_global::<SkillsChanged, _>(
+                                cx,
+                                |_, _| {},
+                            );
                         }
                         Err(err) => e.error = Some(err),
                     }
@@ -466,14 +712,7 @@ impl SessionsSidebar {
                                                         .truncate()
                                                         .text_size(px(11.))
                                                         .text_color(t.muted_foreground)
-                                                        .child(if a.global {
-                                                            format!(
-                                                                "{} · Global",
-                                                                MODELS[a.choice()].0
-                                                            )
-                                                        } else {
-                                                            MODELS[a.choice()].0.to_string()
-                                                        }),
+                                                        .child(Self::subtitle(a, cx)),
                                                 ),
                                         )
                                         .cursor_grab()
@@ -488,11 +727,13 @@ impl SessionsSidebar {
                                         )
                                         .tooltip(|w, cx| {
                                             gpui_kit::component::tooltip::Tooltip::new(
-                                                "Click to start · Drag to a terminal",
+                                                "Write a task · Drag to a terminal",
                                             )
                                             .build(w, cx)
                                         })
-                                        .on_click(move |_, w, cx| run.launch(w, cx)),
+                                        .on_click(cx.listener(move |s, _, w, cx| {
+                                            s.compose(run.clone(), w, cx)
+                                        })),
                                 )
                                 .child(
                                     div().invisible().group_hover(group, |s| s.visible()).child(
@@ -514,9 +755,67 @@ impl SessionsSidebar {
     }
     pub(super) fn editor_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         use gpui_kit::component::Disableable as _;
-        let e = self.studio.editor.as_ref()?;
+        let Some(e) = self.studio.editor.as_ref() else {
+            return self.compose_view(cx);
+        };
         let t = cx.app_theme().clone();
         let busy = e.busy.is_some();
+        let settings = Settings::get(cx);
+        let default = AgentPreset::of(
+            settings
+                .review_command
+                .as_deref()
+                .unwrap_or(&settings.suggest_command),
+        );
+        let p = if e.provider.is_empty() {
+            default
+        } else {
+            AGENT_PRESETS.iter().find(|p| p.key == e.provider)
+        };
+        let mut providers = vec![(
+            String::new(),
+            format!("Global · {}", default.map_or("Custom", |p| p.label)),
+        )];
+        providers.extend(AGENT_PRESETS.iter().map(|p| (p.key.into(), p.label.into())));
+        let mut models = vec![];
+        let mut efforts = vec![];
+        if let Some(p) = p {
+            let id = settings
+                .review_models
+                .get(p.key)
+                .cloned()
+                .unwrap_or_else(|| p.model_in(&settings.suggest_models));
+            models.push((String::new(), format!("Global · {id}")));
+            for m in [p.model, id.as_str()]
+                .into_iter()
+                .chain(MODEL_IDS.iter().filter(|m| m.1 == p.key).map(|m| m.0))
+            {
+                if !m.is_empty() && !models.iter().any(|(k, _)| k == m) {
+                    models.push((m.into(), m.into()));
+                }
+            }
+            let level = settings
+                .review_efforts
+                .get(p.key)
+                .cloned()
+                .unwrap_or_else(|| p.effort_in(&settings.suggest_efforts));
+            efforts.push((String::new(), format!("Global · {level}")));
+            efforts.push(("auto".into(), "CLI default".into()));
+            if let Some((_, levels, _)) = p.effort {
+                efforts.extend(levels.iter().map(|v| ((*v).into(), (*v).into())))
+            }
+        }
+        let periods = [
+            ("0", "Off"),
+            ("15", "Every 15 minutes"),
+            ("60", "Hourly"),
+            ("360", "Every 6 hours"),
+            ("1440", "Every 24 hours"),
+        ]
+        .into_iter()
+        .map(|(v, l)| (v.into(), l.into()))
+        .collect();
+
         let label = |name: &'static str| {
             div()
                 .text_size(px(12.))
@@ -588,38 +887,13 @@ impl SessionsSidebar {
                         .small()
                         .disabled(busy || e.original.is_some()),
                 )
+                .child(label("Provider"))
+                .child(picker("provider", &e.provider, providers, busy, cx))
                 .child(label("Model"))
-                .child(
-                    h_flex()
-                        .flex_wrap()
-                        .gap_1()
-                        .children(MODELS.iter().enumerate().map(|(i, m)| {
-                            div()
-                                .id(("agent-model", i))
-                                .pressable(cx)
-                                .px_2()
-                                .py_1()
-                                .rounded(px(6.))
-                                .text_size(px(11.5))
-                                .bg(if e.model == i {
-                                    t.primary.opacity(0.16)
-                                } else {
-                                    t.hover
-                                })
-                                .text_color(if e.model == i {
-                                    t.primary
-                                } else {
-                                    t.foreground
-                                })
-                                .child(m.0)
-                                .on_click(cx.listener(move |s, _, _, cx| {
-                                    if !busy && let Some(e) = &mut s.studio.editor {
-                                        e.model = i;
-                                        cx.notify()
-                                    }
-                                }))
-                        })),
-                )
+                .child(picker("model", &e.model.read(cx).value(), models, busy, cx))
+                .child(Input::new(&e.model).small().disabled(busy))
+                .child(label("Effort"))
+                .child(picker("effort", &e.effort, efforts, busy, cx))
                 .child(
                     Button::new("skill-scope")
                         .small()
@@ -652,10 +926,42 @@ impl SessionsSidebar {
                             "Rewrite with model"
                         })
                         .disabled(busy)
-                        .on_click(cx.listener(|s, _, w, cx| s.submit_skill(true, w, cx))),
+                        .on_click(cx.listener(|s, _, w, cx| s.submit_skill(Action::Draft, w, cx))),
                 )
+                .child(label("Schedule · while GitViber is open"))
+                .child(picker(
+                    "schedule",
+                    &e.minutes.to_string(),
+                    periods,
+                    busy,
+                    cx,
+                ))
+                .when(e.minutes > 0, |d| {
+                    d.child(Textarea::new(&e.task).small().h(px(76.)).disabled(busy))
+                })
+                .child(
+                    Button::new("test-agent")
+                        .small()
+                        .disabled(busy)
+                        .label("Test it")
+                        .on_click(cx.listener(|s, _, w, cx| s.submit_skill(Action::Test, w, cx))),
+                )
+                .child(label(if e.minutes > 0 {
+                    "Runs the scheduled task once. Uses model credits."
+                } else {
+                    "Checks model access with a live request. Uses model credits."
+                }))
+                .when_some(e.test.clone(), |d, answer| {
+                    d.child(div().text_color(t.added).child("Model responded"))
+                        .child(div().text_size(px(12.)).child(answer))
+                })
                 .when_some(e.error.clone(), |d, err| {
-                    d.child(div().text_size(px(12.)).child(err))
+                    d.child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(t.destructive)
+                            .child(err),
+                    )
                 })
                 .child(
                     Button::new("save-agent")
@@ -663,7 +969,7 @@ impl SessionsSidebar {
                         .small()
                         .label("Save agent")
                         .disabled(busy)
-                        .on_click(cx.listener(|s, _, w, cx| s.submit_skill(false, w, cx))),
+                        .on_click(cx.listener(|s, _, w, cx| s.submit_skill(Action::Save, w, cx))),
                 )
                 .into_any_element(),
         )
@@ -682,24 +988,60 @@ mod tests {
         });
         let (sidebar, cx) = cx.add_window_view(SessionsSidebar::new);
         sidebar.update_in(cx, |s, w, cx| {
+            s.compose(translator(), w, cx);
+            assert!(s.studio.composer.is_some());
             s.edit_skill(None, w, cx);
-            s.submit_skill(false, w, cx);
+            s.submit_skill(Action::Save, w, cx);
             assert!(s.studio.editor.as_ref().unwrap().error.is_some());
             s.edit_skill(Some(translator()), w, cx);
             let e = s.studio.editor.as_ref().unwrap();
             assert_eq!(e.body.read(cx).value().to_string(), translator().body);
             assert!(e.global);
-            assert_eq!(provider(MODELS[e.model].2).key, "agy");
+            assert_eq!(e.provider, "agy");
         });
         cx.update(|w, cx| w.draw(cx).clear(cx));
         cx.update(|w, _| w.remove_window());
         cx.run_until_parked();
     }
+    #[test]
+    fn global_defaults_follow_settings_until_overridden() {
+        let mut s = translator();
+        s.provider.clear();
+        s.model.clear();
+        s.effort.clear();
+        let mut settings = Settings {
+            review_command: Some("codex exec".into()),
+            ..Default::default()
+        };
+        settings
+            .suggest_models
+            .insert("codex".into(), "base".into());
+        settings
+            .review_efforts
+            .insert("codex".into(), "high".into());
+        assert_eq!(s.config(&settings).unwrap().model, "base");
+        settings
+            .review_models
+            .insert("codex".into(), "custom".into());
+        let c = s.config(&settings).unwrap();
+        assert_eq!(c.model, "custom");
+        assert_eq!(c.effort, "high");
+        s.model = "fixed".into();
+        s.effort = "low".into();
+        let c = s.config(&settings).unwrap();
+        assert_eq!(c.model, "fixed");
+        assert_eq!(c.effort, "low");
+        s.model = "--force".into();
+        assert!(s.config(&settings).is_err());
+    }
     fn translator() -> Skill {
         Skill {
             name: "translator".into(),
             avatar: 1,
-            model: MODELS[0].1.into(),
+            provider: "agy".into(),
+            model: MODEL_IDS[0].0.into(),
+            effort: "auto".into(),
+            schedule: Schedule::default(),
             body: "Translate.\n---\nKeep formatting.".into(),
             global: true,
         }

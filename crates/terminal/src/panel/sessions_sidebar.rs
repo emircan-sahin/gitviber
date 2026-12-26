@@ -76,6 +76,7 @@ pub struct SessionsSidebar {
 impl SessionsSidebar {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.default_global::<LivePanels>();
+        cx.default_global::<skills::SkillsChanged>();
         cx.default_global::<AgentNews>();
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
         let search_sub = cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
@@ -88,7 +89,13 @@ impl SessionsSidebar {
                 cx.background_executor()
                     .timer(Duration::from_secs(30))
                     .await;
-                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                if this
+                    .update(cx, |s, cx| {
+                        s.scheduled(cx);
+                        cx.notify()
+                    })
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -106,6 +113,9 @@ impl SessionsSidebar {
             _tick: tick,
             _subs: vec![
                 search_sub,
+                Self::watch_jobs(cx),
+                cx.observe_global::<skills::SkillsChanged>(|s, cx| s.load_skills(cx)),
+                cx.observe_global::<gitviber_ui::Settings>(|_, cx| cx.notify()),
                 cx.observe_global::<LivePanels>(|this, cx| {
                     this.reconcile_panel_subs(cx);
                     cx.notify();
@@ -573,7 +583,9 @@ impl SessionsSidebar {
                                 .min_w_0()
                                 .truncate()
                                 .text_size(t.scaled(11.5))
-                                .text_color(if unread_attention {
+                                .text_color(if entry.look == Some(Look::Needs) {
+                                    t.conflict
+                                } else if unread_attention {
                                     t.primary
                                 } else {
                                     t.muted_foreground
@@ -700,55 +712,89 @@ impl Render for SessionsSidebar {
                             )
                         })
                         .collect();
+                    let needs = entries[i..end].iter().any(|e| e.look == Some(Look::Needs));
+                    let unread = entries[i..end].iter().any(|e| e.look == Some(Look::Unread));
+                    let toggle = div()
+                        .id(("split-section", group))
+                        .pressable(cx)
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .w(px(19.))
+                        .flex_none()
+                        .rounded(px(5.))
+                        .text_color(if needs {
+                            t.conflict
+                        } else if unread {
+                            t.primary
+                        } else {
+                            t.muted_foreground
+                        })
+                        .when(!has_query, |d| {
+                            d.hover(|s| s.bg(t.hover))
+                                .on_click(cx.listener(move |s, _, _, cx| {
+                                    if !s.folded.remove(&group) {
+                                        s.folded.insert(group);
+                                    }
+                                    cx.notify();
+                                }))
+                                .tooltip(move |w, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(if folded {
+                                        "Expand panes"
+                                    } else {
+                                        "Collapse panes"
+                                    })
+                                    .build(w, cx)
+                                })
+                        })
+                        .child(
+                            Icon::new(if folded {
+                                IconName::ChevronRight
+                            } else {
+                                IconName::Columns2
+                            })
+                            .size(px(13.)),
+                        );
                     items.push(
                         div()
-                            .mx_1p5()
-                            .my(px(2.))
-                            .p(px(3.))
-                            .ml_4()
-                            .pl_1()
-                            .border_l_1()
-                            .border_color(t.border)
                             .flex()
-                            .flex_col()
-                            .gap(px(1.))
+                            .flex_none()
+                            .mx_1p5()
+                            .my_1()
+                            .p(px(3.))
+                            .gap(px(3.))
+                            .rounded(px(9.))
+                            .border_1()
+                            .border_color(t.border_strong.opacity(0.65))
+                            .bg(t.foreground.opacity(0.018))
+                            .child(toggle)
                             .child(
-                                h_flex()
-                                    .id(("split-section", group))
-                                    .pressable(cx)
-                                    .rounded(px(6.))
-                                    .hover(|s| s.bg(t.hover))
-                                    .on_click(cx.listener(move |s, _, _, cx| {
-                                        if has_query {
-                                            return;
-                                        }
-                                        if !s.folded.remove(&group) {
-                                            s.folded.insert(group);
-                                        }
-                                        cx.notify();
-                                    }))
-                                    .px_2()
-                                    .py_1()
-                                    .gap_1p5()
-                                    .text_size(px(11.))
-                                    .font_weight(t.medium())
-                                    .text_color(t.muted_foreground)
-                                    .child(
-                                        Icon::new(if has_query {
-                                            IconName::Columns2
-                                        } else if folded {
-                                            IconName::ChevronRight
-                                        } else {
-                                            IconName::ChevronDown
-                                        })
-                                        .size(px(12.)),
-                                    )
-                                    .child(format!("Split · {} panes", entries[i].group_len))
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap(px(2.))
+                                    .children(rail_rows)
                                     .when(folded, |d| {
-                                        d.child(div().truncate().child(entries[i].title.clone()))
+                                        d.child(
+                                            h_flex()
+                                                .h(t.scaled(32.))
+                                                .gap_2()
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .truncate()
+                                                        .child(entries[i].title.clone()),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(11.))
+                                                        .text_color(t.muted_foreground)
+                                                        .child(format!("{} panes", end - i)),
+                                                ),
+                                        )
                                     }),
                             )
-                            .children(rail_rows)
                             .into_any_element(),
                     );
                 } else {

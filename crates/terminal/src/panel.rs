@@ -2710,8 +2710,16 @@ impl TerminalPanel {
                 let subtitle = if let Some(look) = look {
                     let label = match look {
                         crate::agent::Look::Working => "Working".to_owned(),
-                        crate::agent::Look::Done => "Finished".to_owned(),
-                        _ => look.label(None),
+                        crate::agent::Look::Done => "Finished · Viewed".to_owned(),
+                        crate::agent::Look::Needs => "Needs your input".to_owned(),
+                        crate::agent::Look::Unread
+                            if slot.agent.as_ref().is_some_and(|a| {
+                                a.state == Some(crate::agent::AgentState::Idle)
+                            }) =>
+                        {
+                            "Finished · Unread".to_owned()
+                        }
+                        crate::agent::Look::Unread => "Unread activity".to_owned(),
                     };
                     if let Some(agent) = &agent_name
                         && title != *agent

@@ -497,6 +497,10 @@ impl TerminalPanel {
             return;
         };
         let pane = slot.view.read(cx);
+        // A terminal bell is not a second source of truth for a reporting agent.
+        if event.is_none() && slot.agent.as_ref().is_some_and(|a| a.state.is_some()) {
+            return;
+        }
         if slot.told || pane.looked_at() {
             return;
         }
@@ -508,7 +512,6 @@ impl TerminalPanel {
             .iter()
             .find(|g| g.panes.contains(&id))
             .and_then(|g| g.name.clone());
-        let reports = slot.agent.as_ref().is_some_and(|a| a.state.is_some());
         if let Some(slot) = self.panes.get_mut(&id)
             && !slot.rang
         {
@@ -516,9 +519,6 @@ impl TerminalPanel {
             cx.notify();
         }
         agents_changed(cx);
-        if event.is_none() && reports {
-            return;
-        }
         let text = note
             .map(|n| {
                 [n.title.unwrap_or_default(), n.body]
@@ -653,6 +653,9 @@ impl TerminalPanel {
                 .agent
                 .as_ref()
                 .is_some_and(|a| a.state == Some(agent::AgentState::Waiting));
+            if waiting {
+                slot.told = false;
+            }
             let event = if waiting {
                 NotifyEvent::AgentWaiting
             } else {
