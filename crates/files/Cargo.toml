@@ -17,6 +17,8 @@ gitviber-core = { path = "../core" }
 gitviber-ui = { path = "../ui" }
 gitviber-markdown = { path = "../markdown" }
 gitviber-diff = { path = "../diff" }
+serde.workspace = true
+serde_json.workspace = true
 # Already in the tree through gpui: an image's size from its header (media.rs).
 image = { version = "=0.25.10", default-features = false }
 # Already in the tree through gpui-component's editor: Go to Definition's locations.

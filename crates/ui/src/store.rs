@@ -284,6 +284,30 @@ fn spawn_writer(cx: &mut App, path: PathBuf) {
     .detach();
 }
 
+/// Writes what waits for `path`, on this thread, after a write of it in flight. Blocks: for a
+/// background thread that goes on only once it's on the disk.
+pub fn settle(path: &Path) {
+    let (lock, done) = files();
+    let mut map = lock.lock().unwrap();
+    while map.get(path).is_some_and(|f| f.in_flight) {
+        map = done.wait(map).unwrap();
+    }
+    let Some(file) = map.get_mut(path) else {
+        return;
+    };
+    let Some(waiting) = file.waiting.take() else {
+        return;
+    };
+    // Held as the writer holds it: nobody else writes this file meanwhile.
+    file.in_flight = true;
+    drop(map);
+    write_pending(path, waiting);
+    if let Some(file) = lock.lock().unwrap().get_mut(path) {
+        file.in_flight = false;
+    }
+    done.notify_all();
+}
+
 /// Writes what is still waiting, on this thread, after the write in flight: for quitting, when
 /// background work stops.
 pub fn flush(_: &mut App) {

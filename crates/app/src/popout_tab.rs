@@ -1050,9 +1050,7 @@ mod tests {
     /// A project switch asks about a popped-out file's typing, and what's typed after it goes to
     /// the file's own project, though the open one has the very same file.
     #[gpui_kit::test]
-    fn a_popped_out_file_is_asked_about_and_saves_into_its_own_project(cx: &mut TestAppContext) {
-        use gpui_kit::component::WindowExt as _;
-
+    fn a_popped_out_file_saves_into_its_own_project(cx: &mut TestAppContext) {
         gitviber_ui::test_support::config_dir("popout-own-project");
         let (a, b) = (repo("popout-own-a"), repo("popout-own-b"));
         let pop = pop_out_file(&a, cx);
@@ -1067,20 +1065,14 @@ mod tests {
         pop.type_text("typed ", cx);
         assert!(pop.is_dirty(cx));
         switch(&b, cx);
-        assert_eq!(pop.root(cx), a, "the switch waits for the answer");
-        let _ = pop.main.update(cx, |_, window, cx| {
-            assert!(window.has_active_dialog(cx));
-            window.close_dialog(cx);
-        });
-        // Saved, the switch goes on and the window stays.
+        assert_eq!(pop.root(cx), b, "its typing is kept, so nothing is asked");
+        assert!(pop.is_dirty(cx));
         let _ = pop.window.update(cx, |_, window, cx| {
             let handle = pop.view.read(cx).dirty_handles(cx)[0].2.clone();
             handle.save(window, cx).unwrap().detach();
         });
         cx.run_until_parked();
         assert_eq!(read(&a), "typed same\n");
-        switch(&b, cx);
-        assert_eq!(pop.root(cx), b);
         std::fs::write(b.join("README.md"), read(&a)).unwrap();
         pop.type_text("more ", cx);
         assert!(pop.is_dirty(cx));

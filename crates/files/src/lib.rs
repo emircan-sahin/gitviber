@@ -12,6 +12,7 @@ pub mod code;
 mod code_map;
 mod compare;
 mod edit;
+pub(crate) mod edits;
 pub mod explorer;
 pub mod file_view;
 pub mod hover_preview;
@@ -39,7 +40,7 @@ use gpui_kit::{App, AppContext as _, SharedString, WeakEntity, Window};
 pub use code::{CodeBlock, CodeEvent, CodeView};
 pub use compare::CompareTab;
 pub use explorer::ExplorerPanel;
-pub use file_view::{FileSource, FileView, set_code_attacher};
+pub use file_view::{FileSource, FileView, on_disk_bar, set_code_attacher};
 pub use hover_preview::{HoverPreview, PreviewTarget};
 pub use media::MediaView;
 pub use raster::ImagePreview;
@@ -414,6 +415,12 @@ pub(crate) fn path_moved(
     };
     let keys = tabs_in(ws.read(cx), from);
     let Some(to) = to else {
+        for key in &keys {
+            let handle = ws.read(cx).tabs().get(key).and_then(|t| t.item.handle());
+            if let Some(handle) = handle.cloned() {
+                handle.discard(cx);
+            }
+        }
         ws.update(cx, |ws, cx| ws.force_close_tabs(&keys, cx));
         return;
     };
