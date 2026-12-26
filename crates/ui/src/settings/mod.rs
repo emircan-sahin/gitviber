@@ -181,17 +181,21 @@ impl Settings {
     }
 
     pub fn reset_terminal_appearance(&mut self) {
-        let d = Settings::default();
-        self.terminal_font = d.terminal_font;
-        self.terminal_font_size = d.terminal_font_size;
-        self.terminal_font_weight = d.terminal_font_weight;
-        self.terminal_line_height = d.terminal_line_height;
-        self.terminal_theme = d.terminal_theme;
-        self.terminal_bold_is_bright = d.terminal_bold_is_bright;
-        self.terminal_minimum_contrast = d.terminal_minimum_contrast;
-        self.terminal_cursor = d.terminal_cursor;
-        self.terminal_cursor_blink = d.terminal_cursor_blink;
-        self.terminal_smooth_scroll = d.terminal_smooth_scroll;
+        self.take_terminal_appearance(&Settings::default());
+    }
+
+    /// The terminal's look as `from` has it.
+    pub fn take_terminal_appearance(&mut self, from: &Settings) {
+        self.terminal_font = from.terminal_font;
+        self.terminal_font_size = from.terminal_font_size;
+        self.terminal_font_weight = from.terminal_font_weight;
+        self.terminal_line_height = from.terminal_line_height;
+        self.terminal_theme = from.terminal_theme;
+        self.terminal_bold_is_bright = from.terminal_bold_is_bright;
+        self.terminal_minimum_contrast = from.terminal_minimum_contrast;
+        self.terminal_cursor = from.terminal_cursor;
+        self.terminal_cursor_blink = from.terminal_cursor_blink;
+        self.terminal_smooth_scroll = from.terminal_smooth_scroll;
     }
 
     /// Parses a settings file's text; anything unreadable is a default.

@@ -647,6 +647,19 @@ pub fn diff() -> Page {
     ]))
 }
 
+fn restore_terminal_defaults(cx: &mut App) {
+    let before = Settings::get(cx).clone();
+    Settings::update(cx, Settings::reset_terminal_appearance);
+    if *Settings::get(cx) == before {
+        return;
+    }
+    let toast = Toast::success("Restored the terminal's default look.").undo(move |_, cx| {
+        // The look alone: what else changed since stays.
+        Settings::update(cx, |s| s.take_terminal_appearance(&before))
+    });
+    crate::help::toast(toast, cx);
+}
+
 fn terminal_preview(cx: &App) -> AnyElement {
     let t = cx.app_theme();
     let s = Settings::get(cx);
@@ -905,7 +918,7 @@ pub fn terminal(cx: &App) -> Page {
             "Terminal defaults",
             "JetBrains Mono 14 Light, Gruber Darker, a blinking bar and smooth trackpad scrolling.",
             "Restore defaults",
-            |_, cx| Settings::update(cx, Settings::reset_terminal_appearance),
+            |_, cx| restore_terminal_defaults(cx),
         )),
         Group::new().title("Font").items(font),
         Group::new().title("Colors").items(colors),
@@ -1857,6 +1870,9 @@ mod tests {
         assert!(!s.terminal_bold_is_bright);
         assert_eq!(s.terminal_minimum_contrast, 1.);
         assert_eq!(s.code_font, original.code_font);
+        let mut undone = s.clone();
+        undone.take_terminal_appearance(&original);
+        assert_eq!(undone, original, "the Undo brings every changed value back");
         assert_eq!(s.terminal_scrollback, original.terminal_scrollback);
     }
 
