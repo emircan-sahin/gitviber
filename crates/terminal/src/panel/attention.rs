@@ -865,17 +865,17 @@ impl TerminalPanel {
 
     /// A pane in view with the keys (a notification's, a session's, or one picked in the Agents
     /// menu): its tab, the panel open. The project stays: the tab shows whatever is open. So does
-    /// the layout: from a zoomed pane this one shows zoomed too, and a tab's own zoom is never
-    /// undone by going to another of its panes.
+    /// the layout: while one pane fills the terminals this one shows filling them too, and with
+    /// a split in view a pane of it only takes the keys. A tab's own zoom is never undone here.
     pub(crate) fn reveal_pane(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
         if !self.panes.contains_key(&id) {
             return;
         }
         self.show_here(window, cx);
-        let zoomed = self
+        let alone = self
             .active_group()
-            .is_some_and(|g| g.zoomed && g.panes.len() > 1);
-        if zoomed && let Some(g) = self.tabs.groups.iter_mut().find(|g| g.panes.contains(&id)) {
+            .is_some_and(|g| g.zoomed || g.panes.len() == 1);
+        if alone && let Some(g) = self.tabs.groups.iter_mut().find(|g| g.panes.contains(&id)) {
             g.zoomed = g.panes.len() > 1;
         }
         self.focus_pane(id, cx);

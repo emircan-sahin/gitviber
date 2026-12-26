@@ -3237,54 +3237,6 @@ impl TerminalPanel {
         let weak = cx.entity().downgrade();
         let worktrees = self.other_worktrees(cx);
         let projects = self.other_projects(cx);
-        let pager = zoomed.then(|| {
-            let (_, n, focused, _, order) = group.clone().unwrap_or((0, 0, 0, false, vec![]));
-            let at = order
-                .iter()
-                .position(|&p| p == focused)
-                .map_or(0, |i| i + 1);
-            let dots = order.iter().map(|&id| {
-                let big = id == focused;
-                div()
-                    .id(("dot", id))
-                    .size(px(14.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(t.active))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.focus_pane(id, cx);
-                        this.focus_active(window, cx);
-                        this.show_switch(id, cx);
-                    }))
-                    .child(
-                        div()
-                            .rounded_full()
-                            .bg(if big { t.muted_foreground } else { t.subtle })
-                            .size(px(if big { 6. } else { 4. })),
-                    )
-            });
-            h_flex()
-                .items_center()
-                .child(
-                    Self::icon_button("prev-pane", IconName::ChevronLeft, "Previous pane")
-                        .on_click(cx.listener(|this, _, w, cx| this.step_pane(-1, w, cx))),
-                )
-                .child(
-                    div()
-                        .px_0p5()
-                        .text_size(gpui::rems(0.6875))
-                        .text_color(t.muted_foreground)
-                        .child(format!("{at} / {n}")),
-                )
-                .child(
-                    Self::icon_button("next-pane", IconName::ChevronRight, "Next pane")
-                        .on_click(cx.listener(|this, _, w, cx| this.step_pane(1, w, cx))),
-                )
-                .children(dots)
-        });
         // The strip's bottom line is drawn by everything but the open tab, which it would cut.
         // Dropping a dragged pane onto the trailing space detaches it into a new tab at the end;
         // dropping a dragged tab moves it to the end.
@@ -3401,7 +3353,6 @@ impl TerminalPanel {
                             .w(px(1.))
                             .bg(t.border_strong),
                     )
-                    .children(pager)
                     .when(split, |d| {
                         d.child(
                             Self::icon_button(
@@ -4518,6 +4469,78 @@ impl TerminalPanel {
 
     /// A split pane's title bar: its drag grip, number, name or what runs there, and its own split
     /// and kill.
+    /// The other panes of a zoomed split, still there: "2 of 4", a step to each, and all again.
+    fn render_pager(&self, order: &[PaneId], shown: PaneId, cx: &mut Context<Self>) -> AnyElement {
+        let t = &self.theme;
+        let at = order.iter().position(|&p| p == shown).map_or(0, |i| i + 1);
+        // A click here isn't one on the header, which would put the keys back in this pane.
+        let step = |dir: i32| {
+            cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, window, cx| {
+                cx.stop_propagation();
+                this.last_header_click = None;
+                this.step_pane(dir, window, cx);
+            })
+        };
+        let prev = Self::icon_button("prev-pane", IconName::ChevronLeft, "Previous pane")
+            .debug_selector(|| "prev-pane".into())
+            .on_click(step(-1));
+        let next = Self::icon_button("next-pane", IconName::ChevronRight, "Next pane")
+            .debug_selector(|| "next-pane".into())
+            .on_click(step(1));
+        let dots = order.iter().map(|&id| {
+            let big = id == shown;
+            div()
+                .id(("dot", id))
+                .size(px(14.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_sm()
+                .cursor_pointer()
+                .hover(|s| s.bg(t.active))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.last_header_click = None;
+                    this.focus_pane(id, cx);
+                    this.focus_active(window, cx);
+                    this.show_switch(id, cx);
+                }))
+                .child(
+                    div()
+                        .rounded_full()
+                        .bg(if big { t.muted_foreground } else { t.subtle })
+                        .size(px(if big { 6. } else { 4. })),
+                )
+        });
+        h_flex()
+            .ml_auto()
+            .flex_none()
+            .items_center()
+            .child(prev)
+            .child(
+                div()
+                    .px_0p5()
+                    .whitespace_nowrap()
+                    .text_color(t.muted_foreground)
+                    .child(format!("{at} of {}", order.len())),
+            )
+            .child(next)
+            .children(dots)
+            .child(
+                Button::new(gpui::ElementId::Name(format!("unzoom-{shown}").into()))
+                    .ghost()
+                    .xsmall()
+                    .label("Show All")
+                    .tooltip("Restore split panes")
+                    .debug_selector(|| "show-all-panes".into())
+                    .on_click(cx.listener(|this, _, w, cx| {
+                        cx.stop_propagation();
+                        this.toggle_zoom(w, cx);
+                    })),
+            )
+            .into_any_element()
+    }
+
     fn render_header(
         &self,
         gid: u64,
@@ -4650,19 +4673,6 @@ impl TerminalPanel {
                     })
                     .child(n.to_string()),
             )
-            .when(zoomed, |d| {
-                d.child(
-                    Button::new(gpui::ElementId::Name(format!("unzoom-{id}").into()))
-                        .ghost()
-                        .xsmall()
-                        .label("Zoomed")
-                        .tooltip("Restore split panes")
-                        .on_click(cx.listener(|this, _, w, cx| {
-                            cx.stop_propagation();
-                            this.toggle_zoom(w, cx);
-                        })),
-                )
-            })
             .child(match renaming {
                 Some(input) => self.rename_field(&input, 180., cx),
                 None => div()
@@ -4678,9 +4688,10 @@ impl TerminalPanel {
                     .into_any_element(),
             })
             .children(self.look_of_pane(id).map(|l| attention::look_dot(l, cx)))
+            .when(zoomed, |d| d.child(self.render_pager(&order, id, cx)))
             .child(
                 h_flex()
-                    .ml_auto()
+                    .when(!zoomed, |d| d.ml_auto())
                     .flex_none()
                     .items_center()
                     .when(!focused, |d| {
@@ -6858,6 +6869,7 @@ mod tests {
         });
         draw(cx);
 
+        // One pane fills the screen: the one picked fills it, in this tab or another.
         pick(a.1[2], cx);
         assert_eq!(shown(cx), (a.0, a.1[2], true), "another pane of this tab");
         let width = panel.read_with(cx, |p, cx| {
@@ -6865,23 +6877,49 @@ mod tests {
             f32::from(m.bounds.size.width)
         });
         assert!((width - 1000.).abs() <= 2.0, "zoomed width {width}");
-
         pick(b.1[0], cx);
         assert_eq!(shown(cx), (b.0, b.1[0], true), "another split tab");
-
-        // A tab of one pane has nothing to zoom; the zoomed tabs keep their own state.
+        // A tab of one pane fills the screen too.
         pick(c.1[0], cx);
         assert_eq!(shown(cx), (c.0, c.1[0], false));
         pick(a.1[1], cx);
-        assert_eq!(shown(cx), (a.0, a.1[1], true), "back to a zoomed tab");
+        assert_eq!(shown(cx), (a.0, a.1[1], true), "from a lone pane");
 
-        // Unzoomed here, a tab still zoomed stays so, and an unzoomed one stays split.
-        panel.update_in(cx, |p, window, cx| p.toggle_zoom(window, cx));
-        pick(c.1[0], cx);
+        // Show All: the header's, then four panes show and a click in them moves the keys alone.
+        draw(cx);
+        let all = cx.debug_bounds("show-all-panes").expect("Show All");
+        cx.simulate_click(all.center(), gpui::Modifiers::none());
+        draw(cx);
+        assert_eq!(shown(cx), (a.0, a.1[1], false));
         pick(a.1[3], cx);
-        assert_eq!(shown(cx), (a.0, a.1[3], false), "own state: split");
+        assert_eq!(shown(cx), (a.0, a.1[3], false), "inside the split");
+        // Another tab, from a split in view, shows as it was left: zoomed here, split there.
         pick(b.1[1], cx);
-        assert_eq!(shown(cx), (b.0, b.1[1], true), "own state: zoomed");
+        assert_eq!(shown(cx), (b.0, b.1[1], true), "left zoomed");
+        panel.update_in(cx, |p, window, cx| p.toggle_zoom(window, cx));
+        pick(a.1[0], cx);
+        assert_eq!(shown(cx), (a.0, a.1[0], false), "left split");
+        panel.update_in(cx, |p, window, cx| p.activate_group(c.0, window, cx));
+        assert_eq!(shown(cx), (c.0, c.1[0], false));
+        panel.update_in(cx, |p, window, cx| p.activate_group(a.0, window, cx));
+        assert_eq!(
+            shown(cx),
+            (a.0, a.1[0], false),
+            "the tab strip changes no zoom"
+        );
+
+        // From a lone pane, a split tab left split fills with the one picked.
+        panel.update_in(cx, |p, window, cx| p.activate_group(c.0, window, cx));
+        pick(a.1[2], cx);
+        assert_eq!(shown(cx), (a.0, a.1[2], true), "from a tab of one pane");
+
+        // The header's arrows go round the zoomed panes, the keys with them.
+        let next = cx.debug_bounds("next-pane").expect("the pager");
+        cx.simulate_click(next.center(), gpui::Modifiers::none());
+        draw(cx);
+        assert_eq!(shown(cx), (a.0, a.1[3], true));
+        let pane = panel.read_with(cx, |p, _| p.active_pane()).expect("a pane");
+        assert!(cx.update(|window, cx| pane.read(cx).focus_handle(cx).is_focused(window)));
         assert!(panel.read_with(cx, |p, _| p.maximized));
 
         panel.update(cx, |p, cx| p.close_all(cx));
