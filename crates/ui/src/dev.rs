@@ -109,8 +109,8 @@ fn host(
     })
 }
 
-/// An example keeps its own settings and state (in the temp folder) rather than rewriting the
-/// app's, unless GITVIBER_CONFIG_DIR names a folder.
+/// An example or a snapshot keeps its own settings and state (in the temp folder) rather than
+/// rewriting the app's, unless GITVIBER_CONFIG_DIR names a folder.
 fn use_own_config_dir() {
     crate::store::use_config_dir(
         std::env::temp_dir().join(format!("gitviber-dev-{}", std::process::id())),
@@ -166,7 +166,6 @@ pub fn snapshot(
     wait: f32,
     build: impl FnOnce(&mut Window, &mut App) -> AnyView + 'static,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    use_own_config_dir();
     snapshot_with(
         out,
         size,
@@ -208,6 +207,7 @@ pub fn snapshot_with(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use std::time::{Duration, Instant};
 
+    use_own_config_dir();
     let mut cx = headless_app(gpui_snapshot_platform::current_platform(true).text_system());
     cx.update(setup);
     let window = cx.open_window(size, move |window, cx| {

@@ -109,8 +109,7 @@ fn write(path: &Path, text: &str) {
 /// Where the old app's own store can be, the latest written first. Not WebsiteDataStore's on
 /// macOS: those are the browser tabs'.
 fn stores() -> Vec<PathBuf> {
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
+    let home = gitviber_core::paths::own_home(std::env::var_os("HOME").map(PathBuf::from))
         .unwrap_or_default();
     const NESTED: &str = "LocalStorage/localstorage.sqlite3";
     let mut found: Vec<PathBuf> = if cfg!(target_os = "macos") {
@@ -124,7 +123,7 @@ fn stores() -> Vec<PathBuf> {
         // one a file per origin.
         let data = std::env::var_os("XDG_DATA_HOME")
             .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
+            .filter(|p| p.is_absolute() && gitviber_core::paths::own_root().is_none())
             .unwrap_or_else(|| home.join(".local/share"));
         let base = data.join(store::APP_ID);
         let mut found = nested(&base.join("storage"), NESTED);

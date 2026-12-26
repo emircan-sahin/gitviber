@@ -7,7 +7,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Condvar, LazyLock, Mutex, OnceLock};
+use std::sync::{Condvar, LazyLock, Mutex};
 
 use gpui_kit::{App, AppContext as _};
 use serde::de::DeserializeOwned;
@@ -16,22 +16,21 @@ use serde_json::{Map, Value};
 /// As tauri.conf.json's identifier, so the native app's files sit where the old app's did.
 pub const APP_ID: &str = "app.gitviber.desktop";
 
-static CONFIG_DIR: OnceLock<PathBuf> = OnceLock::new();
-
 /// Makes `dir` the config dir for this process unless GITVIBER_CONFIG_DIR names one: for an
 /// example binary, which shouldn't rewrite the app's own files. The first call wins.
 pub fn use_config_dir(dir: PathBuf) {
-    let _ = CONFIG_DIR.set(dir);
+    gitviber_core::paths::use_root(dir);
 }
 
 /// The app's config dir: ~/Library/Application Support/<id> on macOS, $XDG_CONFIG_HOME/<id> on
-/// Linux, %APPDATA%\<id> on Windows. GITVIBER_CONFIG_DIR puts it elsewhere (tests, a second profile).
+/// Linux, %APPDATA%\<id> on Windows. GITVIBER_CONFIG_DIR puts it elsewhere (tests, a second profile);
+/// a test or example that sets none gets a private one, never the user's.
 pub fn config_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("GITVIBER_CONFIG_DIR") {
         return dir.into();
     }
-    if let Some(dir) = CONFIG_DIR.get() {
-        return dir.clone();
+    if let Some(dir) = gitviber_core::paths::own_root() {
+        return dir;
     }
     let home = || {
         std::env::var_os("HOME")
@@ -156,7 +155,7 @@ pub fn read_object(path: &Path) -> Option<Map<String, Value>> {
         .unwrap()
         .entry(path.to_path_buf())
         .or_default()
-        .last = object.clone().unwrap_or_default();
+        .last = Some(object.clone().unwrap_or_default());
     object
 }
 
@@ -169,7 +168,7 @@ pub(crate) fn take_as_read(path: &Path, object: Map<String, Value>) {
         .unwrap()
         .entry(path.to_path_buf())
         .or_default()
-        .last = object;
+        .last = Some(object);
 }
 
 /// What a save writes over the file as it is now: `ours`' keys this process `changed`, and the
@@ -198,8 +197,9 @@ enum Pending {
 
 #[derive(Default)]
 struct FileState {
-    /// What this process last read or saved, to tell which keys a save changed.
-    last: Map<String, Value>,
+    /// What this process last read or saved, to tell which keys a save changed. None until it
+    /// did either.
+    last: Option<Map<String, Value>>,
     waiting: Option<Pending>,
     writing: bool,
     /// The writer took `waiting` and is writing it now. Only this is waited for on a flush: a
@@ -246,20 +246,25 @@ fn write_merged(path: &Path, ours: &Map<String, Value>, changed: &BTreeSet<Strin
 
 /// Saves `ours` off the main thread: only the keys that differ from what this process last read
 /// or saved are written into the file. Saves made while one is being written wait and go as one.
+/// A process that never read the file can't tell what it changed: its first save only adds keys
+/// the file lacks, so defaults never replace what's there.
 pub fn save_object(cx: &mut App, path: PathBuf, ours: Map<String, Value>) {
     let (lock, _) = files();
     {
         let mut map = lock.lock().unwrap();
         let file = map.entry(path.clone()).or_default();
-        let changed: BTreeSet<String> = ours
-            .iter()
-            .filter(|(k, v)| file.last.get(*k) != Some(*v))
-            .map(|(k, _)| k.clone())
-            .collect();
-        if changed.is_empty() {
+        let changed: BTreeSet<String> = match &file.last {
+            Some(last) => ours
+                .iter()
+                .filter(|(k, v)| last.get(*k) != Some(*v))
+                .map(|(k, _)| k.clone())
+                .collect(),
+            None => BTreeSet::new(),
+        };
+        if changed.is_empty() && file.last.is_some() {
             return;
         }
-        file.last = ours.clone();
+        file.last = Some(ours.clone());
         let keys = match file.waiting.take() {
             Some(Pending::Merge(_, mut keys)) => {
                 keys.extend(changed);
@@ -408,6 +413,29 @@ mod tests {
             flush(cx);
         });
         assert_eq!(aside_of(&dir, "settings.json"), ["{\"a\": 1,"]);
+    }
+
+    /// Settings::default() saved by a process that never loaded the user's file.
+    #[gpui_kit::test]
+    fn a_save_without_a_read_only_adds(cx: &mut gpui_kit::TestAppContext) {
+        let path = temp("unread").join("settings.json");
+        std::fs::write(&path, r#"{ "a": 1, "theirs": true }"#).unwrap();
+        let save = |cx: &mut gpui_kit::TestAppContext, ours: Value| -> Value {
+            cx.update(|cx| {
+                save_object(cx, path.clone(), ours.as_object().cloned().unwrap());
+                flush(cx);
+            });
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap()
+        };
+        assert_eq!(
+            save(cx, serde_json::json!({ "a": 0, "b": 0 })),
+            serde_json::json!({ "a": 1, "b": 0, "theirs": true })
+        );
+        // From here on it knows what it had: a change counts.
+        assert_eq!(
+            save(cx, serde_json::json!({ "a": 5, "b": 0 })),
+            serde_json::json!({ "a": 5, "b": 0, "theirs": true })
+        );
     }
 
     #[test]
