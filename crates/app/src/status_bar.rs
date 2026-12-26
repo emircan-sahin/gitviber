@@ -1,12 +1,12 @@
-//! The status bar: the projects used last on the left; a merge or rebase in progress, features'
-//! own items (the file's language), dictation, the version and Open in on the right.
+//! The status bar: the projects used last on the left; a merge or rebase in progress, resource
+//! use and free disk space, features' own items (the file's language), dictation and Open in on
+//! the right.
 
 mod recent;
+mod usage;
 
 use gitviber_ui::ActiveAppTheme;
-use gitviber_ui::actions::app;
 use gitviber_ui::memory;
-use gitviber_ui::widgets::Pressable as _;
 use gitviber_ui::workspace::{BarSlot, PanelContext, Registry};
 use gpui_kit::{
     AnyElement, App, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _,
@@ -60,24 +60,6 @@ fn operation(ctx: &PanelContext, cx: &mut App) -> Option<AnyElement> {
     )
 }
 
-/// "macOS 26.4.1" for the version's tooltip, once About has read it.
-#[derive(Default)]
-pub struct SystemName(pub Option<String>);
-impl gpui_kit::Global for SystemName {}
-
-/// Reads the OS's name and version once, off the UI thread, for the status bar.
-pub fn read_system_name(cx: &mut App) {
-    if !gitviber_ui::has_core(cx) {
-        return;
-    }
-    crate::help::with_about(cx, |about, cx| {
-        if let Some(a) = about {
-            cx.set_global(SystemName(Some(a.os)));
-            cx.refresh_windows();
-        }
-    });
-}
-
 pub fn status_bar(
     ctx: &PanelContext,
     open_in: &Entity<OpenInButton>,
@@ -102,27 +84,19 @@ pub fn status_bar(
         .collect();
     left.push(recent);
     let operation = operation(ctx, cx);
+    let root = ctx
+        .project
+        .as_ref()
+        .map(|p| p.read(cx).root().to_path_buf());
+    let usage = usage::item(root, operation.is_some(), window, cx);
     let right: Vec<AnyElement> = Registry::get(cx)
         .bar_items(BarSlot::StatusRight)
         .into_iter()
         .filter_map(|i| (i.render)(ctx, window, cx))
         .collect();
     let t = cx.app_theme().clone();
-    // Open in is about a repo: with none open, only the version (and the memory readout) stay.
+    // Open in is about a repo.
     let repo = ctx.project.is_some();
-    let os = cx
-        .try_global::<SystemName>()
-        .and_then(|n| n.0.clone())
-        .unwrap_or_else(|| {
-            if cfg!(target_os = "macos") {
-                "macOS"
-            } else if cfg!(windows) {
-                "Windows"
-            } else {
-                "Linux"
-            }
-            .to_string()
-        });
     div()
         .flex()
         .flex_none()
@@ -157,6 +131,7 @@ pub fn status_bar(
                 .gap_px()
                 .whitespace_nowrap()
                 .children(operation)
+                .children(usage)
                 // Features' own (the open file's language).
                 .children(right)
                 .children(crate::voice_overlay::status_bar_button(voice, cx))
@@ -180,16 +155,6 @@ pub fn status_bar(
                             }),
                     )
                 })
-                // A newer release shows in the top bar's badge; the version stays here.
-                .child(
-                    item("status-version", cx)
-                        .pressable(cx)
-                        .child(concat!("v", env!("CARGO_PKG_VERSION")))
-                        .tooltip(move |window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(os.clone()).build(window, cx)
-                        })
-                        .on_click(|_, window, cx| window.dispatch_action(Box::new(app::About), cx)),
-                )
                 .when(repo, |d| d.child(open_in.clone())),
         )
         .into_any_element()
