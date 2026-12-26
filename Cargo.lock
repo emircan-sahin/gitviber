@@ -2623,18 +2623,29 @@ dependencies = [
 name = "gitviber-ui"
 version = "0.1.40"
 dependencies = [
+ "base64 0.23.1",
+ "bitflags 2.13.2",
  "block2 0.6.2",
  "chrono",
+ "fontdb",
  "futures",
+ "getrandom 0.4.3",
  "gitviber-assets",
  "gitviber-core",
+ "gitviber-ui",
  "gpui-kit",
  "gpui-pre",
  "gpui-pre-platform",
+ "httparse",
  "image",
  "objc2 0.6.4",
+ "objc2-core-foundation",
+ "phf 0.11.3",
+ "regex-automata",
+ "rustix",
  "serde",
  "serde_json",
+ "ttf-parser",
 ]
 
 [[package]]

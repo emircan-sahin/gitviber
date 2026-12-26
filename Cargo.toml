@@ -74,9 +74,9 @@ gpui-component = { path = "vendor/gpui-component" }
 gpui-pre-apple = { path = "vendor/gpui-pre-apple" }
 gpui-pre-macos = { path = "vendor/gpui-pre-macos" }
 
-# Line tables keep file:line in backtraces and panics; full debug info only slows the link.
+# No debug info: see .cargo/config.toml, which sets the same for machines with their own default.
 [profile.dev]
-debug = "line-tables-only"
+debug = false
 
 [profile.dev.package."*"]
 debug = false
