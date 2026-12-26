@@ -3,7 +3,7 @@ use super::*;
 use gpui_kit::component::Disableable as _;
 
 pub(super) struct Composer {
-    skill: Skill,
+    pub(super) skill: Skill,
     input: Entity<TextareaState>,
     _changes: Subscription,
 }
@@ -12,6 +12,7 @@ pub(super) struct Composer {
 struct Job {
     slot: Option<(u64, u64)>,
     worker: Option<Task<()>>,
+    cancel: Arc<AtomicBool>,
     result: Option<Result<String, String>>,
     unread: bool,
     ended: f64,
@@ -38,7 +39,12 @@ impl Schedule {
 impl Job {
     fn status(&self) -> String {
         if self.worker.is_some() {
-            return "Working…".into();
+            return if self.cancel.load(Ordering::Relaxed) {
+                "Stopping…"
+            } else {
+                "Working…"
+            }
+            .into();
         }
         let status = match (&self.result, self.unread) {
             (Some(Err(_)), true) => "Failed · Unread",
@@ -64,32 +70,36 @@ fn run(skill: &Skill, task: String, slot: Option<(u64, u64)>, cx: &mut App) {
     if slot.is_some() {
         job.slot = slot
     }
-    job.scheduled = slot.is_some();
-    job.unread = false;
-    job.result = None;
+    job.cancel = Arc::new(AtomicBool::new(false));
+    let cancel = job.cancel.clone();
     let snapshot = skill.clone();
     let worker = cx.spawn(async move |cx| {
         let result = cx
             .background_spawn(async move {
-                if slot.is_some()
-                    && fs::read_to_string(snapshot.path())
-                        .ok()
-                        .as_deref()
-                        .and_then(Skill::decode)
-                        .as_ref()
-                        != Some(&snapshot)
-                {
-                    return Err("Schedule changed on disk. Reload the agent.".into());
+                if let Some(slot) = slot {
+                    match snapshot.claim(slot) {
+                        Ok(false) => return None,
+                        Err(e) => return Some(Err(format!("Cannot start scheduled task: {e}"))),
+                        Ok(true) => {}
+                    }
                 }
-                gitviber_core::suggest::run_skill(&command?, &snapshot.body, &task)
+                Some(command.and_then(|cmd| {
+                    gitviber_core::suggest::run_skill(&cmd, &snapshot.body, &task, &cancel)
+                }))
             })
             .await;
         cx.update(|cx| {
             if let Some(j) = cx.global_mut::<Jobs>().0.get_mut(&name) {
                 j.worker = None;
-                j.ended = now_secs();
-                j.unread = true;
-                j.result = Some(result);
+                if let Some(result) = result
+                    && result.as_ref().err().map(String::as_str)
+                        != Some(gitviber_core::suggest::CANCELLED)
+                {
+                    j.ended = now_secs();
+                    j.scheduled = slot.is_some();
+                    j.unread = true;
+                    j.result = Some(result);
+                }
             }
         });
     });
@@ -155,7 +165,8 @@ impl SessionsSidebar {
         let t = cx.app_theme().clone();
         let job = cx.global::<Jobs>().0.get(&a.name);
         let busy = job.is_some_and(|j| j.worker.is_some());
-        let result = job.and_then(|j| j.result.clone());
+        let cancel = job.filter(|_| busy).map(|j| j.cancel.clone());
+        let result = job.filter(|_| !busy).and_then(|j| j.result.clone());
         let scheduled = job.is_some_and(|j| j.scheduled);
         let status = job.map(Job::status).unwrap_or_default();
         let config = a.config(Settings::get(cx));
@@ -219,6 +230,17 @@ impl SessionsSidebar {
                             }
                         })),
                 )
+                .when_some(cancel, |d, flag| {
+                    d.child(
+                        Button::new("stop-agent")
+                            .small()
+                            .label("Stop task")
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                flag.store(true, Ordering::Relaxed);
+                                cx.notify()
+                            })),
+                    )
+                })
                 .when(terminal, |d| {
                     d.child(
                         Button::new("open-terminal")

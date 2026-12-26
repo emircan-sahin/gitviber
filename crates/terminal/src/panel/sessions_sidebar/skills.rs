@@ -4,9 +4,17 @@ use gitviber_ui::{
     store,
 };
 use gpui_kit::component::input::{Textarea, TextareaState};
-use std::{fs, path::PathBuf};
+use std::{
+    fs,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 mod runs;
+mod storage;
 use gitviber_ui::{Settings, settings::AgentPreset};
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use runs::Composer;
@@ -74,7 +82,7 @@ struct Skill {
     provider: String,
     #[serde(default)]
     effort: String,
-    #[serde(default)]
+    #[serde(skip)]
     schedule: Schedule,
     model: String,
     avatar: usize,
@@ -126,10 +134,13 @@ impl Skill {
     }
     fn decode(text: &str) -> Option<Self> {
         let (header, body) = text.split_once("\n---\n")?;
-        let mut s: Self =
+        let metadata: serde_json::Value =
             serde_json::from_str(header.lines().find_map(|l| l.strip_prefix("metadata: "))?)
                 .ok()?;
-        if s.provider.is_empty() && !s.model.is_empty() {
+        // Only the first format omitted provider. An explicit empty value follows global settings.
+        let legacy = metadata.get("provider").is_none();
+        let mut s: Self = serde_json::from_value(metadata).ok()?;
+        if legacy && !s.model.is_empty() {
             s.provider = MODEL_IDS.iter().find(|m| m.0 == s.model)?.1.into();
             if s.provider == "agy" {
                 s.effort = "auto".into()
@@ -138,28 +149,6 @@ impl Skill {
         s.body = body.into();
         s.validate().ok()?;
         Some(s)
-    }
-    fn save(&self, original: Option<&Skill>) -> Result<(), String> {
-        self.validate()?;
-        let path = self.path();
-        if let Some(old) = original {
-            if fs::read_to_string(&path)
-                .ok()
-                .as_deref()
-                .and_then(Self::decode)
-                .as_ref()
-                != Some(old)
-            {
-                return Err("Agent changed on disk. Reopen the editor.".into());
-            }
-        } else if path.exists() {
-            return Err("That agent already exists.".into());
-        }
-        if !self.global && !original.is_some_and(|s| s.global) {
-            return store::write_atomic(&path, &self.encode()).map_err(|e| e.to_string());
-        }
-        let home = std::env::home_dir().ok_or("No home directory")?;
-        self.sync_links(&home, &path).map_err(|e| e.to_string())
     }
     fn sync_links(&self, home: &std::path::Path, path: &std::path::Path) -> std::io::Result<()> {
         use std::os::unix::fs::symlink;
@@ -394,6 +383,7 @@ struct Editor {
     test: Option<String>,
     _changes: Vec<Subscription>,
     busy: Option<Task<()>>,
+    cancel: Option<Arc<AtomicBool>>,
     error: Option<String>,
 }
 #[derive(Default)]
@@ -420,8 +410,7 @@ impl SessionsSidebar {
                         .flatten()
                     {
                         let path = entry.path().join("SKILL.md");
-                        if let Ok(raw) = fs::read_to_string(&path)
-                            && let Some(skill) = Skill::decode(&raw)
+                        if let Some(skill) = Skill::load(&path)
                             && skill.path() == path
                         {
                             list.push(skill)
@@ -432,6 +421,13 @@ impl SessionsSidebar {
                 })
                 .await;
             let _ = this.update(cx, |s, cx| {
+                if let Some(c) = &mut s.studio.composer {
+                    if let Some(current) = list.iter().find(|a| a.name == c.skill.name) {
+                        c.skill = current.clone();
+                    } else {
+                        s.studio.composer = None;
+                    }
+                }
                 s.studio.list = list;
                 cx.notify()
             });
@@ -486,6 +482,7 @@ impl SessionsSidebar {
             test: None,
             original,
             busy: None,
+            cancel: None,
             error: None,
         });
         cx.notify();
@@ -513,9 +510,9 @@ impl SessionsSidebar {
         };
         let old = e.original.as_ref().map(|s| &s.schedule);
         let start = old
-            .filter(|s| s.minutes == e.minutes && s.task == task)
+            .filter(|s| s.start > 0 && s.minutes == e.minutes && s.task == task)
             .map_or_else(|| now_secs() as u64, |s| s.start);
-        if action == Action::Save && e.minutes > 0 && task.is_empty() {
+        if action != Action::Draft && e.minutes > 0 && task.is_empty() {
             e.error = Some("Add a task before enabling a schedule.".into());
             cx.notify();
             return;
@@ -543,6 +540,7 @@ impl SessionsSidebar {
         e.error = None;
         let original = e.original.clone();
         let command = match skill.config(Settings::get(cx)) {
+            Err(_) if action == Action::Save && e.minutes == 0 => String::new(),
             Ok(c) => c.command(),
             Err(err) => {
                 e.error = Some(err);
@@ -552,6 +550,8 @@ impl SessionsSidebar {
         };
         e.test = None;
         let weak = cx.weak_entity();
+        let cancel = Arc::new(AtomicBool::new(false));
+        e.cancel = (action != Action::Save).then(|| cancel.clone());
         e.busy = Some(window.spawn(cx, async move |cx| {
             let result = cx
                 .background_spawn(async move {
@@ -561,9 +561,11 @@ impl SessionsSidebar {
                         } else {
                             &skill.schedule.task
                         };
-                        gitviber_core::suggest::run_skill(&command, &skill.body, task).map(Some)
+                        gitviber_core::suggest::run_skill(&command, &skill.body, task, &cancel)
+                            .map(Some)
                     } else if action == Action::Draft {
-                        gitviber_core::suggest::draft_skill(&command, &skill.body).map(Some)
+                        gitviber_core::suggest::draft_skill(&command, &skill.body, &cancel)
+                            .map(Some)
                     } else {
                         skill.save(original.as_ref()).map(|_| None)
                     }
@@ -575,18 +577,19 @@ impl SessionsSidebar {
                         return;
                     };
                     e.busy = None;
+                    e.cancel = None;
                     match result {
                         Ok(Some(text)) if action == Action::Test => e.test = Some(text),
                         Ok(Some(text)) => e.body.update(cx, |b, cx| b.set_value(text, window, cx)),
                         Ok(None) => {
                             s.studio.editor = None;
-                            s.studio.composer = None;
                             s.studio.collapsed = false;
                             gpui::BorrowAppContext::update_global::<SkillsChanged, _>(
                                 cx,
                                 |_, _| {},
                             );
                         }
+                        Err(err) if err == gitviber_core::suggest::CANCELLED => {}
                         Err(err) => e.error = Some(err),
                     }
                     cx.notify()
@@ -845,9 +848,15 @@ impl SessionsSidebar {
                             Button::new("cancel-agent")
                                 .ghost()
                                 .small()
-                                .label("Cancel")
-                                .disabled(busy)
+                                .label(if e.cancel.is_some() { "Stop" } else { "Cancel" })
+                                .disabled(busy && e.cancel.is_none())
                                 .on_click(cx.listener(|s, _, _, cx| {
+                                    if let Some(cancel) =
+                                        s.studio.editor.as_ref().and_then(|e| e.cancel.as_ref())
+                                    {
+                                        cancel.store(true, Ordering::Relaxed);
+                                        return;
+                                    }
                                     s.studio.editor = None;
                                     cx.notify()
                                 })),
@@ -1034,7 +1043,7 @@ mod tests {
         s.model = "--force".into();
         assert!(s.config(&settings).is_err());
     }
-    fn translator() -> Skill {
+    pub(super) fn translator() -> Skill {
         Skill {
             name: "translator".into(),
             avatar: 1,

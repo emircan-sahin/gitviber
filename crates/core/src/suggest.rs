@@ -783,28 +783,47 @@ impl Options {
     }
 }
 
-/// Keep task text on stdin, including quotes, newlines and pasted shell commands.
-pub fn run_skill(command: &str, instructions: &str, task: &str) -> Result<String, String> {
+/// Keep arbitrary task text on stdin and start in an empty, per-request working directory.
+pub fn run_skill(
+    command: &str,
+    instructions: &str,
+    task: &str,
+    cancel: &AtomicBool,
+) -> Result<String, String> {
     let prompt=format!("Follow the following role for this single request. Respond directly with the result. Do not use tools or modify files.\n\n{instructions}\n\nUser request:");
+    skill_request(command, &prompt, task, cancel)
+}
+
+pub fn draft_skill(command: &str, brief: &str, cancel: &AtomicBool) -> Result<String, String> {
+    let prompt=concat!("Write only the body of a reusable agent skill in the language of the brief. ",
+ "Address the agent directly. Include purpose, concrete steps, constraints, clarification rules and expected output. ",
+ "Preserve the user's intent. No front matter, wrapping fences or commentary. ",
+ "Do not execute the task or use tools. Brief:");
+    skill_request(command, prompt, brief, cancel)
+}
+
+fn skill_request(
+    command: &str,
+    prompt: &str,
+    text: &str,
+    cancel: &AtomicBool,
+) -> Result<String, String> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(CANCELLED.into());
+    }
+    let dir = ScratchDir::new("skill")?;
     let answer = ask(
-        &std::env::temp_dir(),
+        dir.path(),
         command,
-        &prompt,
-        task,
-        &AtomicBool::new(false),
+        prompt,
+        text,
+        cancel,
         &Options::new(TIMEOUT, None),
     )?;
     if answer.trim().is_empty() {
         return Err("The model returned an empty response.".into());
     }
     Ok(answer.trim().into())
-}
-
-/// Draft a reusable role from the user's brief without attaching repository data.
-pub fn draft_skill(command: &str, brief: &str) -> Result<String, String> {
-    ask(&std::env::temp_dir(), command,
-        "Write only the body of a reusable agent skill in the language of the brief. Address the agent directly. Include purpose, concrete steps, constraints, clarification rules and expected output. Preserve the user's intent. No front matter, wrapping fences or commentary. Do not execute the task or use tools. Brief:",
-        brief, &AtomicBool::new(false), &Options::new(TIMEOUT,None))
 }
 
 /// Runs the template with the prompt and the diff, returning what it printed. Stops on `cancel`
@@ -982,10 +1001,17 @@ mod tests {
     #[test]
     fn skill_sends_text_as_data_and_surfaces_cli_failures() {
         let task = "Hi, how are u?\n$(echo unexpected)";
-        let out = run_skill("/usr/bin/tr a-z A-Z", "Translate", task).unwrap();
+        let cancel = AtomicBool::new(false);
+        let out = run_skill("/usr/bin/tr a-z A-Z", "Translate", task, &cancel).unwrap();
         assert!(out.ends_with(&task.to_ascii_uppercase()));
-        assert!(run_skill("/usr/bin/false", "role", task).is_err());
-        assert!(run_skill("/usr/bin/true", "role", task).is_err());
+        assert!(run_skill("/usr/bin/false", "role", task, &cancel).is_err());
+        assert!(run_skill("/usr/bin/true", "role", task, &cancel).is_err());
+        assert!(draft_skill("/usr/bin/true", task, &cancel).is_err());
+        cancel.store(true, Ordering::Relaxed);
+        assert_eq!(
+            run_skill("missing", "role", task, &cancel).unwrap_err(),
+            CANCELLED
+        );
     }
     #[test]
     fn each_kind_starts_and_cancels_its_own_run() {
