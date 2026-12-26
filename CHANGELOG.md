@@ -8,13 +8,14 @@ on GitHub are its section below.
 
 ### Added
 
-- **Custom agents.** Create reusable skills above Sessions, refine instructions with a model, and launch or drag an agent into a terminal. Each skill can stay local or be shared with Claude Code, Codex and Antigravity.
+- **Custom agents.** Write a task before running it, inherit or override model and effort settings, test a role and schedule repeat requests. Drag local or global skills into terminal panes.
+- **Project shortcuts.** The optional left project switcher supports custom pictures, website icons and colored initials.
 - **Cross-platform Gemini Voice Dictation (macOS & Linux).** Opt-in in `Settings → Voice`: enter your own Gemini API key (always masked, stored encrypted locally with AES-256-GCM, or via `GEMINI_API_KEY`), stream real-time speech-to-text with `gemini-transcribe-live-1` (or batch cleanup via Gemini 2.5 Flash / Pro), trigger in-app with a single Left `⌘` tap on macOS (without Accessibility permissions) or `Ctrl+Alt+V` / single modifier tap on Linux, watch a live floating bottom pill with timer, waveform, and interim preview, and insert sanitized text straight into the active terminal without clobbering your clipboard or auto-running commands.
 - **Sessions left sidebar (`Git | Sessions`).** Switch the left sidebar between Git views and a calm, Grokbot-inspired live `Sessions` list showing every active terminal and coding agent with live status dots, search, timestamps, and bidirectional inline rename synced with terminal tabs. Plain non-git folders open straight to `Sessions`.
 
 ### Changed
 
-- **Sessions sidebar.** Split terminals now appear in collapsible groups, terminal numbers follow tab and pane order, and **+** sits beside the search icon. Only unread sessions and those needing input get an extra attention dot.
+- **Sessions sidebar.** Split terminals now share a collapsible frame, terminal numbers follow tab and pane order, and **+** sits beside the search icon. Only unread sessions and those needing input get an extra attention dot.
 
 ### Fixed
 

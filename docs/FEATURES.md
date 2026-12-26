@@ -50,6 +50,13 @@ Give every agent its own worktree and switch between them from the top bar.
   A repository set to skip LFS downloads (`GIT_LFS_SKIP_SMUDGE`, `git lfs install --skip-smudge`)
   keeps its pointers, and a checkout git would refuse anyway downloads nothing first.
 
+### Project shortcuts
+
+**Settings → Appearance → Projects in the sidebar** moves the switcher to the far left.
+Click a tile to open the project, drag to reorder or right-click to choose a picture, fetch a
+website icon or restore its colored initial. GitViber checks the standard ICO, PNG and Apple
+touch icon locations. A failed lookup leaves the tile unchanged.
+
 ### Terminals
 
 Your terminals belong to the window: switching project or worktree leaves every one running and in
@@ -213,7 +220,15 @@ reading.
   (for example, `translator`) and write instructions. **Rewrite with model** sends your brief
   to the selected local CLI and puts its response back in the editor. Review it before saving.
   GitViber stores each skill under `agents/<name>/SKILL.md` in its configuration directory.
-  Click a portrait to start a new session. Drag it into a pane to paste the skill path without submitting.
+  Click a portrait to write a task. **Run task** sends the role and task to the CLI without a repository
+  attachment. Copy the latest answer or open a separate interactive terminal with the role.
+  New agents follow Guided Review’s provider, model and effort, falling back to Commit Messages.
+  Choose a provider to override those settings. A blank model follows its global model.
+  **Test it** sends a live request using the current draft. With a scheduled task it runs that task once.
+  It checks the CLI response, not permission for every possible tool or repository operation.
+  Schedules repeat every 15 minutes, hour, 6 hours or 24 hours from save while a workspace is open.
+  Overlapping runs are skipped. The latest result stays in memory until the next run or quit.
+  Drag an agent into a pane to paste the skill path without submitting.
   **Global skill** links the folder into `~/.agents/skills` and `~/.claude/skills` on save.
   Existing skills are never replaced. Turn it off and save to unlink it. In recognized sessions,
   global skills drop as `/translator` (Claude Code or Antigravity) or `$translator` (Codex).
@@ -223,7 +238,7 @@ reading.
   it) to see every live terminal and running agent across windows with search, live status dots,
   timestamps, and bidirectional inline rename synced with terminal tabs.
   Use **+** beside the search icon to start a session. Terminal 2.1 is the first pane of
-  the second tab. Split panes nest under a collapsible heading, and the blue dot flags sessions that
+  the second tab. Split panes share a frame with a collapse control, and the blue dot flags sessions that
   need attention or have unread activity.
 - **Voice dictation (`Settings → Voice`).** Opt-in macOS & Linux voice dictation powered by your
   own Gemini API key (`gemini-transcribe-live-1` live streaming or Gemini 2.5 Flash / Pro batch).
