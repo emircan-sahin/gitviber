@@ -90,7 +90,8 @@ pub(super) fn sections(
 
 /// Writes each row's second line: its state, then where it runs, which is the branch when the
 /// project has more than one in use, else the folder. Never the project's name, which the
-/// header says, nor the title again.
+/// header says, nor the title again. A plain terminal with nothing to say there has its number,
+/// which tells rows of the same name apart.
 pub(super) fn describe(sections: &mut [Section]) {
     for section in sections {
         let name = section.project.as_deref().map(project_name);
@@ -111,7 +112,7 @@ pub(super) fn describe(sections: &mut [Section]) {
             let number = std::mem::take(&mut row.subtitle);
             let lead = row
                 .state
-                .or((!number.is_empty()).then_some(number.as_str()));
+                .or((place.is_none() && !number.is_empty()).then_some(number.as_str()));
             row.subtitle = lead
                 .into_iter()
                 .chain(place)

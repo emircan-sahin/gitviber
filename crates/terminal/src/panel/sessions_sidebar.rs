@@ -878,7 +878,6 @@ impl SessionsSidebar {
         let time = (!is_renaming).then(|| {
             h_flex()
                 .flex_none()
-                .w(t.scaled(42.))
                 .justify_end()
                 .gap(px(5.))
                 .when(is_kb_selected, |d| d.invisible())
@@ -1025,11 +1024,14 @@ impl SessionsSidebar {
                     .flex_1()
                     .min_w_0()
                     .overflow_hidden()
-                    .child(title_el)
+                    // Beside the title, the second line gives way first.
+                    .child(div().min_w_0().child(title_el))
                     .when(show_subtitle, |d| {
+                        let mut line = div();
+                        // Beside the title it gives way first.
+                        line.style().flex_shrink = Some(1000.);
                         d.child(
-                            div()
-                                .min_w_0()
+                            line.min_w_0()
                                 .truncate()
                                 .text_size(rems(0.6875))
                                 .text_color(if entry.look == Some(Look::Needs) {
@@ -1681,6 +1683,7 @@ mod tests {
     /// they scroll by count the headers.
     #[gpui::test]
     fn arrows_skip_collapsed_projects_and_count_headers(cx: &mut gpui::TestAppContext) {
+        gitviber_ui::test_support::config_dir("sidebar-arrows");
         let (panel, sidebar, cx) = with_panel(cx);
         let dirs = ["/gv/a", "/gv/b", "/gv/c"].map(PathBuf::from);
         cx.update(|_, cx| {
