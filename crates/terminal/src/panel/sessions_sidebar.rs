@@ -79,11 +79,24 @@ impl SessionsSidebar {
         cx.default_global::<skills::SkillsChanged>();
         cx.default_global::<AgentNews>();
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search"));
-        let search_sub = cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                cx.notify();
-            }
-        });
+        let search_sub =
+            cx.subscribe_in(
+                &search,
+                window,
+                |this, _, event: &InputEvent, w, cx| match event {
+                    InputEvent::Change => {
+                        this.selected = None;
+                        this.scroll.set_offset(Default::default());
+                        cx.notify();
+                    }
+                    InputEvent::PressEnter { .. } => {
+                        if let Some(row) = this.visible_sessions(cx).first() {
+                            this.activate_entry(row, w, cx);
+                        }
+                    }
+                    _ => {}
+                },
+            );
         let tick = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -299,7 +312,25 @@ impl SessionsSidebar {
         super::open_new_session(window, cx);
     }
 
+    fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_open = false;
+        self.selected = None;
+        self.scroll.set_offset(Default::default());
+        self.search.update(cx, |i, cx| i.set_value("", window, cx));
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
     fn on_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search_open
+            && self.search.read(cx).focus_handle(cx).is_focused(window)
+            && e.keystroke.key == "escape"
+            && !e.keystroke.modifiers.modified()
+        {
+            self.close_search(window, cx);
+            cx.stop_propagation();
+            return;
+        }
         if self.rename.is_some() {
             return;
         }
@@ -878,14 +909,13 @@ impl Render for SessionsSidebar {
                             .icon(IconName::Search)
                             .tooltip("Search sessions")
                             .on_click(cx.listener(|s, _, w, cx| {
-                                s.search_open = !s.search_open;
                                 if s.search_open {
-                                    w.focus(&s.search.read(cx).focus_handle(cx), cx)
+                                    s.close_search(w, cx);
                                 } else {
-                                    s.search.update(cx, |i, cx| i.set_value("", w, cx));
-                                    w.focus(&s.focus, cx)
+                                    s.search_open = true;
+                                    w.focus(&s.search.read(cx).focus_handle(cx), cx);
+                                    cx.notify();
                                 }
-                                cx.notify()
                             })),
                     )
                     .child(
@@ -923,5 +953,42 @@ fn format_age(now: f64, since: f64) -> String {
         format!("{}h", secs / 3_600)
     } else {
         format!("{}d", secs / 86_400)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn session_search_resets_selection_and_escape_returns_to_the_list(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            gitviber_ui::test_support::install_theme(cx);
+            crate::init(cx);
+        });
+        let (sidebar, cx) = cx.add_window_view(SessionsSidebar::new);
+        sidebar.update_in(cx, |s, w, cx| {
+            s.search_open = true;
+            s.selected = Some(17);
+            w.focus(&s.search.read(cx).focus_handle(cx), cx);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_input("translator");
+        sidebar.update(cx, |s, cx| {
+            assert_eq!(s.search.read(cx).value().as_ref(), "translator");
+            assert!(s.selected.is_none());
+        });
+        cx.simulate_keystrokes("escape");
+        sidebar.update_in(cx, |s, w, cx| {
+            assert!(!s.search_open);
+            assert!(s.search.read(cx).value().is_empty());
+            assert!(s.focus.is_focused(w));
+        });
+        cx.update(|w, _| w.remove_window());
+        cx.run_until_parked();
     }
 }
