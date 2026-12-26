@@ -3,6 +3,7 @@
 //! GitViber itself sends nothing anywhere: it runs the command the user picked, in the repo,
 //! with the prompt and the diff on stdin. Where that goes is up to the command.
 
+mod agy;
 mod manifest;
 
 use crate::scratch::ScratchDir;
@@ -569,21 +570,51 @@ fn pull_template(repo: &Path, base: &str) -> Option<String> {
     git::run_text(repo, &["cat-file", "blob", &format!("{base}:{name}")]).ok()
 }
 
+/// A command ready to run: its argv, what goes on its stdin, and whether it answers in agy's
+/// stream-json.
+struct Prepared {
+    argv: Vec<String>,
+    input: String,
+    stream: bool,
+}
+
 /// What goes to the command: the prompt as `{prompt}` in its arguments, or ahead of the diff
 /// on stdin when the template has no `{prompt}` (`codex exec` reads stdin only without one).
-fn prepare(template: &str, prompt: &str, diff: &str) -> Result<(Vec<String>, String), String> {
+/// An `agy` print run takes both as a stream-json message instead (see `agy`).
+fn prepare(template: &str, prompt: &str, diff: &str) -> Result<Prepared, String> {
     let mut argv = process::split_command(template)?;
     if argv.is_empty() {
         return Err("No command is set. Pick one in Settings → Commit Messages.".into());
     }
-    if argv.iter().any(|a| a.contains("{prompt}")) {
-        for a in &mut argv {
-            *a = a.replace("{prompt}", prompt);
-        }
-        Ok((argv, diff.to_string()))
-    } else {
-        Ok((argv, format!("{prompt}\n\n{diff}")))
+    let placed = argv.iter().any(|a| a.contains("{prompt}"));
+    let streaming = agy::is_agy(&argv[0])
+        .then(|| agy::stream_argv(&argv))
+        .flatten();
+    let stream = streaming.is_some();
+    let mut said = String::new();
+    if let Some((with_stream, carried)) = streaming {
+        argv = with_stream;
+        said = carried;
     }
+    for a in argv.iter_mut().chain([&mut said]) {
+        *a = a.replace("{prompt}", prompt);
+    }
+    let mut input = if placed {
+        diff.to_string()
+    } else {
+        format!("{prompt}\n\n{diff}")
+    };
+    if stream {
+        if !said.is_empty() {
+            input = format!("{said}\n\n{input}");
+        }
+        input = agy::message(&input);
+    }
+    Ok(Prepared {
+        argv,
+        input,
+        stream,
+    })
 }
 
 /// `~/bin/claude` as typed in Settings; no shell expands it for us.
@@ -844,7 +875,13 @@ fn ask(
         ),
         None => prompt.to_string(),
     };
-    let (argv, input) = prepare(template, &prompt, diff)?;
+    let Prepared {
+        argv,
+        input,
+        stream,
+    } = prepare(template, &prompt, diff)?;
+    // The events around an answer take several times its size.
+    let limit = if stream { 8 * MAX_OUTPUT } else { MAX_OUTPUT };
     let program = expand_home(&argv[0]);
     let mut cmd = Command::new(&program);
     cmd.args(&argv[1..])
@@ -882,14 +919,13 @@ fn ask(
     }
     // Each output is read on a thread, kept up to MAX_OUTPUT and read past after that, so the
     // command never blocks on a full pipe; it comes back over a channel, which can be given up on.
-    let drain = |r: Option<Box<dyn Read + Send>>| {
+    let drain = |r: Option<Box<dyn Read + Send>>, output: Option<Output>| {
         let (tx, rx) = mpsc::channel();
-        let output = options.output.clone();
         std::thread::spawn(move || {
             let mut buf = Vec::new();
             match (r, output) {
                 (Some(mut r), None) => {
-                    let _ = r.by_ref().take(MAX_OUTPUT as u64 + 1).read_to_end(&mut buf);
+                    let _ = r.by_ref().take(limit as u64 + 1).read_to_end(&mut buf);
                     let _ = std::io::copy(&mut r, &mut std::io::sink());
                 }
                 // Chunk by chunk, each told as it comes; past MAX_OUTPUT only read past.
@@ -898,9 +934,9 @@ fn ask(
                     loop {
                         match r.read(&mut chunk) {
                             Ok(0) => break,
-                            Ok(n) if buf.len() <= MAX_OUTPUT => {
+                            Ok(n) if buf.len() <= limit => {
                                 output(&chunk[..n]);
-                                let room = (MAX_OUTPUT + 1).saturating_sub(buf.len());
+                                let room = (limit + 1).saturating_sub(buf.len());
                                 buf.extend_from_slice(&chunk[..n.min(room)]);
                             }
                             Ok(_) => {}
@@ -915,17 +951,24 @@ fn ask(
         });
         rx
     };
+    let heard = options.output.clone();
     let out = drain(
         child
             .stdout
             .take()
             .map(|s| Box::new(s) as Box<dyn Read + Send>),
+        if stream {
+            heard.map(agy::readable)
+        } else {
+            heard
+        },
     );
     let err = drain(
         child
             .stderr
             .take()
             .map(|s| Box::new(s) as Box<dyn Read + Send>),
+        options.output.clone(),
     );
 
     let deadline = Instant::now() + timeout;
@@ -968,22 +1011,33 @@ fn ask(
     };
     let stdout = read(out)?;
     let stderr = read(err)?;
-    if status.success() && stdout.len() > MAX_OUTPUT {
+    if status.success() && stdout.len() > limit {
         return Err(format!(
             "\"{}\" printed over {} MB, far more than an answer; none of it was kept.",
             argv[0],
-            MAX_OUTPUT / (1024 * 1024)
+            limit / (1024 * 1024)
         ));
+    }
+    if stream {
+        match agy::result(&stdout) {
+            // A failed run's own words, whatever its exit status says.
+            Some(Err(why)) => return Err(why),
+            Some(Ok(answer)) if status.success() => return Ok(answer),
+            None if status.success() => {
+                let why = said(&stderr, "");
+                return Err(if why.is_empty() {
+                    format!("\"{}\" printed no answer.", argv[0])
+                } else {
+                    why
+                });
+            }
+            _ => {}
+        }
     }
     if status.success() {
         return Ok(stdout);
     }
-    // Agent CLIs explain a missing login or an unknown flag on stderr; the end is what matters.
-    let why = Some(stderr.trim())
-        .filter(|e| !e.is_empty())
-        .unwrap_or(stdout.trim());
-    let tail: Vec<&str> = why.lines().rev().take(8).collect();
-    let tail = tail.into_iter().rev().collect::<Vec<_>>().join("\n");
+    let tail = said(&stderr, &stdout);
     let code = status
         .code()
         .map_or("a signal".to_string(), |c| format!("code {c}"));
@@ -992,6 +1046,30 @@ fn ask(
     } else {
         format!("\"{}\" failed with {code}:\n{tail}", argv[0])
     })
+}
+
+/// What a failed command said: the last lines of its stderr, or of its stdout when that's empty.
+/// Agent CLIs explain a missing login or an unknown flag there; the usage page some print after a
+/// flag error is left out, as it would push the error itself out of the lines kept.
+fn said(stderr: &str, stdout: &str) -> String {
+    let why = Some(stderr.trim())
+        .filter(|e| !e.is_empty())
+        .unwrap_or(stdout.trim());
+    let lines: Vec<&str> = why.lines().collect();
+    let usage = lines.iter().position(|l| {
+        ["Usage:", "Usage of ", "usage:"]
+            .iter()
+            .any(|u| l.starts_with(u))
+    });
+    let end = usage.filter(|&i| i > 0).unwrap_or(lines.len());
+    let tail: Vec<String> = lines[..end]
+        .iter()
+        .rev()
+        .skip_while(|l| l.trim().is_empty())
+        .take(8)
+        .map(|l| l.chars().take(600).collect())
+        .collect();
+    tail.into_iter().rev().collect::<Vec<_>>().join("\n")
 }
 
 #[cfg(test)]
@@ -1063,13 +1141,88 @@ mod tests {
 
     #[test]
     fn prompt_goes_where_the_template_says() {
-        let (argv, input) = prepare("claude -p", "Write it.", "DIFF").unwrap();
-        assert_eq!(argv, ["claude", "-p"]);
-        assert_eq!(input, "Write it.\n\nDIFF");
-        let (argv, input) =
-            prepare("llm -s '{prompt} Be terse.' {prompt}", "Write it.", "DIFF").unwrap();
-        assert_eq!(argv, ["llm", "-s", "Write it. Be terse.", "Write it."]);
-        assert_eq!(input, "DIFF");
+        let run = prepare("claude -p", "Write it.", "DIFF").unwrap();
+        assert_eq!(run.argv, ["claude", "-p"]);
+        assert_eq!(run.input, "Write it.\n\nDIFF");
+        let run = prepare("llm -s '{prompt} Be terse.' {prompt}", "Write it.", "DIFF").unwrap();
+        assert_eq!(run.argv, ["llm", "-s", "Write it. Be terse.", "Write it."]);
+        assert_eq!(run.input, "DIFF");
+    }
+
+    #[test]
+    fn agys_prompt_and_diff_go_on_stdin_as_one_message() {
+        let sent = |template: &str| {
+            let run = prepare(template, "Write it.", "DIFF").unwrap();
+            assert!(run.stream, "{template}");
+            // Nothing of the change is in argv, which has a size limit.
+            assert!(!run.argv.iter().any(|a| a.contains("DIFF")), "{template}");
+            assert!(!run.argv.iter().any(|a| a == "-p"), "{template}");
+            let line: serde_json::Value = serde_json::from_str(run.input.trim_end()).unwrap();
+            assert_eq!(line["event"], "user");
+            line["message"]["content"].as_str().unwrap().to_string()
+        };
+        assert_eq!(sent("agy -p"), "Write it.\n\nDIFF");
+        assert_eq!(sent("agy --model m -p"), "Write it.\n\nDIFF");
+        assert_eq!(sent("agy -p {prompt}"), "Write it.\n\nDIFF");
+        assert_eq!(sent("agy -p 'Be terse.'"), "Be terse.\n\nWrite it.\n\nDIFF");
+        assert!(!prepare("agy --model m", "p", "d").unwrap().stream);
+        assert!(!prepare("claude -p", "p", "d").unwrap().stream);
+    }
+
+    /// A stand-in `agy` that answers as the real one does, to check what reaches it and what
+    /// comes back.
+    #[cfg(unix)]
+    #[test]
+    fn an_agy_run_answers_from_its_result_event() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = ScratchDir::new("fake-agy").unwrap();
+        let agy = dir.path().join("agy");
+        std::fs::write(
+            &agy,
+            r#"#!/bin/sh
+for a in "$@"; do
+  [ "$a" = "-p" ] && { echo 'Error: -p took a flag as its prompt' >&2; exit 2; }
+  [ "$a" = "bad-model" ] && { echo '{"event":"result","result":{"status":"ERROR","response":"","error":"invalid model"}}'; exit 1; }
+  [ "$a" = "bad-flag" ] && { printf 'flags provided but not defined: -x\nUsage of agy:\n  --add-dir\n' >&2; exit 2; }
+done
+read -r line
+case "$line" in *DIFF*) answer=OK ;; *) answer=NO ;; esac
+printf '{"event":"init"}\n{"event":"result","result":{"status":"SUCCESS","response":"%s"}}\n' "$answer"
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let go = |flags: &str| {
+            let template = format!("'{}' {flags} -p", agy.display());
+            let options = Options::new(Duration::from_secs(10), None);
+            ask(
+                dir.path(),
+                &template,
+                "Write it.",
+                "DIFF",
+                &AtomicBool::new(false),
+                &options,
+            )
+        };
+        assert_eq!(go("").unwrap(), "OK");
+        assert_eq!(go("--model bad-model").unwrap_err(), "agy: invalid model");
+        let flag = go("--model bad-flag").unwrap_err();
+        assert!(
+            flag.ends_with("flags provided but not defined: -x"),
+            "{flag}"
+        );
+    }
+
+    #[test]
+    fn a_failures_own_words_survive_a_usage_page() {
+        let usage = format!(
+            "error: nope\n\nUsage: codex exec\n{}",
+            "  --flag\n".repeat(40)
+        );
+        assert_eq!(said(&usage, ""), "error: nope");
+        assert_eq!(said("", "API Error: 401"), "API Error: 401");
+        assert_eq!(said("Usage: tool <file>", ""), "Usage: tool <file>");
+        assert_eq!(said(&"x".repeat(5000), "").len(), 600);
     }
 
     #[test]

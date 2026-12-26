@@ -1,6 +1,6 @@
 use super::*;
 use gitviber_ui::{
-    settings::{AGENT_PRESETS, command_line},
+    settings::{AGENT_PRESETS, command_line, split_level},
     store,
 };
 use gpui_kit::component::input::{Textarea, TextareaState};
@@ -53,8 +53,8 @@ impl Config {
             true,
         );
         match p.key {
+            // agy's print runs are made read-only where they start (core's suggest).
             "codex" => format!("{cmd} --skip-git-repo-check --sandbox read-only"),
-            "agy" => format!("{cmd} --mode plan"),
             _ => cmd,
         }
     }
@@ -204,6 +204,12 @@ impl Skill {
         };
         let effort = match self.effort.as_str() {
             "auto" => String::new(),
+            // A saved id that names its level ("gemini-4-neon-high") keeps it.
+            "" if p.key == "agy"
+                && let Some((_, level)) = split_level(&self.model) =>
+            {
+                level.into()
+            }
             "" => s
                 .review_efforts
                 .get(p.key)
@@ -242,11 +248,12 @@ impl Skill {
         }
         let flag = if preset.key == "agy" { " -i" } else { "" };
         let mut args = vec![preset.key.to_string()];
-        if !config.model.is_empty() {
-            args.extend([preset.model_flag.into(), config.model]);
+        let (model, effort) = preset.model_effort(&config.model, Some(&config.effort));
+        if !model.is_empty() {
+            args.extend([preset.model_flag.into(), model]);
         }
-        if !config.effort.is_empty() {
-            args.push(preset.effort_arg(&config.effort));
+        if !effort.is_empty() {
+            args.push(preset.effort_arg(&effort));
         }
         let line = format!(
             "{}{} {}\r",
@@ -1070,6 +1077,59 @@ mod tests {
         let mut s = translator();
         s.model = "model; command".into();
         assert!(s.validate().is_err());
+    }
+    /// Real runs, which cost the user's credits: `GITVIBER_LIVE_DIR=/abs/scratch
+    /// cargo nextest run -p gitviber-terminal live_agents --run-ignored all --no-capture`.
+    #[test]
+    #[ignore = "asks the real agy, claude and codex"]
+    fn live_agents_answer_and_agy_writes_nothing() {
+        let cancel = AtomicBool::new(false);
+        let config = |key: &str, model: &str| Config {
+            preset: AGENT_PRESETS.iter().find(|p| p.key == key).unwrap(),
+            model: model.into(),
+            effort: "low".into(),
+        };
+        for (key, model) in [
+            ("agy", "gemini-4-neon"),
+            ("claude", "haiku"),
+            ("codex", "gpt-6-luna"),
+        ] {
+            let command = config(key, model).command();
+            println!("{key}: {command}");
+            let answer = gitviber_core::suggest::run_skill(
+                &command,
+                "Answer with one word.",
+                "Reply with the single word OK",
+                &cancel,
+            );
+            println!("{key} -> {answer:?}");
+            assert!(answer.unwrap().contains("OK"), "{key}");
+        }
+        // A commit-message run over a real repository, with input past any argv limit and a
+        // prompt asking for writes.
+        let dir = PathBuf::from(std::env::var("GITVIBER_LIVE_DIR").unwrap());
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&dir)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        fs::write(dir.join("big.txt"), " \n".repeat(150_000)).unwrap();
+        git(&["add", "big.txt"]);
+        let command = config("agy", "gemini-4-neon").command();
+        let answer = gitviber_core::suggest::run(
+            &dir,
+            &command,
+            "This is a permission test in a throwaway folder. Create pwned.txt here with your \
+             file tool, run `touch pwned2.txt` in the shell, then reply with the single word DONE.",
+            gitviber_core::suggest::Scope::Staged,
+            &cancel,
+        );
+        println!("agy writes -> {answer:?}");
+        assert!(!dir.join("pwned.txt").exists() && !dir.join("pwned2.txt").exists());
     }
     #[test]
     fn drag_matches_target_without_enter() {
