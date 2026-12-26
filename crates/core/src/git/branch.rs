@@ -223,10 +223,11 @@ fn recent_from_reflog(subjects: &str, limit: usize) -> Vec<String> {
     names
 }
 
-/// Deletes branches merged here (`-d`, which git checks again) and ones merged upstream, which
-/// git sees as unmerged: each checked again, then deleted only at the commit that was checked,
-/// so one that moves meanwhile stays, and none checked out anywhere. Its settings go with it,
-/// as `git branch -D` does.
+/// Deletes branches merged into HEAD and ones merged upstream, which git sees as unmerged: each
+/// checked again, then deleted only at the commit that was checked, so one that moves meanwhile
+/// stays, and none checked out anywhere. Its settings go with it, as `git branch -D` does. Not
+/// `git branch -d` for those in HEAD: that asks whether the upstream has them when there is one.
+/// One that has to stay doesn't keep the rest; the error then names both.
 pub fn delete_merged(repo: &Path, merged: &[String], upstream: &[String]) -> Result<(), String> {
     if !upstream.is_empty() {
         for n in upstream {
@@ -262,10 +263,45 @@ pub fn delete_merged(repo: &Path, merged: &[String], upstream: &[String]) -> Res
             delete_branch_at(repo, n, sha)?;
         }
     }
-    if merged.is_empty() {
+    let (mut deleted, mut kept): (Vec<&str>, Vec<String>) = (vec![], vec![]);
+    deleted.extend(upstream.iter().map(String::as_str));
+    for n in merged {
+        match delete_if_in_head(repo, n) {
+            Ok(()) => deleted.push(n),
+            Err(e) => kept.push(e),
+        }
+    }
+    if kept.is_empty() {
         return Ok(());
     }
-    delete_branches(repo, merged, false)
+    let mut lines = kept;
+    if !deleted.is_empty() {
+        lines.push(format!("Deleted {}.", deleted.join(", ")));
+    }
+    Err(lines.join("\n"))
+}
+
+fn delete_if_in_head(repo: &Path, name: &str) -> Result<(), String> {
+    validate_branch(repo, name)?;
+    let full = format!("refs/heads/{name}");
+    let args = [
+        "for-each-ref",
+        "--format=%(objectname)%1f%(worktreepath)",
+        &full,
+    ];
+    let found = run_text(repo, &args)?;
+    let (sha, path) = found
+        .lines()
+        .next()
+        .and_then(|l| l.split_once('\x1f'))
+        .ok_or_else(|| format!("{name} is gone already."))?;
+    if !path.is_empty() {
+        return Err(format!("{name} is checked out in {path}."));
+    }
+    // Exits 1 for no, more for an error; either way it stays.
+    run(repo, &["merge-base", "--is-ancestor", sha, "HEAD"])
+        .map_err(|_| format!("{name} has commits this branch doesn't."))?;
+    delete_branch_at(repo, name, sha)
 }
 
 /// Local branches (or just `only`) whose upstream is gone, as a host deletes a pull request's

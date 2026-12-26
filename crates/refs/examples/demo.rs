@@ -226,7 +226,10 @@ fn main() {
                         ),
                         "rename" => gitviber_refs::branches::open_rename_branch(branch, window, cx),
                         "delete" => {
-                            let linked = gitviber_refs::worktrees::list(&state.read(cx).worktrees)
+                            // Read here: the state's own list lands after this first frame.
+                            let core = gitviber_ui::core(cx);
+                            let all = gitviber_core::api::worktrees::worktrees(&core);
+                            let linked = gitviber_refs::worktrees::list(&all.unwrap_or_default())
                                 .into_iter()
                                 .find(|w| !w.main && !w.current);
                             if let Some(w) = linked {

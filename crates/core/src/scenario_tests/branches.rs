@@ -660,3 +660,40 @@ fn left_behind_counts_commits_only_a_detached_head_holds() {
     run(r, &["fetch", "-q"]).unwrap();
     assert_eq!(left_behind(r).unwrap(), 0, "a remote branch holds them");
 }
+
+/// A branch pushed, committed on again and merged locally is in HEAD but not in its upstream:
+/// `git branch -d` refuses it, though nothing on it is lost. Clean Up deletes each it can.
+#[test]
+fn a_branch_merged_here_ahead_of_its_upstream_is_deleted() {
+    let sb = Sandbox::new("merged-ahead");
+    let clones = sb.remote_with_clones(1);
+    let r = &clones[0];
+    let net = Net::default();
+    for b in ["feat", "busy", "moved"] {
+        run(r, &["branch", b, "main"]).unwrap();
+    }
+    switch_branch(r, "feat", false, &net).unwrap();
+    write_commit(r, "f.txt", "1\n", "one");
+    run(r, &["push", "-q", "-u", "origin", "feat"]).unwrap();
+    write_commit(r, "f.txt", "2\n", "two");
+    switch_branch(r, "main", false, &net).unwrap();
+    run(r, &["merge", "-q", "feat"]).unwrap();
+    assert!(
+        run(r, &["branch", "-d", "feat"]).is_err(),
+        "git's own check"
+    );
+
+    // One is checked out by an agent, one got a commit since the list was read.
+    let w = sb.path("busy");
+    run(r, &["worktree", "add", "-q", w.to_str().unwrap(), "busy"]).unwrap();
+    switch_branch(r, "moved", false, &net).unwrap();
+    write_commit(r, "m.txt", "m\n", "new work");
+    switch_branch(r, "main", false, &net).unwrap();
+    let all = ["busy", "feat", "moved"].map(String::from);
+    let err = delete_merged(r, &all, &[]).unwrap_err();
+    assert!(err.contains("busy is checked out"), "{err}");
+    assert!(err.contains("moved has commits"), "{err}");
+    assert!(err.ends_with("Deleted feat."), "{err}");
+    assert!(!exists(r, "feat") && exists(r, "busy") && exists(r, "moved"));
+    assert!(run(r, &["config", "branch.feat.remote"]).is_err());
+}

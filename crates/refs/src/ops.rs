@@ -1090,8 +1090,10 @@ pub fn delete_branch(
                 move |core, _| {
                     plain(if upstream {
                         api::branches::delete_merged(core, vec![], vec![name])
+                    } else if merged {
+                        api::branches::delete_merged(core, vec![name], vec![])
                     } else {
-                        api::branches::delete_branches(core, vec![name], !merged)
+                        api::branches::delete_branches(core, vec![name], true)
                     })
                 },
                 w,
@@ -1436,6 +1438,10 @@ fn removal_question(w: &Worktree, check: &git::RemovalCheck, terminals: usize) -
     } else {
         ("Remove worktree", "Delete worktree")
     };
+    let losses = text.split_off(1);
+    if !losses.is_empty() {
+        text.push(losses.join("\n"));
+    }
     let question = Ask::new(title, text.join("\n\n"), ok);
     if w.prunable && !w.locked {
         question
@@ -1809,8 +1815,8 @@ mod tests {
         assert_eq!(
             q.message.as_ref(),
             "Delete worktree agent and its folder?\n\n\
-             Its 2 uncommitted changes will be lost.\n\n\
-             Its 6 commits on no branch will be kept on a new one, agent.\n\n\
+             Its 2 uncommitted changes will be lost.\n\
+             Its 6 commits on no branch will be kept on a new one, agent.\n\
              Files git ignores go too: .env, node_modules/."
         );
         // A failed check says so; it never reads as "nothing to lose".
