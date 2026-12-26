@@ -2699,6 +2699,7 @@ impl TerminalPanel {
     ) -> Vec<sessions_sidebar::SessionEntry> {
         let mut out = Vec::with_capacity(self.panes.len());
         let is_popout = self.source_window.is_some();
+        let listed = self.repo_worktrees(cx);
         for (tab, g) in self.tabs.groups.iter().enumerate() {
             let group_len = g.panes.len();
             let active_group = self.tabs.active == Some(g.id);
@@ -2735,43 +2736,35 @@ impl TerminalPanel {
                 } else {
                     folder.clone()
                 };
-                let subtitle = if let Some(look) = look {
-                    let label = match look {
-                        crate::agent::Look::Working => "Working".to_owned(),
-                        crate::agent::Look::Done => "Finished · Viewed".to_owned(),
-                        crate::agent::Look::Needs => "Needs your input".to_owned(),
-                        crate::agent::Look::Unread
-                            if slot.agent.as_ref().is_some_and(|a| {
-                                a.state == Some(crate::agent::AgentState::Idle)
-                            }) =>
-                        {
-                            "Finished · Unread".to_owned()
-                        }
-                        crate::agent::Look::Unread => "Unread activity".to_owned(),
-                    };
-                    if let Some(agent) = &agent_name
-                        && title != *agent
+                let state = look.map(|look| match look {
+                    crate::agent::Look::Working => "Working",
+                    crate::agent::Look::Done => "Done",
+                    crate::agent::Look::Needs => "Needs you",
+                    crate::agent::Look::Unread
+                        if slot
+                            .agent
+                            .as_ref()
+                            .is_some_and(|a| a.state == Some(crate::agent::AgentState::Idle)) =>
                     {
-                        format!("{agent} · {label}")
-                    } else {
-                        label
+                        "Done"
                     }
-                } else if let Some(agent) = &agent_name {
-                    if title != *agent {
-                        agent.clone()
-                    } else {
-                        folder
-                    }
-                } else {
+                    crate::agent::Look::Unread => "Unread activity",
+                });
+                // A plain terminal's number; the list adds where it runs.
+                let subtitle = if agent_name.is_none() && look.is_none() {
                     let mut label = format!("Terminal {}", tab + 1);
                     if group_len > 1 {
                         label.push_str(&format!(".{}", pane + 1));
                     }
-                    if title != folder {
-                        label.push_str(" · ");
-                        label.push_str(&folder);
-                    }
                     label
+                } else {
+                    String::new()
+                };
+                let branch = match listed.iter().find(|w| w.path == cwd) {
+                    Some(w) => w.branch.clone(),
+                    None => (cwd == &*tab_dir)
+                        .then(|| self.outside.get(&g.id)?.branch.clone())
+                        .flatten(),
                 };
                 out.push(sessions_sidebar::SessionEntry {
                     panel: weak.clone(),
@@ -2782,6 +2775,9 @@ impl TerminalPanel {
                     is_popout,
                     title,
                     subtitle,
+                    state,
+                    folder,
+                    branch,
                     agent_name,
                     avatar: slot.avatar,
                     look,
@@ -4050,6 +4046,24 @@ impl TerminalPanel {
                     })
                     .map(|side| Self::drop_side_overlay(side, t.primary));
                 let swipe_preview = self.render_pane_swipe_overlay(pane_id, cx);
+                // A pane of the split that asks is ringed until it's looked at.
+                let asks = split
+                    && !zoomed
+                    && self.look_of_pane(pane_id) == Some(crate::agent::Look::Needs)
+                    && self
+                        .tabs
+                        .groups
+                        .iter()
+                        .any(|g| g.id == gid && g.focused != pane_id);
+                let ring = asks.then(|| {
+                    let color = cx.app_theme().conflict;
+                    div()
+                        .debug_selector(move || format!("pane-asks-{pane_id}"))
+                        .absolute()
+                        .inset_0()
+                        .border_1()
+                        .border_color(color)
+                });
                 v_flex()
                     .id(("pane-node", pane_id))
                     .drag_over::<sessions_sidebar::DraggedSkill>({
@@ -4219,6 +4233,7 @@ impl TerminalPanel {
                     ))
                     .children(header)
                     .child(div().flex_1().min_w_0().min_h_0().child(view))
+                    .children(ring)
                     .children(drop_preview)
                     .children(swipe_preview)
                     .children(flash)
@@ -4469,63 +4484,20 @@ impl TerminalPanel {
 
     /// A split pane's title bar: its drag grip, number, name or what runs there, and its own split
     /// and kill.
-    /// The other panes of a zoomed split, still there: "2 of 4", a step to each, and all again.
-    fn render_pager(&self, order: &[PaneId], shown: PaneId, cx: &mut Context<Self>) -> AnyElement {
-        let t = &self.theme;
+    /// The other panes of a zoomed split are still there: "2 of 4", and all of them again.
+    fn render_zoomed(&self, order: &[PaneId], shown: PaneId, cx: &mut Context<Self>) -> AnyElement {
         let at = order.iter().position(|&p| p == shown).map_or(0, |i| i + 1);
-        // A click here isn't one on the header, which would put the keys back in this pane.
-        let step = |dir: i32| {
-            cx.listener(move |this: &mut Self, _: &gpui::ClickEvent, window, cx| {
-                cx.stop_propagation();
-                this.last_header_click = None;
-                this.step_pane(dir, window, cx);
-            })
-        };
-        let prev = Self::icon_button("prev-pane", IconName::ChevronLeft, "Previous pane")
-            .debug_selector(|| "prev-pane".into())
-            .on_click(step(-1));
-        let next = Self::icon_button("next-pane", IconName::ChevronRight, "Next pane")
-            .debug_selector(|| "next-pane".into())
-            .on_click(step(1));
-        let dots = order.iter().map(|&id| {
-            let big = id == shown;
-            div()
-                .id(("dot", id))
-                .size(px(14.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_sm()
-                .cursor_pointer()
-                .hover(|s| s.bg(t.active))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    cx.stop_propagation();
-                    this.last_header_click = None;
-                    this.focus_pane(id, cx);
-                    this.focus_active(window, cx);
-                    this.show_switch(id, cx);
-                }))
-                .child(
-                    div()
-                        .rounded_full()
-                        .bg(if big { t.muted_foreground } else { t.subtle })
-                        .size(px(if big { 6. } else { 4. })),
-                )
-        });
         h_flex()
             .ml_auto()
             .flex_none()
             .items_center()
-            .child(prev)
+            .gap_1()
             .child(
                 div()
-                    .px_0p5()
                     .whitespace_nowrap()
-                    .text_color(t.muted_foreground)
+                    .text_color(self.theme.muted_foreground)
                     .child(format!("{at} of {}", order.len())),
             )
-            .child(next)
-            .children(dots)
             .child(
                 Button::new(gpui::ElementId::Name(format!("unzoom-{shown}").into()))
                     .ghost()
@@ -4688,7 +4660,7 @@ impl TerminalPanel {
                     .into_any_element(),
             })
             .children(self.look_of_pane(id).map(|l| attention::look_dot(l, cx)))
-            .when(zoomed, |d| d.child(self.render_pager(&order, id, cx)))
+            .when(zoomed, |d| d.child(self.render_zoomed(&order, id, cx)))
             .child(
                 h_flex()
                     .when(!zoomed, |d| d.ml_auto())
@@ -5991,6 +5963,42 @@ mod tests {
         cx.run_until_parked();
     }
 
+    /// A pane of a split that asks is ringed until it has the keys.
+    #[gpui::test]
+    fn a_pane_that_asks_is_ringed_until_focused(cx: &mut TestAppContext) {
+        let (panel, _, cx) = beside(cx);
+        cx.simulate_resize(gpui::size(px(1000.), px(500.)));
+        let dir = std::env::temp_dir();
+        panel.update_in(cx, |p, window, cx| {
+            p.open_terminal(dir.clone(), None, window, cx);
+            p.split(Dir::Row, None, window, cx);
+        });
+        let panes = panel.read_with(cx, |p, _| p.tabs.groups[0].panes.clone());
+        panel.update(cx, |p, cx| {
+            p.panes.get_mut(&panes[0]).unwrap().agent = Some(crate::agent::PaneAgent {
+                name: "Claude Code".into(),
+                command: None,
+                session: None,
+                cwd: None,
+                state: Some(crate::agent::AgentState::Waiting),
+            });
+            cx.notify();
+        });
+        draw(cx);
+        let ring = format!("pane-asks-{}", panes[0]);
+        let ring: &'static str = ring.leak();
+        assert!(cx.debug_bounds(ring).is_some(), "asking, not looked at");
+        panel.update_in(cx, |p, window, cx| {
+            p.focus_pane(panes[0], cx);
+            p.focus_active(window, cx);
+        });
+        draw(cx);
+        assert!(cx.debug_bounds(ring).is_none(), "looked at");
+        panel.update(cx, |p, cx| p.close_all(cx));
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+    }
+
     /// ⌘1–⌘9 pick the terminal's tabs in both presets; the VS Code preset's ⌃1–⌃9 go on to the
     /// code area's (none here), leaving the terminal's open tab as it was.
     #[gpui::test]
@@ -6913,13 +6921,6 @@ mod tests {
         pick(a.1[2], cx);
         assert_eq!(shown(cx), (a.0, a.1[2], true), "from a tab of one pane");
 
-        // The header's arrows go round the zoomed panes, the keys with them.
-        let next = cx.debug_bounds("next-pane").expect("the pager");
-        cx.simulate_click(next.center(), gpui::Modifiers::none());
-        draw(cx);
-        assert_eq!(shown(cx), (a.0, a.1[3], true));
-        let pane = panel.read_with(cx, |p, _| p.active_pane()).expect("a pane");
-        assert!(cx.update(|window, cx| pane.read(cx).focus_handle(cx).is_focused(window)));
         assert!(panel.read_with(cx, |p, _| p.maximized));
 
         panel.update(cx, |p, cx| p.close_all(cx));

@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use gitviber_ui::projects::project_name;
 use gpui::{AppContext as _, Context, Task};
 
 use super::{SessionEntry, SessionsSidebar};
@@ -14,6 +15,8 @@ pub(super) type Card = Vec<SessionEntry>;
 pub(super) struct Section {
     /// The saved project's folder; None: in none of them ("Other").
     pub project: Option<String>,
+    /// It's the window's own project.
+    pub open: bool,
     pub cards: Vec<Card>,
 }
 
@@ -76,12 +79,46 @@ pub(super) fn sections(
             .entry(rank)
             .or_insert_with(|| Section {
                 project: project.cloned(),
+                open: rank == 0,
                 cards: Vec::new(),
             })
             .cards
             .push(card);
     }
     by_rank.into_values().collect()
+}
+
+/// Writes each row's second line: its state, then where it runs, which is the branch when the
+/// project has more than one in use, else the folder. Never the project's name, which the
+/// header says, nor the title again.
+pub(super) fn describe(sections: &mut [Section]) {
+    for section in sections {
+        let name = section.project.as_deref().map(project_name);
+        let mut branches = section
+            .cards
+            .iter()
+            .flatten()
+            .filter_map(|r| r.branch.as_ref());
+        let first = branches.next();
+        let several = first.is_some_and(|f| branches.any(|b| b != f));
+        for row in section.cards.iter_mut().flatten() {
+            let place = row
+                .branch
+                .as_deref()
+                .filter(|_| several)
+                .or_else(|| Some(row.folder.as_str()).filter(|f| Some(*f) != name))
+                .filter(|p| *p != row.title);
+            let number = std::mem::take(&mut row.subtitle);
+            let lead = row
+                .state
+                .or((!number.is_empty()).then_some(number.as_str()));
+            row.subtitle = lead
+                .into_iter()
+                .chain(place)
+                .collect::<Vec<_>>()
+                .join(" · ");
+        }
+    }
 }
 
 /// The list's children: every header, and the cards of the sections not in `collapsed`.

@@ -38,10 +38,10 @@ use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 
 use self::listing::{Homes, Item, Section};
 use self::new_menu::{Picked, ProjectMenu};
-use super::attention::{AgentNews, look_dot, now_secs};
+use super::attention::{AgentNews, badge_look, look_dot, now_secs};
 use super::reorder::DraggedPane;
 use super::{Dir, LivePanels, PaneId, TerminalPanel, open_session_in};
-use crate::agent::Look;
+use crate::agent::{Look, most_urgent};
 
 /// Snapshot of one live terminal pane rendered in [`SessionsSidebar`].
 #[derive(Clone)]
@@ -53,7 +53,13 @@ pub(super) struct SessionEntry {
     pub group_len: usize,
     pub is_popout: bool,
     pub title: String,
+    /// The second line, written once the row's section is known (`listing::describe`).
     pub subtitle: String,
+    /// Working, Needs you, Done or unread output.
+    pub state: Option<&'static str>,
+    /// The pane's folder's name, and its branch where one is known.
+    pub folder: String,
+    pub branch: Option<String>,
     pub agent_name: Option<String>,
     pub avatar: Option<u8>,
     pub look: Option<Look>,
@@ -305,6 +311,7 @@ impl SessionsSidebar {
         let cards = listing::cards(self.all_sessions(cx));
         self.learn_homes(&cards, &projects, cx);
         let mut sections = listing::sections(cards, &projects, open.as_deref(), &self.homes);
+        listing::describe(&mut sections);
         let quiet = sections.len() == 1;
         let query = self.query(cx);
         if !query.is_empty() {
@@ -456,7 +463,8 @@ impl SessionsSidebar {
         if !open {
             self.menu = None;
         } else if self.menu.is_none() {
-            let menu = cx.new(|cx| ProjectMenu::new(window, cx));
+            let open = open_project(window, &self.saved, cx);
+            let menu = cx.new(|cx| ProjectMenu::new(open, window, cx));
             let picked = cx.subscribe_in(&menu, window, |this, _, picked: &Picked, window, cx| {
                 this.menu = None;
                 match picked {
@@ -549,13 +557,9 @@ impl SessionsSidebar {
         let count = rows.clone().count();
         // What a collapsed section would hide.
         let look = collapsed
-            .then(|| {
-                let looks = rows.filter(|r| !r.is_active).filter_map(|r| r.look);
-                looks
-                    .filter(|l| l.is_news())
-                    .max_by_key(|l| *l == Look::Needs)
-            })
+            .then(|| badge_look(most_urgent(rows.map(|r| r.look))))
             .flatten();
+        let open = section.open;
         let group: SharedString = format!("session-project-{at}").into();
         let id = key.clone().unwrap_or_default();
         let toggle = key.clone();
@@ -567,7 +571,7 @@ impl SessionsSidebar {
             .debug_selector(move || format!("session-project-{at}"))
             .group(group.clone())
             .flex_none()
-            .h(t.scaled(28.))
+            .h(t.scaled(30.))
             .mx_1p5()
             .when(at > 0, |d| d.mt_1p5())
             .px_1()
@@ -606,7 +610,7 @@ impl SessionsSidebar {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(t.scaled(12.))
+                    .text_size(rems(0.78125))
                     .font_weight(if quiet { t.medium() } else { t.semibold() })
                     .text_color(if quiet {
                         t.muted_foreground
@@ -626,8 +630,8 @@ impl SessionsSidebar {
                 d.child(
                     div()
                         .flex_none()
-                        .text_size(t.scaled(11.))
-                        .text_color(t.muted_foreground.opacity(0.75))
+                        .text_size(rems(0.6875))
+                        .text_color(t.muted_foreground)
                         .child(count.to_string()),
                 )
             })
@@ -635,8 +639,7 @@ impl SessionsSidebar {
                 d.child(
                     div()
                         .flex_none()
-                        .invisible()
-                        .group_hover(group, |s| s.visible())
+                        .when(!open, |d| d.invisible().group_hover(group, |s| s.visible()))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .child(
                             Button::new(("session-project-new", at))
@@ -677,36 +680,33 @@ impl SessionsSidebar {
         }
         let group = card[0].group_id;
         let folded = !searching && self.folded.contains(&group);
-        let needs = card.iter().any(|e| e.look == Some(Look::Needs));
-        let unread = card.iter().any(|e| e.look == Some(Look::Unread));
-        let first_title = card[0].title.clone();
         let panes = card.len();
-        let rail_rows: Vec<AnyElement> = if folded {
+        // Folded: what's in it, and the most urgent of its states.
+        let first_title = folded.then(|| card[0].title.clone());
+        let look = folded
+            .then(|| badge_look(most_urgent(card.iter().map(|e| e.look))))
+            .flatten();
+        let rows: Vec<AnyElement> = if folded {
             Vec::new()
         } else {
             card.into_iter()
                 .map(|entry| self.render_row(entry, true, sidebar_focused, now, cx))
                 .collect()
         };
-        let toggle = div()
+        let header = h_flex()
             .id(("split-section", group))
-            .pressable(cx)
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .w(px(17.))
+            .debug_selector(move || format!("split-section-{group}"))
+            .h(t.scaled(22.))
             .flex_none()
-            .rounded(px(5.))
-            .text_color(if needs {
-                t.conflict
-            } else if unread {
-                t.primary
-            } else {
-                t.muted_foreground
-            })
+            .min_w_0()
+            .gap_1()
+            .px_1()
+            .rounded(px(6.))
+            .text_size(rems(0.6875))
+            .text_color(t.muted_foreground)
             .when(!searching, |d| {
-                d.hover(|s| s.bg(t.hover))
+                d.pressable(cx)
+                    .hover(|s| s.bg(t.hover))
                     .on_click(cx.listener(move |s, _, _, cx| {
                         if !s.folded.remove(&group) {
                             s.folded.insert(group);
@@ -721,50 +721,39 @@ impl SessionsSidebar {
                         })
                         .build(w, cx)
                     })
+                    .child(
+                        Icon::new(if folded {
+                            IconName::ChevronRight
+                        } else {
+                            IconName::ChevronDown
+                        })
+                        .size(px(12.)),
+                    )
             })
-            .child(
-                Icon::new(if folded {
-                    IconName::ChevronRight
-                } else {
-                    IconName::Columns2
-                })
-                .size(px(13.)),
-            );
-        div()
-            .flex()
+            .child(div().flex_none().child(format!("Split · {panes}")))
+            .when_some(first_title, |d, title| {
+                d.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(t.foreground.opacity(0.9))
+                        .child(single_line(&title)),
+                )
+            })
+            .when_some(look, |d, look| d.child(look_dot(look, cx)));
+        v_flex()
             .flex_none()
             .mx_1p5()
             .my_1()
             .p(px(2.))
-            .gap(px(2.))
+            .gap(px(1.))
             .rounded(px(9.))
             .border_1()
             .border_color(t.border_strong.opacity(0.65))
             .bg(t.foreground.opacity(0.018))
-            .child(toggle)
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .gap(px(2.))
-                    .children(rail_rows)
-                    .when(folded, |d| {
-                        d.child(
-                            h_flex()
-                                .h(t.scaled(32.))
-                                .gap_2()
-                                .px_1()
-                                .child(div().flex_1().min_w_0().truncate().child(first_title))
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .text_size(px(11.))
-                                        .text_color(t.muted_foreground)
-                                        .child(format!("{panes} panes")),
-                                ),
-                        )
-                    }),
-            )
+            .child(header)
+            .children(rows)
             .into_any_element()
     }
 
@@ -837,6 +826,7 @@ impl SessionsSidebar {
         let show_subtitle = !is_renaming
             && !entry.subtitle.trim().is_empty()
             && entry.subtitle.trim() != entry.title.trim();
+        let two_lines = !plain && show_subtitle;
 
         let title_el = match renaming_input {
             Some(input) => div()
@@ -862,7 +852,7 @@ impl SessionsSidebar {
                     div()
                         .min_w_0()
                         .truncate()
-                        .text_size(t.ui_text())
+                        .text_size(rems(0.78125))
                         .when(highlighted || unread_attention, |d| {
                             d.font_weight(t.medium())
                         })
@@ -883,35 +873,36 @@ impl SessionsSidebar {
                 .into_any_element(),
         };
 
-        // One box at the right edge: the age, and the buttons in its place on hover, so they
-        // never cover the title and nothing shifts.
-        let right = (!is_renaming).then(|| {
-            let time = h_flex()
-                .absolute()
-                .inset_0()
-                .items_center()
+        // The age at the right edge; on hover, or under the keys' cursor, the actions float over
+        // the row's end instead, so nothing moves and what they cover is plainly covered.
+        let time = (!is_renaming).then(|| {
+            h_flex()
+                .flex_none()
+                .w(t.scaled(42.))
                 .justify_end()
                 .gap(px(5.))
+                .when(is_kb_selected, |d| d.invisible())
                 .group_hover(row_group.clone(), |s| s.invisible())
                 .child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(rems(0.6875))
                         .text_color(t.muted_foreground.opacity(0.75))
                         .child(time_label),
                 )
                 .when(unread_attention, |d| {
-                    d.child(div().w(px(6.5)).h(px(6.5)).rounded_full().bg(t.primary))
-                });
+                    d.child(div().w(px(6.5)).h(px(6.5)).rounded_full().bg(t.info))
+                })
+        });
+        let actions = (!is_renaming).then(|| {
             let split = target.clone();
             let close = target.clone();
-            let buttons = h_flex()
-                .absolute()
-                .inset_0()
-                .items_center()
-                .justify_end()
+            let chip = h_flex()
                 .gap(px(1.))
-                .invisible()
-                .group_hover(row_group.clone(), |s| s.visible())
+                .p(px(1.))
+                .rounded(px(6.))
+                .border_1()
+                .border_color(t.border)
+                .bg(t.elevated)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(
                     Button::new(("session-split-btn", pane_id))
@@ -919,6 +910,7 @@ impl SessionsSidebar {
                         .xsmall()
                         .icon(IconName::Columns2)
                         .tooltip("Split right")
+                        .debug_selector(move || format!("session-split-{pane_id}"))
                         .on_click(cx.listener(move |_, _, window, cx| {
                             cx.stop_propagation();
                             split.on_panel(window, cx, |p, window, cx| {
@@ -936,18 +928,22 @@ impl SessionsSidebar {
                         } else {
                             "Close session"
                         })
+                        .debug_selector(move || format!("session-close-{pane_id}"))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             cx.stop_propagation();
                             this.close(&close, window, cx);
                         })),
                 );
-            div()
-                .relative()
-                .flex_none()
-                .w(t.scaled(42.))
-                .h(t.scaled(22.))
-                .child(time)
-                .child(buttons)
+            h_flex()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .right(px(3.))
+                .when(!is_kb_selected, |d| {
+                    d.invisible()
+                        .group_hover(row_group.clone(), |s| s.visible())
+                })
+                .child(chip)
         });
 
         let is_popout = entry.is_popout;
@@ -975,11 +971,22 @@ impl SessionsSidebar {
             .items_center()
             .gap_2()
             .map(|d| if in_split_rail { d.px_1p5() } else { d.px_2() })
-            .h(t.scaled(if plain { 32. } else { 44. }))
+            .h(t.scaled(if two_lines { 44. } else { 32. }))
             .flex_none()
             .when(!in_split_rail, |d| d.mx_1p5())
-            .rounded(px(5.))
-            .when(highlighted, |d| d.bg(t.active))
+            .rounded(px(6.))
+            .when(highlighted, |d| {
+                d.bg(t.active).child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(px(5.))
+                        .bottom(px(5.))
+                        .w(px(3.))
+                        .rounded_full()
+                        .bg(primary),
+                )
+            })
             .when(!highlighted, |d| d.hover(|s| s.bg(t.hover)))
             .when(is_kb_selected, |d| d.border_1().border_color(t.ring))
             .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
@@ -1013,11 +1020,10 @@ impl SessionsSidebar {
             .child(
                 div()
                     .flex()
-                    .when(!plain, |d| d.flex_col())
-                    .when(plain, |d| d.items_center().gap_2())
+                    .when(two_lines, |d| d.flex_col().gap(px(1.)))
+                    .when(!two_lines, |d| d.items_center().gap_2())
                     .flex_1()
                     .min_w_0()
-                    .when(!plain, |d| d.gap(px(1.)))
                     .overflow_hidden()
                     .child(title_el)
                     .when(show_subtitle, |d| {
@@ -1025,11 +1031,11 @@ impl SessionsSidebar {
                             div()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(t.scaled(11.5))
+                                .text_size(rems(0.6875))
                                 .text_color(if entry.look == Some(Look::Needs) {
                                     t.conflict
                                 } else if unread_attention {
-                                    t.primary
+                                    t.info
                                 } else {
                                     t.muted_foreground
                                 })
@@ -1037,7 +1043,8 @@ impl SessionsSidebar {
                         )
                     }),
             )
-            .children(right)
+            .children(time)
+            .children(actions)
             .context_menu(move |m, _, _| menu.build(m))
             .into_any_element()
     }
@@ -1311,8 +1318,8 @@ impl Render for SessionsSidebar {
                         div()
                             .pl_1()
                             .flex_1()
-                            .text_size(t.scaled(12.))
-                            .font_weight(t.medium())
+                            .text_size(rems(0.8125))
+                            .font_weight(t.semibold())
                             .child("Sessions"),
                     )
                     .child(
@@ -1488,6 +1495,99 @@ mod tests {
         cx.run_until_parked();
         assert!(entries(&panel, cx).is_empty());
 
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+    }
+
+    /// A row's second line is its state and where it runs, never the project its header names;
+    /// its split button splits that row's pane.
+    #[gpui::test]
+    fn a_row_says_where_it_runs_and_its_buttons_act(cx: &mut gpui::TestAppContext) {
+        let base = gitviber_ui::test_support::config_dir("sidebar-rows");
+        let project = base.canonicalize().unwrap().join("api");
+        let docs = project.join("docs");
+        std::fs::create_dir_all(&docs).unwrap();
+        cx.executor().allow_parking();
+        cx.executor().forbid_parking();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            gitviber_ui::test_support::install_theme(cx);
+            crate::init(cx);
+            cx.set_global(UiState {
+                recent_projects: vec![project.to_string_lossy().into()],
+                ..Default::default()
+            });
+        });
+        let core = Arc::new(gitviber_core::Core::new(Arc::new(|_| {})));
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let panel = cx.new(|cx| {
+                TerminalPanel::new(
+                    core,
+                    project.clone(),
+                    TerminalConfig::default(),
+                    TerminalTheme::dark(),
+                    window,
+                    cx,
+                )
+            });
+            let sidebar = cx.new(|cx| SessionsSidebar::new(window, cx));
+            Host {
+                sidebar,
+                _panel: panel,
+                cached: true,
+            }
+        });
+        let (panel, sidebar) = host.read_with(cx, |h, _| (h._panel.clone(), h.sidebar.clone()));
+        panel.update_in(cx, |p, window, cx| {
+            LivePanels::register(cx.weak_entity(), window.window_handle(), false, cx);
+            p.open_terminal(project.clone(), None, window, cx);
+            p.open_terminal(docs.clone(), None, window, cx);
+        });
+        cx.run_until_parked();
+        let lines = |cx: &mut gpui::VisualTestContext| {
+            sidebar.update_in(cx, |s, window, cx| {
+                s.visible_sessions(window, cx)
+                    .into_iter()
+                    .map(|r| r.subtitle)
+                    .collect::<Vec<_>>()
+            })
+        };
+        // The second row's title is its folder already, so the line doesn't say it again.
+        assert_eq!(lines(cx), ["Terminal 1", "Terminal 2"]);
+        let ids: Vec<PaneId> = entries(&panel, cx).iter().map(|r| r.pane_id).collect();
+        panel.update(cx, |p, cx| {
+            p.panes.get_mut(&ids[1]).unwrap().agent = Some(crate::agent::PaneAgent {
+                name: "Claude Code".into(),
+                command: None,
+                session: None,
+                cwd: None,
+                state: Some(crate::agent::AgentState::Waiting),
+            });
+            cx.notify();
+        });
+        assert_eq!(lines(cx), ["Terminal 1", "Needs you · docs"]);
+
+        // Hover, then the buttons over the row's end.
+        let press = |what: String, cx: &mut gpui::VisualTestContext| {
+            let row: &'static str = format!("session-row-{}", ids[0]).leak();
+            let row = cx.debug_bounds(row).expect("the row").center();
+            cx.simulate_mouse_move(row, None, gpui::Modifiers::none());
+            draw(cx);
+            let button = cx.debug_bounds(what.leak()).expect("the button").center();
+            cx.simulate_mouse_move(button, None, gpui::Modifiers::none());
+            draw(cx);
+            cx.simulate_click(button, gpui::Modifiers::none());
+            draw(cx);
+        };
+        let panes = |cx: &mut gpui::VisualTestContext| entries(&panel, cx).len();
+        draw(cx);
+        press(format!("session-split-{}", ids[0]), cx);
+        assert_eq!(panes(cx), 3, "split right");
+        press(format!("session-close-{}", ids[0]), cx);
+        cx.run_until_parked();
+        assert_eq!(panes(cx), 2, "closed");
+
+        panel.update(cx, |p, cx| p.close_all(cx));
         cx.update(|window, _| window.remove_window());
         cx.run_until_parked();
     }

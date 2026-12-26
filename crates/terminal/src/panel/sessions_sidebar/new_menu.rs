@@ -1,5 +1,5 @@
-//! "New session in…": the saved projects, as the top bar picker arranges them, filtered when
-//! there are many.
+//! "New session in…": the open project, then the saved ones as the top bar picker arranges
+//! them, filtered when there are many.
 
 use gitviber_ui::memory::Live;
 use gitviber_ui::projects::{Line, Section, project_name};
@@ -16,7 +16,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{Icon, Sizable as _, h_flex, v_flex};
 
 /// More saved projects than this and the list gets a filter.
-const FILTER_ABOVE: usize = 8;
+const FILTER_ABOVE: usize = 10;
 const LIST_MAX: f32 = 320.;
 
 /// What the menu asks of the sidebar.
@@ -26,6 +26,8 @@ pub(super) enum Picked {
 }
 
 pub(super) struct ProjectMenu {
+    /// The window's project, listed first.
+    open: Option<String>,
     query: Entity<InputState>,
     filtering: bool,
     /// Which project row the keys are on.
@@ -39,7 +41,7 @@ pub(super) struct ProjectMenu {
 impl EventEmitter<Picked> for ProjectMenu {}
 
 impl ProjectMenu {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(open: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Filter projects…"));
         let filtering = cx
             .try_global::<UiState>()
@@ -57,6 +59,7 @@ impl ProjectMenu {
             cx.observe_global::<UiState>(|_, cx| cx.notify()),
         ];
         Self {
+            open,
             query,
             filtering,
             hot: 0,
@@ -69,9 +72,10 @@ impl ProjectMenu {
 
     fn lines(&self, cx: &App) -> Vec<Line> {
         let query = self.query.read(cx).value().to_string();
-        cx.try_global::<UiState>().map_or_else(Vec::new, |s| {
+        let lines = cx.try_global::<UiState>().map_or_else(Vec::new, |s| {
             s.project_org.layout(&s.recent_projects, &query, true)
-        })
+        });
+        open_first(lines, self.open.as_deref())
     }
 
     fn paths(lines: &[Line]) -> Vec<&String> {
@@ -120,6 +124,25 @@ impl ProjectMenu {
         }
         cx.stop_propagation();
     }
+}
+
+/// The open project's line moved to the top, and headings left with nothing under them dropped.
+fn open_first(mut lines: Vec<Line>, open: Option<&str>) -> Vec<Line> {
+    let own = |l: &Line| matches!(l, Line::Project { path, .. } if Some(path.as_str()) == open);
+    let Some(at) = lines.iter().position(own) else {
+        return lines;
+    };
+    let first = lines.remove(at);
+    let mut out = vec![first];
+    let mut rest = lines.into_iter().peekable();
+    while let Some(line) = rest.next() {
+        let heading = !matches!(line, Line::Project { .. });
+        if heading && !matches!(rest.peek(), Some(Line::Project { .. })) {
+            continue;
+        }
+        out.push(line);
+    }
+    out
 }
 
 impl Focusable for ProjectMenu {
@@ -221,5 +244,44 @@ impl Render for ProjectMenu {
                 d.child(div().p_1().child(Input::new(&self.query).small()))
             })
             .child(list)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gitviber_ui::projects::{ProjectFolder, ProjectOrg};
+
+    use super::*;
+
+    #[test]
+    fn the_open_project_leads_and_emptied_headings_go() {
+        let recent = ["/a", "/b", "/c"].map(String::from);
+        let org = ProjectOrg {
+            pinned: vec!["/b".into()],
+            folders: vec![ProjectFolder {
+                id: 1,
+                name: "work".into(),
+                collapsed: false,
+                projects: vec!["/c".into()],
+            }],
+            ..Default::default()
+        };
+        let shown = |open| {
+            open_first(org.layout(&recent, "", true), open)
+                .iter()
+                .map(|line| match line {
+                    Line::Header(Section::Pinned) => "Pinned".to_string(),
+                    Line::Header(Section::Projects) => "Projects".into(),
+                    Line::Folder { name, .. } => name.clone(),
+                    Line::Project { path, .. } => path.clone(),
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            shown(None),
+            ["Pinned", "/b", "work", "/c", "Projects", "/a"]
+        );
+        assert_eq!(shown(Some("/c")), ["/c", "Pinned", "/b", "Projects", "/a"]);
+        assert_eq!(shown(Some("/a")), ["/a", "Pinned", "/b", "work", "/c"]);
     }
 }
