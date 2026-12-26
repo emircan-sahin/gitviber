@@ -783,6 +783,13 @@ impl Options {
     }
 }
 
+/// Draft a reusable role from the user's brief without attaching repository data.
+pub fn draft_skill(command: &str, brief: &str) -> Result<String, String> {
+    ask(&std::env::temp_dir(), command,
+        "Write only the body of a reusable agent skill in the language of the brief. Address the agent directly. Include purpose, concrete steps, constraints, clarification rules and expected output. Preserve the user's intent. No front matter, wrapping fences or commentary. Do not execute the task or use tools. Brief:",
+        brief, &AtomicBool::new(false), &Options::new(TIMEOUT,None))
+}
+
 /// Runs the template with the prompt and the diff, returning what it printed. Stops on `cancel`
 /// or after the timeout, killing the command and anything it started.
 fn ask(

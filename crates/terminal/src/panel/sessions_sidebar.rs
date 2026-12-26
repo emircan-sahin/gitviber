@@ -5,6 +5,8 @@
 //! reorders, merges, renames, and agent state changes always reflect immediately without manual
 //! broadcast calls.
 
+mod skills;
+pub(super) use skills::DraggedSkill;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
@@ -55,6 +57,8 @@ struct SidebarRename {
 
 /// Calm, airy, Grokbot-inspired Sessions list mounted inside the left sidebar.
 pub struct SessionsSidebar {
+    folded: HashSet<u64>,
+    studio: skills::Studio,
     search: Entity<InputState>,
     rename: Option<SidebarRename>,
     /// Keyboard cursor inside the list (shown only while the sidebar itself has focus).
@@ -89,6 +93,8 @@ impl SessionsSidebar {
             }
         });
         let mut this = Self {
+            folded: HashSet::new(),
+            studio: Default::default(),
             search,
             rename: None,
             selected: None,
@@ -107,6 +113,7 @@ impl SessionsSidebar {
             ],
             _live: Live::new("SessionsSidebar"),
         };
+        this.load_skills(cx);
         this.reconcile_panel_subs(cx);
         this
     }
@@ -163,6 +170,13 @@ impl SessionsSidebar {
         out
     }
 
+    fn visible_sessions(&self, cx: &App) -> Vec<SessionEntry> {
+        let mut rows = self.all_sessions(cx);
+        if self.search.read(cx).value().trim().is_empty() {
+            rows.retain(|r| r.group_len < 2 || !self.folded.contains(&r.group_id));
+        }
+        rows
+    }
     fn avatar_index(entry: &SessionEntry) -> usize {
         entry
             .avatar
@@ -276,7 +290,7 @@ impl SessionsSidebar {
         if !self.focus.is_focused(window) || e.keystroke.modifiers.modified() {
             return;
         }
-        let entries = self.all_sessions(cx);
+        let entries = self.visible_sessions(cx);
         if entries.is_empty() {
             return;
         }
@@ -423,7 +437,7 @@ impl SessionsSidebar {
                     div()
                         .min_w_0()
                         .truncate()
-                        .text_size(rems(0.8125))
+                        .text_size(px(13.))
                         .font_weight(if highlighted || unread_attention {
                             t.semibold()
                         } else {
@@ -598,9 +612,16 @@ impl Focusable for SessionsSidebar {
 impl Render for SessionsSidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.app_theme().clone();
+        if let Some(editor) = self.editor_view(cx) {
+            return editor;
+        }
         let entries = self.all_sessions(cx);
         let now = now_secs();
         let has_query = !self.search.read(cx).value().trim().is_empty();
+        if !has_query {
+            self.folded
+                .retain(|id| entries.iter().any(|r| r.group_id == *id && r.group_len > 1));
+        }
         let sidebar_focused = self.focus.is_focused(window);
 
         let body: AnyElement = if entries.is_empty() {
@@ -678,7 +699,9 @@ impl Render for SessionsSidebar {
                     end += 1;
                 }
                 if end - i >= 2 {
-                    let rail_rows: Vec<AnyElement> = entries[i..end]
+                    let group = entries[i].group_id;
+                    let folded = !has_query && self.folded.contains(&group);
+                    let rail_rows: Vec<AnyElement> = entries[i..if folded { i } else { end }]
                         .iter()
                         .enumerate()
                         .map(|(offset, entry)| {
@@ -697,22 +720,48 @@ impl Render for SessionsSidebar {
                             .mx_1p5()
                             .my(px(2.))
                             .p(px(3.))
-                            .rounded(px(10.))
-                            .border_1()
+                            .ml_3()
+                            .pl_2()
+                            .border_l_1()
                             .border_color(t.border)
                             .flex()
                             .flex_col()
                             .gap(px(1.))
                             .child(
                                 h_flex()
+                                    .id(("split-section", group))
+                                    .pressable(cx)
+                                    .rounded(px(6.))
+                                    .hover(|s| s.bg(t.hover))
+                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                        if has_query {
+                                            return;
+                                        }
+                                        if !s.folded.remove(&group) {
+                                            s.folded.insert(group);
+                                        }
+                                        cx.notify();
+                                    }))
                                     .px_2()
                                     .py_1()
                                     .gap_1p5()
                                     .text_size(px(11.))
                                     .font_weight(t.medium())
                                     .text_color(t.muted_foreground)
-                                    .child(Icon::new(IconName::Columns2).size(px(12.)))
-                                    .child(format!("Split · {} panes", entries[i].group_len)),
+                                    .child(
+                                        Icon::new(if has_query {
+                                            IconName::Columns2
+                                        } else if folded {
+                                            IconName::ChevronRight
+                                        } else {
+                                            IconName::ChevronDown
+                                        })
+                                        .size(px(12.)),
+                                    )
+                                    .child(format!("Split · {} panes", entries[i].group_len))
+                                    .when(folded, |d| {
+                                        d.child(div().truncate().child(entries[i].title.clone()))
+                                    }),
                             )
                             .children(rail_rows)
                             .into_any_element(),
@@ -755,7 +804,7 @@ impl Render for SessionsSidebar {
                 {
                     return;
                 }
-                let entries = this.all_sessions(cx);
+                let entries = this.visible_sessions(cx);
                 let target = this
                     .selected
                     .and_then(|pid| entries.iter().find(|r| r.pane_id == pid))
@@ -765,6 +814,17 @@ impl Render for SessionsSidebar {
                     this.start_rename(row.panel, row.pane_id, row.title, window, cx);
                 }
             }))
+            .child(self.agent_section(cx))
+            .child(
+                div()
+                    .px_3()
+                    .pt_2()
+                    .pb_1()
+                    .text_size(px(12.))
+                    .font_weight(t.semibold())
+                    .text_color(t.muted_foreground)
+                    .child("Sessions"),
+            )
             .child(
                 h_flex()
                     .flex_none()
@@ -826,6 +886,7 @@ impl Render for SessionsSidebar {
                     ),
             )
             .child(body)
+            .into_any_element()
     }
 }
 

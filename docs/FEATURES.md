@@ -209,12 +209,21 @@ reading.
   panes first (highlighting the target pane in place) and crosses into the adjacent terminal tab at
   the split edge with a peek card (while stepping aside for mouse-mode / fullscreen TUIs); configure
   direction (`Natural`, `Reversed`, or `Off`) in `Settings → Terminal → Panes`.
+- **Custom agents.** In Sessions → Agents → **+**, choose a portrait and model, name the skill
+  (for example, `translator`) and write instructions. **Rewrite with model** sends your brief
+  to the selected local CLI and puts its response back in the editor. Review it before saving.
+  GitViber stores each skill under `agents/<name>/SKILL.md` in its configuration directory.
+  Click a portrait to start a new session. Drag it into a pane to paste the skill path without submitting.
+  **Global skill** links the folder into `~/.agents/skills` and `~/.claude/skills` on save.
+  Existing skills are never replaced. Turn it off and save to unlink it. In recognized sessions,
+  global skills drop as `/translator` (Claude Code or Antigravity) or `$translator` (Codex).
+  Start a fresh session if the CLI has not picked up the change.
 - **Sessions sidebar (`Git | Sessions`).** Switch the left sidebar to **Sessions** (`⌃5` in
   classic, or click **Sessions** at the top of the left sidebar; plain non-git folders default to
   it) to see every live terminal and running agent across windows with search, live status dots,
   timestamps, and bidirectional inline rename synced with terminal tabs.
   Use **+ New** beside search to start a session. Terminal 2.1 is the first pane of
-  the second tab. Split panes share a frame, and the blue dot flags sessions that
+  the second tab. Split panes nest under a collapsible heading, and the blue dot flags sessions that
   need attention or have unread activity.
 - **Voice dictation (`Settings → Voice`).** Opt-in macOS & Linux voice dictation powered by your
   own Gemini API key (`gemini-transcribe-live-1` live streaming or Gemini 2.5 Flash / Pro batch).

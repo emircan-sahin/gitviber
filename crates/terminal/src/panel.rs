@@ -3980,6 +3980,21 @@ impl TerminalPanel {
                 let swipe_preview = self.render_pane_swipe_overlay(pane_id, cx);
                 v_flex()
                     .id(("pane-node", pane_id))
+                    .drag_over::<sessions_sidebar::DraggedSkill>({
+                        let color = t.primary;
+                        move |s, _, _, _| s.border_1().border_color(color)
+                    })
+                    .on_drop(cx.listener(
+                        move |this, skill: &sessions_sidebar::DraggedSkill, window, cx| {
+                            if let Some(slot) = this.panes.get(&pane_id) {
+                                let tag =
+                                    skill.mention(slot.agent.as_ref().map(|a| a.name.as_str()));
+                                slot.view.update(cx, |p, cx| p.paste_text(tag, window, cx));
+                                this.reveal_pane(pane_id, window, cx);
+                                cx.stop_propagation();
+                            }
+                        },
+                    ))
                     .size_full()
                     .min_w_0()
                     .min_h_0()
