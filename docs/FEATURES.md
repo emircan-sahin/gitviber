@@ -222,6 +222,8 @@ reading.
   GitViber stores each skill under `agents/<name>/SKILL.md` in its configuration directory.
   Click a portrait to write a task. **Run task** sends the role and task to the CLI without a repository
   attachment. Copy the latest answer or open a separate interactive terminal with the role.
+  **Back** keeps up to eight recent nonempty task drafts in that sidebar's memory. Reopening
+  the same agent restores its draft. Clear the text before going back to discard it.
   New agents follow Guided Review’s provider, model and effort, falling back to Commit Messages.
   Choose a provider to override those settings. A blank model follows its global model.
   **Test it** sends a live request using the current draft. With a scheduled task it runs that task once.
@@ -242,6 +244,8 @@ reading.
   classic, or click **Sessions** at the top of the left sidebar; plain non-git folders default to
   it) to see every live terminal and running agent across windows with search, live status dots,
   timestamps, and bidirectional inline rename synced with terminal tabs.
+  In search, Enter opens the first match. Escape clears the filter and returns keyboard focus
+  to the session list. Changing the filter resets the selection and scroll position.
   Use **+** beside the search icon to start a session. Terminal 2.1 is the first pane of
   the second tab. Split panes share a frame with a collapse control, and the blue dot flags sessions that
   need attention or have unread activity.
@@ -273,6 +277,8 @@ reading.
   and a folder outside it shows in the file manager. A bare name under a line that names its folder
   (`- p4.png` after `…/onb-c/ içinde:`) opens from that folder, and a path with spaces (a macOS
   screenshot, `~/Desktop/Ekran Resmi 2026-10-15 18.34.46.png`) is one link.
+- Terminal links recognize Unicode file names and HTTP links with query parameters split across
+  two lines. Local addresses such as `localhost:3000` and `127.0.0.1:5173/app` work without a scheme.
 - A link to a page on this machine (`localhost:3000`) opens in a browser tab, any other in your
   system browser—or change the default for all terminal links in `Settings → Browser → Open terminal links in` (`Local in app`, `Built-in`, or `External`).
 - A commit's SHA opens it in a tab and selects it in History. `#123` or a link to one of the repo's

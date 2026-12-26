@@ -15,10 +15,15 @@ on GitHub are its section below.
 
 ### Changed
 
+- **Agent tasks** keep the last eight nonempty drafts in memory per sidebar when you go back. Reopen an agent to continue writing.
+- **Session search** opens the first match with Enter and clears the filter with Escape.
 - **Sessions sidebar.** Split terminals now share a collapsible frame, terminal numbers follow tab and pane order, and **+** sits beside the search icon. Only unread sessions and those needing input get an extra attention dot.
 
 ### Fixed
 
+- **Terminal links** now recognize Unicode filenames and local addresses like `localhost:3000`, and keep query parameters when a web address wraps onto an indented line. In #166.
+- **Terminal recovery** keeps answering color notification queries after the emulator resets. In #166.
+- **Session search** resets the scroll position and keyboard selection when you change the filter.
 - **Live dictation** now applies spoken corrections without repeating earlier sentences in the preview or the terminal.
 - **Voice dictation** offers the transcript for copying if the original terminal is no longer active, so a late response cannot go to another session.
 - **Sessions** keeps keyboard selection in view across grouped splits and shows the correct scheduling label while an agent runs.
