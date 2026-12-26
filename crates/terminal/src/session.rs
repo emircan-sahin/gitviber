@@ -362,7 +362,7 @@ impl Emu {
             self.scanner = Scanner::default();
             self.skipping = false;
             self.graphics.reset();
-            self.parser = crate::vt::Parser::new();
+            self.parser.renew();
             self.parser.advance(&mut self.term, b"\x1bc");
         }
     }
@@ -1411,6 +1411,8 @@ mod tests {
     #[test]
     fn a_panic_in_the_emulator_starts_the_terminal_over() {
         let outbox = Arc::new(Outbox::default());
+        let (tx, rx) = channel();
+        *outbox.io.lock().unwrap() = Some(tx);
         let mut emu = Emu::new(20, 5, test_config(), outbox);
         emu.feed(b"before\x1b[?1049h\x1b[?2026hframe");
         emu.or_reset(|_| panic!("an emulator bug"));
@@ -1418,6 +1420,8 @@ mod tests {
         assert!(!emu.mode().contains(TermMode::ALT_SCREEN));
         emu.feed(b"after");
         assert_eq!(screen(&emu), "after\n\n\n\n");
+        emu.feed(b"\x1b[?2031$p");
+        assert!(writes(&rx).iter().any(|r| r == "\x1b[?2031;2$y"));
     }
 
     #[test]

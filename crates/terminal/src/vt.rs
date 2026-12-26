@@ -48,6 +48,7 @@ struct Tracked {
 const SCHEME_NOTIFY: PrivateMode = PrivateMode::Unknown(2031);
 
 impl Parser {
+    #[cfg(test)]
     pub fn new() -> Self {
         Self::default()
     }
