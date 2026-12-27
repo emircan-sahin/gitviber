@@ -186,7 +186,8 @@ with Copy as Prompt and Send to Terminal.
 ### Reviewing pull requests
 
 Pull requests open in the same diff viewer. Read one commit by commit: pick a commit, or a run of
-them, to see only what they changed. See why a check failed and copy it for the agent (GitHub).
+them, to see only what they changed. Commits are listed newest first, as in History; `←` `→` step to
+the older or newer one. See why a check failed and copy it for the agent (GitHub).
 `C` on selected lines writes a line comment.
 
 Long lists on the page (the commits, Files changed, a check's log) scroll on their own, and grow to

@@ -729,7 +729,7 @@ impl PullView {
     }
 
     /// Where the commits list's keys are: the row last landed on, else the picked end, else the
-    /// first.
+    /// top one, the newest.
     fn commit_at(&self) -> Option<usize> {
         let commits = self.commits();
         let find = |sha: &str| commits.iter().position(|c| c.sha == sha);
@@ -737,7 +737,7 @@ impl PullView {
             .as_deref()
             .and_then(find)
             .or_else(|| self.pick.as_ref().and_then(|p| find(&p.to)))
-            .or((!commits.is_empty()).then_some(0))
+            .or(commits.len().checked_sub(1))
     }
 
     /// ↑/↓, Home/End, PgUp/PgDn land on a commit as a click does (its changes alone), Space
@@ -755,9 +755,10 @@ impl PullView {
         let key = ev.keystroke.key.as_str();
         let sha = |this: &Self, i: usize| this.commits()[i].sha.clone();
         if m.shift {
+            // The row above is the newer commit.
             let to = match key {
-                "up" => at.checked_sub(1),
-                "down" => (at + 1 < n).then_some(at + 1),
+                "up" => (at + 1 < n).then_some(at + 1),
+                "down" => at.checked_sub(1),
                 _ => return,
             };
             cx.stop_propagation();
@@ -777,9 +778,12 @@ impl PullView {
             "escape" if self.pick.is_some() => self.set_pick(None, cx),
             "space" => self.click_commit(sha(self, at), false, cx),
             _ => {
-                let Some(to) = list_step(&ev.keystroke, Some(at), n, Ends::Stop, false) else {
+                // The keys move by row, and the rows run newest first.
+                let row = n - 1 - at;
+                let Some(row) = list_step(&ev.keystroke, Some(row), n, Ends::Stop, false) else {
                     return;
                 };
+                let to = n - 1 - row;
                 if to != at || self.pick.is_none() {
                     self.commits_to = Some(to);
                     self.click_commit(sha(self, to), false, cx);
@@ -2164,7 +2168,7 @@ impl PullView {
             }
         };
         let (mut y, mut unmeasured) = (px(0.), false);
-        for (n, (day, range)) in by_day(commits).into_iter().enumerate() {
+        for (n, (day, range)) in by_day(commits).into_iter().enumerate().rev() {
             if keep == Some(CommitLine::Day(n)) || shown(y, day_height) {
                 flush(&mut rows, &mut gap);
                 rows.push(
@@ -2191,7 +2195,7 @@ impl PullView {
                 gap += day_height;
             }
             y += day_height;
-            for ix in range {
+            for ix in range.rev() {
                 let c = &commits[ix];
                 let open = self.open_bodies.contains(&c.sha);
                 let h = if open {
@@ -2293,6 +2297,7 @@ impl PullView {
         let weak = cx.weak_entity();
         let row = div()
             .id(("commit", ix))
+            .debug_selector(move || format!("pull-commit-{ix}"))
             .relative()
             .flex()
             .items_center()
@@ -2548,7 +2553,7 @@ impl PullView {
                             .ghost()
                             .xsmall()
                             .icon(IconName::ChevronLeft)
-                            .tooltip("Previous commit (←)")
+                            .tooltip("Older commit (←)")
                             .disabled(!can(-1))
                             .on_click(cx.listener(|this, _, _, cx| this.step(-1, cx))),
                     )
@@ -2557,7 +2562,7 @@ impl PullView {
                             .ghost()
                             .xsmall()
                             .icon(IconName::ChevronRight)
-                            .tooltip("Next commit (→)")
+                            .tooltip("Newer commit (→)")
                             .disabled(!can(1))
                             .on_click(cx.listener(|this, _, _, cx| this.step(1, cx))),
                     )
@@ -2814,9 +2819,9 @@ impl FindHost for PullView {
                 parts.text(("latest", 0), &latest(commits.len(), total));
             }
             let days = by_day(commits);
-            for (n, (day, range)) in days.into_iter().enumerate() {
+            for (n, (day, range)) in days.into_iter().enumerate().rev() {
                 parts.text(("day", n), &commits_on(&day));
-                for ix in range {
+                for ix in range.rev() {
                     let c = &commits[ix];
                     parts.text(("subject", ix), &c.subject);
                     parts.text(("commit-author", ix), &c.author_name);
@@ -3263,7 +3268,8 @@ impl Render for PullView {
                 if m.alt || m.platform || m.control || m.shift || this.pick.is_none() {
                     return;
                 }
-                // ←/→ step through the commits while Files changed shows one; Esc shows them all.
+                // ←/→ step to the older or newer commit while Files changed shows one; Esc shows
+                // them all.
                 match ev.keystroke.key.as_str() {
                     "left" => this.step(-1, cx),
                     "right" => this.step(1, cx),
@@ -3512,8 +3518,8 @@ mod tests {
             assert!(v.page.bounds_for_item(300).is_none());
             assert!(commit_children(v) < 60, "{} children", commit_children(v));
         });
-        // End in the commits list: the last commit is drawn and scrolled to, the gaps above it
-        // as tall as the rows they stand for.
+        // End in the commits list: the last row, the oldest commit, is drawn and scrolled to, the
+        // gaps above it as tall as the rows they stand for.
         let focus = view.read_with(cx, |v, _| v.commits_focus.clone());
         cx.update(|window, cx| focus.focus(window, cx));
         cx.simulate_keystrokes("end");
@@ -3525,7 +3531,7 @@ mod tests {
                 at < px(0.) && (at + max).abs() < px(1.),
                 "{at:?} of {max:?}"
             );
-            assert_eq!(v.commit_cursor, Some(format!("{:040}", 249)));
+            assert_eq!(v.commit_cursor, Some(format!("{:040}", 0)));
             assert!(commit_children(v) < 60);
         });
         // The end of the page: the last comment is drawn there.
@@ -3847,6 +3853,87 @@ mod tests {
         let (files, commits) = lists(400., cx);
         assert!((files - row * 14.).abs() < px(1.), "{files:?}");
         assert!((commits - row * 14.).abs() < px(1.), "{commits:?}");
+    }
+
+    /// Four commits in a line, two on each of two days, oldest first as GitHub sends them.
+    fn open_two_days(cx: &mut TestAppContext) -> (Entity<PullView>, &mut VisualTestContext) {
+        let (view, cx) = open_page(cx);
+        view.update(cx, |v, cx| {
+            fill(v);
+            let all = (0..4)
+                .map(|i| {
+                    let mut c = commit(i, &format!("commit {i}"), "");
+                    c.committed_at += if i < 2 { 0 } else { 3 * 86_400 };
+                    c.parents = vec![format!("{:040}", i.wrapping_sub(1))];
+                    c
+                })
+                .collect();
+            Arc::get_mut(v.files.as_mut().unwrap()).unwrap().commits = all;
+            cx.notify();
+        });
+        draw(cx);
+        draw(cx);
+        (view, cx)
+    }
+
+    #[gpui_kit::test]
+    fn the_newest_commit_is_drawn_on_top(cx: &mut TestAppContext) {
+        let (_, cx) = open_two_days(cx);
+        let mut top = |ix: usize| {
+            cx.debug_bounds(
+                [
+                    "pull-commit-0",
+                    "pull-commit-1",
+                    "pull-commit-2",
+                    "pull-commit-3",
+                ][ix],
+            )
+            .expect("drawn")
+            .top()
+        };
+        let tops = [top(0), top(1), top(2), top(3)];
+        assert!(
+            tops[3] < tops[2] && tops[2] < tops[1] && tops[1] < tops[0],
+            "{tops:?}"
+        );
+        // A day's line stands between the two days, not within one.
+        assert!(tops[1] - tops[2] > tops[2] - tops[3] + px(10.), "{tops:?}");
+    }
+
+    #[gpui_kit::test]
+    fn down_from_the_newest_commit_goes_to_the_one_before_it(cx: &mut TestAppContext) {
+        let (view, cx) = open_two_days(cx);
+        let focus = view.read_with(cx, |v, _| v.commits_focus.clone());
+        cx.update(|window, cx| focus.focus(window, cx));
+        draw(cx);
+        let at = |cx: &mut VisualTestContext| view.read_with(cx, |v, _| v.commit_at());
+        assert_eq!(at(cx), Some(3), "the top row");
+        cx.simulate_keystrokes("down");
+        assert_eq!(at(cx), Some(2));
+        cx.simulate_keystrokes("end");
+        assert_eq!(at(cx), Some(0));
+        cx.simulate_keystrokes("home");
+        assert_eq!(at(cx), Some(3));
+    }
+
+    #[gpui_kit::test]
+    fn shift_down_widens_a_pick_into_the_day_below(cx: &mut TestAppContext) {
+        let (view, cx) = open_two_days(cx);
+        let focus = view.read_with(cx, |v, _| v.commits_focus.clone());
+        cx.update(|window, cx| focus.focus(window, cx));
+        draw(cx);
+        let picked = |cx: &mut VisualTestContext| {
+            view.read_with(cx, |v, _| {
+                let (range, _) = v.picked().expect("picked");
+                (range.clone(), pick_label(&v.commits()[range]))
+            })
+        };
+        // The newest, then one down within its day and one across into the day before.
+        cx.simulate_keystrokes("space shift-down shift-down");
+        // Named older to newer, as before.
+        assert_eq!(picked(cx), (1..4, "0000001–0000003".into()));
+        cx.simulate_keystrokes("shift-up");
+        assert_eq!(picked(cx), (2..4, "0000002–0000003".into()));
     }
 
     #[gpui_kit::test]

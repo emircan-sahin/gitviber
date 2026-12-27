@@ -1,5 +1,5 @@
-//! A PR's commits as its page lists them (by day, oldest first), and which of them Files changed
-//! is narrowed to.
+//! A PR's commits, oldest first as GitHub hands them over, and which of them Files changed is
+//! narrowed to. The page draws them the other way round, newest on top.
 
 use gitviber_core::git::Commit;
 
@@ -71,7 +71,7 @@ pub fn commit_day(c: &Commit) -> String {
     }
 }
 
-/// Runs of commits that landed on the branch the same day, in the list's order: (day, indexes).
+/// Runs of commits that landed on the branch the same day, in the given order: (day, indexes).
 pub fn by_day(commits: &[Commit]) -> Vec<(String, std::ops::Range<usize>)> {
     let mut days: Vec<(String, std::ops::Range<usize>)> = Vec::new();
     for (i, c) in commits.iter().enumerate() {

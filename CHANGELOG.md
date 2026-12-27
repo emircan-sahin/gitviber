@@ -17,6 +17,7 @@ on GitHub are its section below.
 
 ### Changed
 
+- **A pull request's commits** are listed newest first, as History is. The keys follow what you see, and `←` and `→` still mean older and newer.
 - **Voice settings**: Save also tests the key, hints are in plain words, and every language can be picked by hand, not only five.
 - **The agent list** takes up to 40% of the sidebar, so more agents show at once.
 - **Words**: "Open Project…" everywhere, "Discard all…" for the button that discards every change, and clearer notes on conflicts.
