@@ -732,16 +732,16 @@ pub fn config_from(s: &Settings, t: &AppTheme) -> TerminalConfig {
     }
 }
 
-/// Contrast the light colors keep while they stand in for a picked (dark) palette: programs set
-/// up for that one print near-white text.
-const STAND_IN_CONTRAST: f32 = 3.0;
+/// Contrast text keeps at least while the app is light: programs set up for a dark terminal print
+/// near-white text.
+const LIGHT_CONTRAST: f32 = 3.0;
 
 /// The terminal's colors from Settings and the app's theme: the picked palette in a dark app,
 /// otherwise the app's surfaces and ANSI set.
 pub fn theme_from(s: &Settings, t: &AppTheme) -> TerminalTheme {
     let picked = preset_palette(s.terminal_theme.as_str());
     // Every palette on offer is a dark one, so a light app keeps its own colors.
-    let stands_in = picked.is_some() && !t.dark;
+    let light_app = !t.dark;
     let (background, foreground, cursor, cursor_text, selection, selection_text, ansi) =
         match picked.filter(|_| t.dark) {
             Some(p) => {
@@ -791,11 +791,11 @@ pub fn theme_from(s: &Settings, t: &AppTheme) -> TerminalTheme {
         destructive: t.destructive,
         find_match: t.find_match,
         find_current: t.find_current,
-        minimum_contrast: match stands_in {
-            true => s.terminal_minimum_contrast.max(STAND_IN_CONTRAST),
+        minimum_contrast: match light_app {
+            true => s.terminal_minimum_contrast.max(LIGHT_CONTRAST),
             false => s.terminal_minimum_contrast,
         },
-        stands_in,
+        light_app,
     }
 }
 
@@ -5528,7 +5528,7 @@ mod tests {
             (p.selection, p.selection_text, p.ansi)
         );
         assert_eq!(term.minimum_contrast, 1.);
-        assert!(!term.stands_in);
+        assert!(!term.light_app);
         assert!(app.dark);
 
         // Light: the app's colors, as if it were followed, with a floor under the contrast.
@@ -5537,13 +5537,17 @@ mod tests {
         assert_eq!(term.foreground, app.foreground);
         assert_eq!(term.ansi, ansi_colors(app.id.as_str(), false));
         assert_eq!(term.minimum_contrast, 3.);
-        assert!(term.stands_in);
+        assert!(term.light_app);
         assert_eq!(colors(true, gruber, 4.5, cx).0.minimum_contrast, 4.5);
-        // Following the app was asked for: nothing stands in, so no floor.
+        // Following the app, a light one is as readable.
         let (followed, _) = colors(true, TerminalColorTheme::App, 1., cx);
-        assert_eq!(followed.minimum_contrast, 1.);
-        assert!(!followed.stands_in);
+        assert_eq!(followed.minimum_contrast, 3.);
+        assert!(followed.light_app);
         assert_eq!(followed.background, term.background);
+        // A dark one that follows gets no floor.
+        let (followed, _) = colors(false, TerminalColorTheme::App, 1., cx);
+        assert_eq!(followed.minimum_contrast, 1.);
+        assert!(!followed.light_app);
     }
 
     /// Open terminals follow the app at once, and a program that asked (mode 2031) is told once.

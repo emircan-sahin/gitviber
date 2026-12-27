@@ -97,10 +97,12 @@ can handle mouse events themselves.
 Choose Follow app theme, Gruber Darker, Tokyo Night, Catppuccin Mocha, Nord, Rosé Pine or
 Solarized Dark. These palettes are dark, so a picked one holds while the app is dark; while the app
 is light the terminal takes the app's light colours, in open terminals too, and programs that ask
-are told. Text is then kept at a contrast of at least 3:1 against its background, since programs set
-up for a dark terminal print near-white text; a higher **Minimum contrast** of your own wins. Greys
-that would all but vanish (under 1.7:1) swap lightness first, so white text comes out near black and
-light grey dark grey.
+are told. In a light app, with **Follow app theme** too, text is kept at a contrast of at least 3:1
+against its background, since programs set up for a dark terminal print near-white text; a higher
+**Minimum contrast** of your own wins. Greys that would all but vanish on a light background (under
+1.7:1) swap lightness first, so white text comes out near black and light grey dark grey. On a dark
+background a program draws itself, only the terminal's own default text swaps (under 3:1); the
+program's greys there get the 3:1 minimum and stay faint.
 **Brighten bold text** and **Minimum contrast** are off by default.
 
 ### Knowing when an agent needs you

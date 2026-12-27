@@ -136,9 +136,8 @@ pub struct TerminalTheme {
     pub find_current: Hsla,
     /// Text under a full-screen program's lines kept readable: xterm's minimumContrastRatio.
     pub minimum_contrast: f32,
-    /// The app's light colors are drawn where a dark palette was picked, so what programs print
-    /// was chosen for a dark background.
-    pub stands_in: bool,
+    /// The app is light, and programs set up for a dark terminal go on printing what suits one.
+    pub light_app: bool,
 }
 
 /// `#rrggbb` or `#rrggbbaa`.
@@ -330,7 +329,7 @@ impl TerminalTheme {
             find_match: hex("#ea5c0054"),
             find_current: hex("#ea5c00a8"),
             minimum_contrast: 1.0,
-            stands_in: false,
+            light_app: false,
         }
     }
 
@@ -359,7 +358,7 @@ impl TerminalTheme {
             find_match: hex("#ea5c0054"),
             find_current: hex("#ea5c00a8"),
             minimum_contrast: 1.0,
-            stands_in: false,
+            light_app: false,
         }
     }
 }
