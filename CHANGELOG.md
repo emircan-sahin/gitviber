@@ -76,6 +76,7 @@ on GitHub are its section below.
 - **Notices** end above the status bar instead of covering it.
 - **The restore offer** asks "Restore 9 terminals?" and lists their folders a few to a line, without breaking a name.
 - **Dictating while a notice is up** no longer lays the words over it: the pill keeps to its left.
+- **A switch that is off and unavailable** looks like any off switch, only fainter, instead of a dark dot with no track.
 
 ## [0.1.40] - 2026-12-26
 
