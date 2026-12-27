@@ -6,6 +6,8 @@ on GitHub are its section below.
 
 ## [Unreleased]
 
+## [0.1.41] - 2026-12-27
+
 ### Added
 
 - **Sessions by project.** The Sessions sidebar groups terminals and agents under their project. Start one in any saved project with **+**, and split, zoom or move a pane from its row.
@@ -1192,7 +1194,8 @@ with `.deb`, `.rpm` and AppImage builds for Linux.
   repository from the welcome screen.
 - Help → Show Logs and Copy Diagnostics for bug reports. No telemetry.
 
-[Unreleased]: https://github.com/emircan-sahin/gitviber/compare/v0.1.40...HEAD
+[Unreleased]: https://github.com/emircan-sahin/gitviber/compare/v0.1.41...HEAD
+[0.1.41]: https://github.com/emircan-sahin/gitviber/compare/v0.1.40...v0.1.41
 [0.1.40]: https://github.com/emircan-sahin/gitviber/compare/v0.1.39...v0.1.40
 [0.1.39]: https://github.com/emircan-sahin/gitviber/compare/v0.1.38...v0.1.39
 [0.1.38]: https://github.com/emircan-sahin/gitviber/compare/v0.1.37...v0.1.38
