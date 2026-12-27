@@ -6,6 +6,10 @@ on GitHub are its section below.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Deleting an issue** from its tab, swapping sides in Compare and following a markdown link to a line of the same file no longer quit GitViber.
+
 ## [0.1.40] - 2026-12-26
 
 ### Added

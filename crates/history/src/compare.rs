@@ -443,7 +443,7 @@ impl CompareView {
             .border_b_1()
             .border_color(t.border)
             .child(self.render_point("base", "Base", &self.base, true, cx))
-            .child(Button::new("swap").ghost().xsmall().icon(IconName::ArrowLeftRight).tooltip("Swap sides").on_click(cx.listener(|this, _, window, cx| {
+            .child(Button::new("swap").debug_selector(|| "swap-sides".into()).ghost().xsmall().icon(IconName::ArrowLeftRight).tooltip("Swap sides").on_click(cx.listener(|this, _, window, cx| {
                 std::mem::swap(&mut this.base, &mut this.head);
                 this.side = None;
                 this.changed(window, cx);

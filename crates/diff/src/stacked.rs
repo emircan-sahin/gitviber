@@ -1283,6 +1283,7 @@ impl StackedDiff {
             .child(
                 div()
                     .id(("open-file", f))
+                    .debug_selector(move || format!("stacked-open-{f}"))
                     .min_w_0()
                     .cursor_pointer()
                     .hover(|s| s.underline())

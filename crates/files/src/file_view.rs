@@ -1065,6 +1065,7 @@ impl FileView {
             .when(self.changed, |d| {
                 d.child(
                     Button::new("changes")
+                        .debug_selector(|| "open-changes".into())
                         .ghost()
                         .xsmall()
                         .label("Changes")

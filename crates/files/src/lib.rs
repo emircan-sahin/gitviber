@@ -245,11 +245,14 @@ fn open(
             .tab_for(&selection)
             .and_then(|t| t.item.handle())
             .and_then(|h| h.view().downcast::<FileView>().ok());
-        if let (Some(view), Some(reveal)) = (view, opts.reveal) {
-            view.update(cx, |v, cx| v.reveal(reveal, window, cx));
-        }
         if opts.focus {
             ws.focus_center(window, cx);
+        }
+        if let (Some(view), Some(reveal)) = (view, opts.reveal) {
+            // After this update: the file may be the one asking (a link to its own line).
+            window.defer(cx, move |window, cx| {
+                view.update(cx, |v, cx| v.reveal(reveal, window, cx))
+            });
         }
     });
 }

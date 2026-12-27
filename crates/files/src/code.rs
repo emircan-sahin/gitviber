@@ -1784,6 +1784,7 @@ impl Render for CodeView {
             let state = self.state.clone();
             div()
                 .id("blame")
+                .debug_selector(|| "blame".into())
                 .flex_none()
                 .w(blame_width(t.fonts.code_size))
                 .h_full()

@@ -154,6 +154,7 @@ impl Render for FileList {
                         let active = selected == Some(i);
                         div()
                             .id(("file", i))
+                            .debug_selector(move || format!("file-row-{i}"))
                             .relative()
                             .w_full()
                             .overflow_hidden()

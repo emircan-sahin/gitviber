@@ -9,7 +9,7 @@ use gitviber_core::suggest::Kind;
 use gitviber_ui::Settings;
 use gitviber_ui::workspace::{GuideOf, Selection, TabGroup, Workspace, selection_key};
 use gpui_kit::{
-    AnyView, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
+    AnyView, App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
     Styled as _, TestAppContext, VisualTestContext, Window, div, px, size,
 };
 
@@ -272,6 +272,47 @@ fn a_guide_is_written_kept_and_its_tab_gives_its_entities_back(cx: &mut TestAppC
     cx.run_until_parked();
     cx.update(|_, cx| cx.assert_no_new_leaks(&snapshot));
     assert_eq!(selection_key(&sel).split(':').next(), Some("guide"));
+}
+
+/// A file's name over its diff in a guide opens it while the guide's tab is being updated.
+#[gpui_kit::test]
+fn a_file_of_a_guide_opens_from_the_guides_own_tab(cx: &mut TestAppContext) {
+    use gitviber_ui::test_support::{center_window, opens_from_tab, settle};
+    let (repo, agent) = setup("open");
+    boot(cx, &agent);
+    cx.update(|cx| {
+        gitviber_ui::workspace::register_opener(cx, "commit", |_, _, cx| {
+            Some(gitviber_ui::workspace::TabHandle::new(cx.new(|_| Plain)))
+        });
+    });
+    let ws = cx.update(|cx| cx.new(Workspace::new));
+    let cx = center_window(&ws, cx);
+    open_project(&ws, &repo, cx);
+    let of = head_commit(cx);
+    let GuideOf::Commit { commit } = &of else {
+        unreachable!()
+    };
+    let expected = format!("commit:{}:src/retry.ts", commit.sha);
+    cx.update(|window, cx| crate::open_guide(of.clone(), window, cx));
+    settle(cx);
+    opens_from_tab(&ws, &expected, cx, |cx| {
+        let at = cx.debug_bounds("stacked-open-0").expect("the diffs show");
+        cx.simulate_click(at.center(), Default::default());
+    });
+}
+
+struct Plain;
+
+impl Render for Plain {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+    }
+}
+
+impl gitviber_ui::workspace::TabItem for Plain {
+    fn tab_title(&self, _: &App) -> gpui_kit::SharedString {
+        "plain".into()
+    }
 }
 
 #[gpui_kit::test]
