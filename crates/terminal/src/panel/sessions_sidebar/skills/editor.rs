@@ -1047,11 +1047,11 @@ impl AgentEditor {
                 };
                 let shown = match self.effort.as_str() {
                     "" if resolved.is_empty() => Shown::plain("App default"),
-                    // The narrow cell has room for what the default comes to, muted to say so.
                     "" => Shown {
-                        resolved: resolved.clone(),
-                        ..Shown::plain("")
+                        resolved: format!("· {resolved}"),
+                        ..Shown::plain("App default")
                     },
+                    // Only a file written before says so: it isn't offered.
                     "auto" => Shown::plain("CLI default"),
                     level => Shown::plain(capitalized(level)),
                 };
@@ -1062,9 +1062,8 @@ impl AgentEditor {
                             e.effort = v;
                             e.touched(cx);
                         };
-                        menu = choice(menu, &editor, "", default_label.clone(), &now, set);
-                        menu = choice(menu, &editor, "auto", "CLI default".into(), &now, set)
-                            .separator();
+                        menu =
+                            choice(menu, &editor, "", default_label.clone(), &now, set).separator();
                         for level in &levels {
                             menu = choice(menu, &editor, level, capitalized(level), &now, set);
                         }
@@ -1085,7 +1084,7 @@ impl AgentEditor {
                     .items_end()
                     .child(cell(5., "Provider", t, provider))
                     .child(cell(5., "Model", t, model))
-                    .child(cell(3., "Effort", t, effort)),
+                    .child(cell(4.5, "Effort", t, effort)),
             )
             .children(self.error_for(Field::Model).map(|why| problem_line(why, t)))
     }
