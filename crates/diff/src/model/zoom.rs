@@ -4,7 +4,11 @@
 //! neither lets it leave a gap at an edge it could fill.
 
 /// What the zoom buttons' tooltip says the pointer does.
-pub const TIP: &str = "Pinch or ⌘-scroll to zoom, drag to move, double-click for 1:1 or Fit";
+pub const TIP: &str = if cfg!(target_os = "macos") {
+    "Pinch or ⌘-scroll to zoom, drag to move, double-click for 1:1 or Fit"
+} else {
+    "Pinch or Ctrl-scroll to zoom, drag to move, double-click for 1:1 or Fit"
+};
 
 /// Margin around a drawing fitted to its room.
 pub const PAD: f32 = 16.;

@@ -404,7 +404,11 @@ pub(crate) fn note_card(note: &ReviewNote, root: &str, t: &AppTheme) -> AnyEleme
 pub(crate) fn note_input(window: &mut Window, cx: &mut Context<TextareaState>) -> TextareaState {
     TextareaState::new(window, cx)
         .auto_grow(3, 12)
-        .placeholder("Review note… (⌘↵ to add, Esc to cancel)")
+        .placeholder(if cfg!(target_os = "macos") {
+            "Review note… (⌘↵ to add, Esc to cancel)"
+        } else {
+            "Review note… (Ctrl+Enter to add, Esc to cancel)"
+        })
 }
 
 /// What a composer's buttons (and Esc) do.
