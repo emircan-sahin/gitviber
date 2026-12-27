@@ -25,6 +25,10 @@ const SOON: Duration = Duration::from_secs(1);
 /// The CPU turns the alarm color once it has stayed above this for this long.
 const HOT: f32 = 80.;
 const HOT_FOR: Duration = Duration::from_secs(30);
+/// How far a number moves before the bar follows, in percent and bytes: a redraw costs the whole
+/// window, and noise around a boundary ("0%", "1%", "0%") would ask for one every round.
+const CPU_STEP: u64 = 2;
+const MEMORY_STEP: u64 = 50 << 20;
 /// How many sessions the tooltip names.
 const NAMED: usize = 4;
 const DISK_EVERY: Duration = Duration::from_secs(30);
@@ -104,6 +108,9 @@ struct Session {
 #[derive(Default)]
 struct Monitor {
     shown: Option<Shown>,
+    /// The CPU percent and memory bytes `shown` was written from.
+    cpu: Option<u64>,
+    memory: Option<u64>,
     /// GitViber's own, its terminals' left out.
     own: Usage,
     /// The heaviest first.
@@ -262,14 +269,16 @@ impl Monitor {
         self.sessions = named;
         let hot = reading.timed && reading.total.cpu > HOT;
         self.hot_since = hot.then(|| self.hot_since.unwrap_or_else(Instant::now));
+        let memory = steady(self.memory, reading.total.memory, MEMORY_STEP);
+        self.memory = Some(memory);
+        // The first reading has no share yet; a restart's keeps what was there until the next.
+        if reading.timed {
+            let percent = reading.total.cpu.round() as u64;
+            self.cpu = Some(steady(self.cpu, percent, CPU_STEP));
+        }
         let shown = Shown {
-            cpu: match (reading.timed, &self.shown) {
-                (true, _) => cpu_text(Some(reading.total.cpu)),
-                // A restart's first reading keeps what was there until the next one.
-                (false, Some(s)) => s.cpu.clone(),
-                (false, None) => cpu_text(None),
-            },
-            memory: memory_text(reading.total.memory),
+            cpu: cpu_text(self.cpu),
+            memory: memory_text(memory),
             hot: self.hot_since.is_some_and(|at| at.elapsed() >= HOT_FOR),
             tight: reading.tight,
         };
@@ -319,10 +328,18 @@ fn read_disks(paths: Vec<PathBuf>) -> Vec<(PathBuf, Option<Disk>)> {
         .collect()
 }
 
+/// `new` once it's a `step` from the number shown, else that one.
+fn steady(shown: Option<u64>, new: u64, step: u64) -> u64 {
+    match shown {
+        Some(shown) if shown.abs_diff(new) < step => shown,
+        _ => new,
+    }
+}
+
 /// "CPU 12% "; a dash before there's a share to show. This and the two below pad after the
 /// number, so it stays by its label and a digit more or less shifts nothing.
-fn cpu_text(cpu: Option<f32>) -> String {
-    let share = cpu.map_or_else(|| "–".to_string(), |c| format!("{c:.0}"));
+fn cpu_text(cpu: Option<u64>) -> String {
+    let share = cpu.map_or_else(|| "–".to_string(), |c| c.to_string());
     format!("CPU {:<4}", format!("{share}%"))
 }
 
@@ -538,14 +555,28 @@ mod tests {
 
     #[test]
     fn numbers_keep_their_width_and_stay_by_their_label() {
-        assert_eq!(cpu_text(Some(0.4)), "CPU 0%  ");
-        assert_eq!(cpu_text(Some(100.)), "CPU 100%");
+        assert_eq!(cpu_text(Some(0)), "CPU 0%  ");
+        assert_eq!(cpu_text(Some(100)), "CPU 100%");
         assert_eq!(cpu_text(None), "CPU –%  ");
         assert_eq!(memory_text(3 << 29), "RAM 1.5 GB ");
         assert_eq!(memory_text(12 << 30), "RAM 12.0 GB");
         assert_eq!(free_text("74 GB", true), "74 GB free ");
         assert_eq!(free_text("159 GB", true), "159 GB free");
         assert_eq!(free_text("9.4 GB", false), "9.4 GB");
+    }
+
+    #[test]
+    fn a_number_that_only_jitters_is_held() {
+        assert_eq!(steady(None, 1, CPU_STEP), 1);
+        assert_eq!(steady(Some(1), 0, CPU_STEP), 1);
+        assert_eq!(steady(Some(1), 3, CPU_STEP), 3);
+        assert_eq!(steady(Some(3), 1, CPU_STEP), 1);
+        let gb = 1u64 << 30;
+        assert_eq!(steady(Some(gb), gb + (49 << 20), MEMORY_STEP), gb);
+        assert_eq!(
+            steady(Some(gb), gb - (50 << 20), MEMORY_STEP),
+            gb - (50 << 20)
+        );
     }
 
     #[test]
