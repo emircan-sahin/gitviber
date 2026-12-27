@@ -34,7 +34,8 @@ Give every agent its own worktree and switch between them from the top bar.
   copies of the ignored files `.worktreeinclude` lists, like your `.env`. The submodules you have set
   up come along, copied from your clone rather than downloaded again.
 - **Organize.** Rename one along with its folder, give it a color its chip and picker row wear,
-  lock it, and remove or prune it when the work is merged.
+  lock it, and remove or prune it when the work is merged. Deleting one names what goes with it and
+  keeps commits that are on no branch.
 - **Clean up.** One action removes every merged worktree with nothing uncommitted, branches too,
   after showing the ignored files that go with them, like `node_modules`. A locked one, or one with
   a terminal running, stays, and the toast after it offers Undo. Merging a pull request in the app
@@ -52,10 +53,11 @@ Give every agent its own worktree and switch between them from the top bar.
 
 ### Project shortcuts
 
-**Settings → Appearance → Projects in the sidebar** moves the switcher to the far left.
-Click a tile to open the project, drag to reorder or right-click to choose a picture, fetch a
-website icon or restore its colored initial. GitViber checks the standard ICO, PNG and Apple
-touch icon locations. A failed lookup leaves the tile unchanged.
+**Settings → Appearance → Project rail** (Always, On hover, Off) keeps your projects at the left
+edge, with your folders and each project's own icon. Point at it to see the names. Click a tile to
+open the project, drag it to reorder or into a folder, or right-click it for more. GitViber looks
+for a picture in the project, then shows its language. **Icon** in the menu picks an image or a
+website's icon instead, and **Automatic** goes back.
 
 ### Terminals
 
@@ -108,7 +110,7 @@ Solarized Dark. **Brighten bold text** and **Minimum contrast** are off by defau
 - Manual and scheduled tasks show one entry per custom agent. Select a running task to stop
   it, or open its latest answer or error to read and copy it. Opening a result marks just that
   result as viewed. If it finishes while you are watching, use **Mark read**. Going back
-  leaves your Sessions draft untouched. Task results stay in memory until quit.
+  leaves your Sessions draft untouched. Each agent's last answer is kept until it runs again.
 
 ### Resuming
 
@@ -196,9 +198,9 @@ reading.
 ### Splits and panes
 
 - Each pane of a split has a numbered title bar with a drag grip, its name, or the title its
-  program sets (kept visible with a `Zoomed` restore button even when zoomed). `⇧⌘←` / `⇧⌘→` page
-  through them, and `⌘R` (`F2` on Linux) renames the focused pane or single-pane tab (clicking an
-  active tab and pressing `↵`, or double-clicking a tab, renames it too; `Esc` cancels and names
+  program sets. Zoomed, it shows which pane of how many, with **Show All**. `⇧⌘←` / `⇧⌘→` page
+  through them, and `⌘R` (`F2` on Linux) renames the focused pane or single-pane tab
+  (double-clicking a tab renames it too; `Esc` cancels and names
   persist across restarts).
 - A split's tab shows a dot per pane in its agent's state, so an agent at work in another pane
   stays in sight; the active tab marks its focused pane dot with a steady accent halo and upward
@@ -211,8 +213,8 @@ reading.
   previous tab/zoom, double-click the empty tab strip tail for a new terminal, or drag any tab or
   pane outside the window to tear it off into a pop-out window (and drag back over another window
   to dock it). Hover the dots for a count ("2 agents working, 1 waiting for you"), and past six
-  panes they turn into a count per state. Zoomed to one pane (`⇧⌘↵`), the toolbar shows which one
-  it is.
+  panes they turn into a count per state. Zoomed to one pane (`⇧⌘↵`), going to another session keeps
+  it zoomed.
 - Toggling the left or right sidebar (`⌘B` / `⌥⌘B`) while the terminal is maximized opens the
   sidebar beside the full-height terminal; focusing the code view or opening a file or diff tab
   exits maximize.
@@ -220,29 +222,31 @@ reading.
   one, `⌘W` closes it, `↵` or `⌘R` renames it, and `Space`, `Esc` or `⌃⌘T` again goes back to the
   pane. Two-finger horizontal trackpad swipe over the terminal body steps across horizontal split
   panes first (highlighting the target pane in place) and crosses into the adjacent terminal tab at
-  the split edge with a peek card (while stepping aside for mouse-mode / fullscreen TUIs); configure
+  the split edge with a peek card (over mouse-mode and fullscreen programs too, when the swipe is clearly sideways); configure
   direction (`Natural`, `Reversed`, or `Off`) in `Settings → Terminal → Panes`.
-- **Custom agents.** In Sessions → Agents → **+**, choose a portrait and model, name the skill
-  (for example, `translator`) and write instructions. **Rewrite with model** sends your brief
+- **Custom agents.** **+** beside Agents in Sessions, a row's pencil or the composer's **…** open the
+  editor. Choose a portrait, provider, model and effort, name the agent (for example, `translator`)
+  and write instructions. **Rewrite with model** sends your brief
   to the selected local CLI and puts its response back in the editor. Review it before saving.
   GitViber stores each skill under `agents/<name>/SKILL.md` in its configuration directory.
-  Click a portrait to write a task. **Run task** sends the role and task to the CLI without a repository
+  Click a portrait to write a task. **Run** sends the role and task to the CLI without a repository
   attachment. Copy the latest answer or open a separate interactive terminal with the role.
   **Back** keeps up to eight recent nonempty task drafts in that sidebar's memory. Reopening
   the same agent restores its draft. Clear the text before going back to discard it.
   New agents follow Guided Review’s provider, model and effort, falling back to Commit Messages.
   Choose a provider to override those settings. A blank model follows its global model.
-  **Test it** sends a live request using the current draft. With a scheduled task it runs that task once.
+  **Test** sends a live request using the current draft. With a scheduled task it runs that task once.
   It checks the CLI response, not permission for every possible tool or repository operation.
   Schedules repeat every 15 minutes, hour, 6 hours or 24 hours from save while a workspace is open.
   A running task blocks another run of the same agent in the app. Each time slot is reserved
-  before launch so restarting or opening another window won't repeat it. Missed slots aren't replayed.
-  **Stop** cancels a pending request and keeps the previous answer in memory until quit.
+  before launch so restarting or opening another window won't repeat it. A missed slot runs once
+  after launch or wake.
+  **Stop** cancels a pending request and keeps the previous answer.
   Schedule details live in GitViber's configuration folder, outside the shared role. Editing the
   role file externally suspends its schedule. Review and reconfigure schedules saved by earlier
   previews in the role file before saving again.
   Drag an agent into a pane to paste the skill path without submitting.
-  **Global skill** links the folder into `~/.agents/skills` and `~/.claude/skills` on save.
+  **Use in other CLIs**, under More options, links the folder into `~/.agents/skills` and `~/.claude/skills` on save.
   Temporary profiles cannot install global links. Existing skills are never replaced. Turn it off and save to unlink it. In recognized sessions,
   global skills drop as `/translator` (Claude Code or Antigravity) or `$translator` (Codex).
   Start a fresh session if the CLI has not picked up the change.
@@ -253,19 +257,20 @@ reading.
   File listing and search respect `.gitignore` even on the first launch in a plain folder.
   In search, Enter opens the first match. Escape clears the filter and returns keyboard focus
   to the session list. Changing the filter resets the selection and scroll position.
-  Use **+** beside the search icon to start a session. Terminal 2.1 is the first pane of
+  Sessions are listed under their project. **+** on a project's header starts one there, **+** at
+  the top starts one in the open project, and the arrow beside it in any saved project. Hover a row to
+  split or close it, and right-click it for zoom, own tab, rename and portrait. Terminal 2.1 is the first pane of
   the second tab. Split panes share a frame with a collapse control, and the blue dot flags sessions that
   need attention or have unread activity.
 - **Voice dictation (`Settings → Voice`).** Opt-in macOS & Linux voice dictation powered by your
-  own Gemini API key (`gemini-transcribe-live-1` live streaming or Gemini 2.5 Flash / Pro batch).
-  Live defaults to automatic language detection and Smart cleanup. You can pause and correct
-  earlier words in the same recording. The preview and inserted text use the latest revision.
-  Select Verbatim to keep each spoken segment in order.
+  own Gemini API key. It detects the language by itself, and if the live stream fails the recording
+  is transcribed instead. Smart style removes filler words and follows a correction made in the same
+  breath; Verbatim keeps the words as spoken.
   Tap Left `⌘` inside GitViber on macOS (or press `⌥⌘V` / `Ctrl+Alt+V` on Linux) to open a
-  non-focus-stealing bottom pill with live timer, waveform, and real-time preview, then insert
-  sanitized text into the original terminal if it is still active. If you switch panes or windows,
-  or hide the terminal before the result arrives, use Copy to keep the transcript. Automatic
-  submission is off by default.
+  non-focus-stealing bottom pill with a timer, a waveform and a preview of your latest words. The text
+  goes into the field you were in, or the terminal; if that is gone when it arrives, use Copy to keep
+  it. `Esc` or a tap of right `⌥` cancels, with Undo for a long one. Automatic submission is off by
+  default.
 - The terminal has its own font, size, line height, cursor and scrollback in Settings. `⌘=` / `⌘−`
   in the terminal, a pinch or Ctrl+scroll over it size its text.
 - `⌘F` finds in the terminal and its scrollback, with match case, whole word and regex.
@@ -525,6 +530,8 @@ writes a skill for them while agent control is on:
 - Pick two files with `⌘`-click and Compare Selected from the right-click menu to see them as a diff.
 - Fix a line right in the file view and save it with `⌘S`. Go to Definition, references and `⌃G`
   for a line work there too.
+- Unsaved typing in files, diffs and notes is kept for you until you save or discard it. `.env` files
+  and private keys are the exception: closing them or quitting asks.
 - Images fit the view: a pinch, `⌘`-scroll or a double-click zooms around the pointer, a drag pans,
   and `=` `−` `0` zoom in, out and back to fit. On macOS PDFs, audio and video play in the tab; on
   Linux they open in their default app.
@@ -628,7 +635,8 @@ it changes first, merges with your edits where it must, and `⌘Z` takes it back
 
 Resolve block by block (current, incoming or both), or take a whole side or mark a file resolved
 from the Changes list, then continue, skip or abort. A Git LFS file is never merged line by line:
-you keep one side whole, and the real file comes back.
+you keep one side whole, and the real file comes back. Choices not saved yet count as unsaved, and
+taking a side can be undone.
 
 ### Big repositories
 
@@ -666,7 +674,11 @@ worktree.
 - **Projects.** The top bar's project list has a filter, pins, folders you name, and last opened or
   your own drag order on top of them. Each project wears a color of its own on its tile, picked
   for it unless you choose one; drag a row onto a folder or header to move it, or right-click it.
-- **Settings** (`⌘,`) has one search over every setting.
+- **Status bar.** Recent projects on the left, a click away. On the right: a merge or rebase in
+  progress, the CPU and memory of GitViber with everything its terminals run (hover for the heaviest
+  sessions), and the free space on the project's disk, which turns red under 10 GB or 5%.
+- **Settings** (`⌘,`) has one search over every setting. Before a new version first runs, GitViber
+  copies its settings; Settings → Updates restores one of the last five copies.
 - **Shortcuts.** Most actions have one, every one can be rebound in Settings (`⌘,`), and holding `⌘`
   shows the ones that work where you are. Settings → Keyboard Shortcuts picks the preset they start
   from: VS Code's keys (`⌘B` `⌘E` `⌘J` show or hide the git panel, the explorer and the terminal,

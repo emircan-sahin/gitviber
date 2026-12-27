@@ -12,13 +12,15 @@ network, your disk and your logins.
   GitViber's download mirror first (a Cloudflare Worker that hands out GitHub Releases' files) and
   GitHub Releases second. Nothing downloads until you choose to update. Turn the checks off in
   Settings → Updates.
-- **Custom agents.** Drafts sent for rewriting, tests, manual tasks and scheduled requests use your selected CLI and may incur charges. Global installation shares the role folder with other tools. GitViber stores scheduled tasks and a copy of the role separately as plain text under `agent-schedules` in its configuration directory. Avoid secrets. Older preview skills may still contain a task in their metadata until you save them again. GitViber keeps the latest answer in memory. CLI providers can have their own history policies.
+- **Custom agents.** Drafts sent for rewriting, tests, manual tasks and scheduled requests use your selected CLI and may incur charges. Global installation shares the role folder with other tools. GitViber stores scheduled tasks and a copy of the role separately as plain text under `agent-schedules` in its configuration directory. Avoid secrets. Older preview skills may still contain a task in their metadata until you save them again. GitViber keeps each agent's latest answer as plain text under `agent-results` in its configuration directory; deleting the agent removes it. CLI providers can have their own history policies.
 - **Website icons.** Choosing a website icon makes HTTPS requests to that site for standard icon files. GitViber drops the URL path, query and fragment and stores a resized PNG locally.
 - Commit messages, guided reviews and Ask Agent go wherever the agent CLI you picked (`claude`,
   `codex`, …) sends them.
 - **Voice dictation (opt-in, off by default).** When you enable Voice in `Settings → Voice` and
   provide your own Gemini API key (or set `GEMINI_API_KEY`), audio is captured and streamed
-  directly to Google's Gemini API only while you are actively recording. Saved keys are encrypted
+  directly to Google's Gemini API only while you are actively recording. In Smart style the text is
+  sent to Gemini once more for cleanup, and if the stream misses words the recording is sent with
+  storage turned off. The key travels in a request header, never in a URL. Saved keys are encrypted
   at rest with AES-256-GCM inside GitViber's app data directory (never in `settings.json`, git
   repositories, or logs), always masked in the UI, and Gemini keys (`AIza…`, `?key=…`) are
   redacted from `errors.log`.
@@ -27,6 +29,16 @@ network, your disk and your logins.
 
 GitViber has no sign-in of its own. It borrows a login you already have, the GitHub CLI
 (`gh auth token`) first, then git's stored github.com credential, and keeps the token in memory.
+
+## Unsaved text and settings
+
+- What you type in a file, a diff or a note and haven't saved is kept as plain text in GitViber's
+  configuration directory, so a quit or a crash doesn't lose it. Saving or discarding removes it.
+  Unsaved text of files that hold secrets by their name (`.env`, private keys, `.npmrc`…) is never
+  written there: GitViber asks before closing them.
+- Before a new version first runs, GitViber copies its settings and unsaved text to `backups` there
+  and keeps five copies. API keys and saved browser logins are left out.
+- The settings, unsaved text and answers GitViber writes there are readable by you alone.
 
 ## Logs and diagnostics
 

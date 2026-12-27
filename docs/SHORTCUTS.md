@@ -75,8 +75,9 @@ In the terminal Ctrl with a letter stays the shell's, so Ctrl+B, Ctrl+E and Ctrl
 | `⌥⌘←` `⌥⌘→` `⌥⌘↑` `⌥⌘↓`, `⇧⌘↑` `⇧⌘↓` | Focus the terminal pane on that side (in the terminal) |
 | `⌘↵` | Maximize the terminal over the workspace, and back (in the terminal) |
 | `⇧⌘↵` | Show only the focused terminal pane in the panel, and all of them again (in the terminal) |
-| `⌘R` | Rename the focused terminal pane or single-pane tab (`F2` on Linux; double-click a tab, or click the active tab and press `↵` too) |
+| `⌘R` | Rename the focused terminal pane or single-pane tab (`F2` on Linux; double-clicking a tab works too) |
 | `⌥⌘V` | Toggle voice dictation (`Ctrl+Alt+V` on Linux; macOS also supports tapping Left `⌘` in-app when enabled in `Settings → Voice`) |
+| `Esc`, or a tap of right `⌥` | Cancel a dictation (left `⌥` if right `⌥` dictates; Alt on Linux unless Alt dictates) |
 | `⌘↑` `⌘↓` | Scroll to the previous / next command's prompt (in the terminal, with shell integration) |
 | `⌃⇧Space` | Label the links on screen: type a label to open its link, with Shift to copy it (in the terminal) |
 | `⌘L` `⌘R` `⌘[` `⌘]` | Address bar, reload, back, forward (in a browser tab) |

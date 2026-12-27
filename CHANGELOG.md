@@ -6,6 +6,45 @@ on GitHub are its section below.
 
 ## [Unreleased]
 
+### Added
+
+- **Sessions by project.** The Sessions sidebar groups terminals and agents under their project. Start one in any saved project with **+**, and split, zoom or move a pane from its row.
+- **Status bar.** Your recent projects are a click away on the left. On the right are the CPU and memory of GitViber and everything its terminals run, and the free space on the project's disk. Hover for the heaviest sessions.
+- **Project rail.** Point at it to see names. It shows your folders and finds each project's icon by itself. Choose Always, On hover or Off in Settings → Appearance.
+- **Settings backups.** GitViber copies its settings before a new version first runs. Settings → Updates restores them, with Undo.
+- **Restore Last Terminals**, in the terminal's **+** menu and the command palette.
+- **Cancel a dictation** with a tap of right Option. A long one can be undone for a few seconds.
+
+### Changed
+
+- **Agents** are created and edited in a dialog, with model and effort picked separately. An agent's last answer is kept across restarts, a missed schedule runs once after launch or wake, and a finished task notifies you when you are away.
+- **Dictation** goes into the text field you're in, not always the terminal, and the preview keeps your newest words in view. The model picker is gone: speech is always live, with the recording as a fallback.
+- **Going to a session** keeps the zoomed layout. A zoomed pane shows "2 of 4" and Show All, and state marks have shapes as well as colors.
+- **The left sidebar** opens narrower and can be dragged down to 220 px. The top bar always names the open project.
+
+### Removed
+
+- Change counts, ahead and behind, theme, font, Unified, Wrap and the version left the status bar. Find them in Changes, on the Pull and Push buttons, in the View menu, the command palette and About.
+
+### Fixed
+
+- **Settings** survive updates: a terminal font, size or theme you chose is no longer reset, and changing one setting no longer rewrites others. A data file that can't be read is set aside instead of being overwritten.
+- **Terminals** from your last run stay on offer until you restore or forget them. A restored agent keeps its resume command until it runs again.
+- **Unsaved text** in files is kept across project switches, quits and crashes, and stays with a note that is moved or deleted. Unsaved text in `.env` files and private keys is never written to disk, so GitViber asks instead.
+- **Quitting** from the Dock, logging out or pressing ⌘Q twice no longer skips the question about unsaved text.
+- **Tabs in their own window** save into their own project, even after the main window opens another one. Links and navigation shortcuts work there too.
+- **Worktrees** can't be deleted while another one is inside them. Commits on no branch are kept on a new branch.
+- **Conflicts** you are resolving count as unsaved, and Take Current or Incoming Version can be undone.
+- **Stashing** a renamed file takes both names, so it pops back. **Amend** never rewrites a commit made after you started.
+- **Cleaning up branches** also deletes merged ones that are ahead of their upstream, and one that must stay no longer stops the rest.
+- **Files** deleted meanwhile no longer stop Commit all, Stage or Discard. One that can't be read shows an error, not a wholly added or deleted diff.
+- **GitHub** answers that arrive broken show an error, not an empty list.
+- **Antigravity CLI** works for commit messages, pull request drafts, guided review and agents. Its one-shot runs can't change files.
+- **Dictated requests** such as "delete the label" are written down, never carried out on the text. Audio glitches no longer end a dictation, and a failed microphone reopens by itself.
+- **Closing a session** that runs a command asks first, and a sideways swipe switches panes over full-screen programs too.
+- **Arranged projects** no longer fall off the list after twenty others.
+- **Commands that need a Git panel** work while the sidebar shows Sessions.
+
 ## [0.1.40] - 2026-12-26
 
 ### Added
