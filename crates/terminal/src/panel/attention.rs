@@ -571,6 +571,10 @@ impl TerminalPanel {
         live: bool,
         cx: &mut Context<Self>,
     ) {
+        // Leaving: an agent going with its shell hasn't finished, and stays the one to resume.
+        if gitviber_ui::windows::is_quitting(cx) {
+            return;
+        }
         if let Some(agent) = &read {
             self.pane_runs(id, agent);
         }

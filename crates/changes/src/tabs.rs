@@ -13,6 +13,7 @@ use gitviber_diff::{
     StackedEvent, StackedFile,
 };
 use gitviber_ui::actions::{diff, file, review};
+use gitviber_ui::kept_edits;
 use gitviber_ui::memory::Live;
 use gitviber_ui::workspace::{
     ChangesOf, ProjectEvent, Selection, TabHandle, TabIcon, TabItem, Toast, Workspace,
@@ -78,6 +79,8 @@ pub struct ChangeTab {
     focus: FocusHandle,
     /// The worktree the tab's typing is kept under, once attached.
     root: Option<String>,
+    /// `kept_edits::mark` as it was made.
+    made_at: usize,
     /// Typing not written to the store yet.
     edit_pending: bool,
     /// The review notes on the diff's lines (a local diff's).
@@ -145,6 +148,7 @@ impl ChangeTab {
             body,
             focus: cx.focus_handle(),
             root: None,
+            made_at: kept_edits::mark(cx),
             edit_pending: false,
             _notes: None,
             _stacked_notes: None,
@@ -259,6 +263,9 @@ impl ChangeTab {
         else {
             return;
         };
+        if kept_edits::gone_since(self.made_at, root, &path, cx) {
+            return;
+        }
         let edit = view
             .read(cx)
             .unsaved_edit(cx)

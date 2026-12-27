@@ -726,3 +726,36 @@ fn an_unreadable_copy_of_typing_is_kept(cx: &mut TestAppContext) {
     assert!(aside);
     _ = std::fs::remove_dir_all(&repo);
 }
+
+/// A view still open on a folder whose typing was dropped with it (a popped-out window of a
+/// deleted worktree's file) doesn't write it back, not on a pause nor as it closes.
+#[gpui_kit::test]
+fn a_view_of_a_removed_folder_doesnt_keep_its_typing_again(cx: &mut TestAppContext) {
+    setup(cx);
+    let repo = small_repo("removed-view");
+    let (ws, cx) = open_repo(cx, &repo);
+    let view = open(cx, &ws, "src/b.rs");
+    let code = code_of(cx, &view).expect("the text shows");
+    type_in(cx, &code, "mine ");
+    assert!(kept_file(cx).contains("mine b"), "kept on a pause");
+
+    let root = cx.update(|_, cx| {
+        let root = ws.read(cx).project().unwrap().read(cx).root();
+        root.to_string_lossy().into_owned()
+    });
+    cx.update(|_, cx| gitviber_ui::kept_edits::drop_under(&root, cx));
+    type_in(cx, &code, "more ");
+    assert!(!kept_file(cx).contains("mine"), "not on a pause");
+
+    let keys = tab_keys(cx, &ws);
+    cx.update(|_, cx| {
+        ws.update(cx, |ws, cx| {
+            let keys: Vec<SharedString> = keys.iter().map(|k| k.clone().into()).collect();
+            ws.force_close_tabs(&keys, cx);
+        })
+    });
+    drop((view, code));
+    cx.run_until_parked();
+    assert!(!kept_file(cx).contains("mine"), "nor as it closes");
+    _ = std::fs::remove_dir_all(&repo);
+}

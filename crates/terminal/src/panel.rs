@@ -1462,7 +1462,10 @@ impl TerminalPanel {
             }));
         }
         subscriptions.push(cx.on_app_quit(|this, cx| {
-            this.save_at_quit(cx);
+            // Leaving by our own quit, `save_before_quit` saved them while their shells ran.
+            if !gitviber_ui::windows::is_quitting(cx) {
+                this.save_at_quit(cx);
+            }
             async {}
         }));
         let project = project
@@ -2331,6 +2334,12 @@ impl TerminalPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Leaving: the last save is made and the app ends the shells itself, with its event
+        // loop still running when macOS asked it to end. Their exits aren't panes being closed,
+        // nor is anything else they do on the way the user's.
+        if gitviber_ui::windows::is_quitting(cx) {
+            return;
+        }
         match event {
             PaneEvent::Exited { quick: false } => self.close_pane(id, window, cx),
             PaneEvent::Focused => {
