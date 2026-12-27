@@ -545,8 +545,9 @@ writes a skill for them while agent control is on:
 
 ### The file explorer
 
-- **Filter** (the button at the panel's top right, or `⌘F` there) matches paths as you type; `.md` or `*.md`
-  is that ending exactly. Under the box are the project's six most common file types that fit, with
+- **Filter** (the button at the panel's top right, or `⌘F` there) matches paths as you type; `*.md` is that
+  ending exactly, and `.md` also finds names that start so (`.env` finds `.env.local`, `.github` what is
+  in it). Under the box are the project's six most common file types that fit, with
   counts, and the rest under More: click one or several to see only those files, in their folders.
   Endings of one kind are one button (`md`/`markdown`/`mdx`, `jpg`/`jpeg`, `yml`/`yaml`, `ts`/`tsx`,
   `js`/`jsx`/`mjs`/`cjs`). The types stay on for that project, through restarts, until **Show all**.

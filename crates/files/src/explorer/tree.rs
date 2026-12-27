@@ -289,11 +289,12 @@ pub fn type_counts(listed: &[Node]) -> Vec<(String, usize)> {
 
 /// What the filter shows: the entries whose path holds `needle` (any case) and the folders down
 /// to them, all open, in the tree's order; how many matched (up to MAX_MATCHES), and whether there
-/// were more. A needle like `.md` or `*.md` is a file's ending, exactly. With `types`, only files
-/// of one of them.
+/// were more. A needle like `*.md` is a file's ending, exactly; `.md` is that or a file or folder
+/// name starting so (`.env.local`, `.github`). With `types`, only files of one of them.
 pub fn matching_rows(listed: &[Node], needle: &str, types: &[String]) -> (Vec<Row>, usize, bool) {
     let needle = needle.to_lowercase();
-    let ending = Some(needle.strip_prefix('*').unwrap_or(&needle))
+    let starred = needle.strip_prefix('*');
+    let ending = Some(starred.unwrap_or(&needle))
         .filter(|e| e.len() > 1 && e.starts_with('.') && !e.contains(['/', '*']));
     let mut children: HashMap<SharedString, Vec<Node>> = HashMap::new();
     let mut folders: HashSet<SharedString> = HashSet::new();
@@ -307,7 +308,10 @@ pub fn matching_rows(listed: &[Node], needle: &str, types: &[String]) -> (Vec<Ro
         }
         let path = node.path.to_lowercase();
         let fits = match ending {
-            Some(end) => !node.is_dir && path.ends_with(end),
+            Some(end) => {
+                (!node.is_dir && path.ends_with(end))
+                    || (starred.is_none() && path.split('/').any(|part| part.starts_with(end)))
+            }
             None => path.contains(&needle),
         };
         if !fits {
@@ -596,7 +600,7 @@ mod tests {
     }
 
     #[test]
-    fn a_dotted_needle_is_the_ending_exactly() {
+    fn a_dotted_needle_is_the_ending_or_how_a_name_starts() {
         let listed = files(&["a.md", "b.mdx", "c.md.bak", "docs.md/d.txt"]);
         assert_eq!(shown(&listed, ".MD", &[]), ["a.md"]);
         assert_eq!(shown(&listed, "*.md", &[]), ["a.md"]);
@@ -606,6 +610,34 @@ mod tests {
             ["docs.md", "docs.md/d.txt", "a.md", "b.mdx", "c.md.bak"]
         );
         assert_eq!(shown(&listed, ".md/", &[]), ["docs.md", "docs.md/d.txt"]);
+
+        let dotted = files(&[
+            ".env",
+            ".env.local",
+            "app/prod.env",
+            "src/env.rs",
+            ".github/workflows/ci.yml",
+            "site/x.github",
+        ]);
+        assert_eq!(
+            shown(&dotted, ".env", &[]),
+            ["app", "app/prod.env", ".env", ".env.local"]
+        );
+        assert_eq!(
+            shown(&dotted, "*.env", &[]),
+            ["app", "app/prod.env", ".env"]
+        );
+        assert_eq!(
+            shown(&dotted, ".GitHub", &[]),
+            [
+                ".github",
+                ".github/workflows",
+                ".github/workflows/ci.yml",
+                "site",
+                "site/x.github"
+            ]
+        );
+        assert_eq!(shown(&dotted, "*.github", &[]), ["site", "site/x.github"]);
     }
 
     #[test]

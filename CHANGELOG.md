@@ -14,7 +14,7 @@ on GitHub are its section below.
 - **Settings backups.** GitViber copies its settings before a new version first runs. Settings → Updates restores them, with Undo.
 - **Restore Last Terminals**, in the terminal's **+** menu and the command palette.
 - **Cancel a dictation** with a tap of right Option. A long one can be undone for a few seconds.
-- **Filter the Explorer by file type.** A Filter button at the top of the Explorer (or `⌘F` there) opens the box with your project's most common types and their counts: one click shows only Markdown, or only images, or a `dmg`. The choice stays for that project until **Show all**. Typing `.md` or `*.md` now matches that ending exactly.
+- **Filter the Explorer by file type.** A Filter button at the top of the Explorer (or `⌘F` there) opens the box with your project's most common types and their counts: one click shows only Markdown, or only images, or a `dmg`. The choice stays for that project until **Show all**. Typing `*.md` now matches that ending exactly; `.md` does too, and `.env` or `.github` also find names that start so.
 - **Undo for a closed terminal.** Closing an idle one shows a notice whose Undo brings the same shell back, in its place and with its history.
 
 ### Changed
