@@ -100,6 +100,10 @@ pub fn command_icon(c: &Command) -> IconName {
         "diff.toggleCollapse" => IconName::ChevronsDownUp,
         "diff.toggleWhitespace" => IconName::Space,
 
+        "view.themeSystem" => IconName::SunMoon,
+        "view.themeLight" => IconName::Sun,
+        "view.themeDark" => IconName::Moon,
+
         "editor.toggleWrap" => IconName::TextWrap,
         "editor.toggleBlame" | "help.showLogs" => IconName::ScrollText,
         "editor.copyGitHubLink" | "terminal.hints" => IconName::Link,

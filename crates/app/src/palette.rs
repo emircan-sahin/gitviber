@@ -209,7 +209,8 @@ pub struct Palette {
 
 /// A command as the palette lists it: its title alone, as the menus and shortcut lists name it
 /// (the titles are unique and say their area: "Toggle Terminal", "Reload Page"). `search` puts
-/// the category first ("Git Push"), so typing an area still finds its commands.
+/// the category first ("Git Push"), so typing an area still finds its commands; a theme's also
+/// the name of its Settings page.
 struct Listed {
     command: &'static keymap::Command,
     label: SharedString,
@@ -219,11 +220,14 @@ struct Listed {
 impl Listed {
     fn new(command: &'static keymap::Command, workspace: Option<&Workspace>) -> Self {
         let label = command_label(command, workspace);
-        let search = if command.category == Category::General {
+        let mut search = if command.category == Category::General {
             label.to_string()
         } else {
             format!("{} {label}", command.category.label())
         };
+        if command.id.starts_with("view.theme") {
+            search = format!("Appearance {search}");
+        }
         Self {
             command,
             label,
@@ -1614,6 +1618,50 @@ mod tests {
         assert!(shown.starts_with("Could not list files: "), "{shown}");
         assert!(shown.contains("index"), "{shown}");
         _ = std::fs::remove_dir_all(&repo);
+    }
+
+    /// Found by what one would type for it, and picked, it sets what Settings → Appearance does.
+    #[gpui_kit::test]
+    fn the_theme_is_switched_from_the_palette(cx: &mut TestAppContext) {
+        use gitviber_ui::Settings;
+        use gitviber_ui::settings::Appearance;
+        let (host, cx) = window("theme", cx);
+        cx.update(|_, cx| crate::settings_window::install(cx));
+        let ws = cx.update(|_, cx| host.read(cx).ws.clone());
+        let all = ["System", "Light", "Dark"].map(|t| format!("Switch Theme: {t}"));
+        for (query, found) in [
+            ("theme", &all[..]),
+            ("appearance", &all[..]),
+            ("light", &all[1..2]),
+            ("dark", &all[2..]),
+        ] {
+            let palette = cx
+                .update(|window, cx| Palette::show(Mode::Commands, &ws, window, cx))
+                .unwrap();
+            settle(cx);
+            cx.simulate_input(query);
+            settle(cx);
+            let labels = labels(&palette, cx);
+            for label in found {
+                assert!(labels.contains(label), "{query}: {labels:?}");
+            }
+            cx.simulate_keystrokes("escape");
+            settle(cx);
+        }
+        for (query, set) in [
+            ("theme dark", Appearance::Dark),
+            ("theme light", Appearance::Light),
+            ("theme system", Appearance::System),
+        ] {
+            cx.update(|window, cx| Palette::show(Mode::Commands, &ws, window, cx))
+                .unwrap();
+            settle(cx);
+            cx.simulate_input(query);
+            settle(cx);
+            cx.simulate_keystrokes("enter");
+            settle(cx);
+            assert_eq!(cx.update(|_, cx| Settings::get(cx).appearance), set);
+        }
     }
 
     /// The footer says "Esc close": one press, whatever is typed, in every mode.
