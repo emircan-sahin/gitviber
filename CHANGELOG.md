@@ -29,6 +29,7 @@ on GitHub are its section below.
 
 ### Fixed
 
+- **Keyboard focus** shows as a ring on session, agent and project rows and other custom buttons.
 - **A notice with an Undo or another action for one project**, such as "Committed · Undo", goes when you open another project or worktree.
 - **Notices** always show their close button. The one about the new keyboard shortcuts goes by itself after 20 seconds and doesn't come back.
 - **Naming a project folder** replaces "New Folder" as you type, and Escape unmakes a folder just created.
