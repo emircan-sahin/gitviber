@@ -202,6 +202,8 @@ pub struct Button {
     /// as it is open. Kept apart from `selected` because the two states mean
     /// different things, even though they paint the same today.
     open: bool,
+    /// GitViber: a popover or menu opens from this button.
+    trigger: bool,
     toggled: Option<bool>,
     role: RoleOverride,
     variant: ButtonVariant,
@@ -255,6 +257,7 @@ impl Button {
             disabled: false,
             selected: false,
             open: false,
+            trigger: false,
             toggled: None,
             role: RoleOverride::default(),
             variant: ButtonVariant::default(),
@@ -414,6 +417,12 @@ impl Button {
                     None => tooltip.clone(),
                 })
             })
+    }
+
+    /// GitViber: whether a screen reader is offered a press: a click of its own, or a popover or
+    /// menu that opens on the mouse down a press stands for.
+    pub fn pressable(&self) -> bool {
+        !self.disabled && !self.loading && (self.on_click.is_some() || self.trigger)
     }
 
     /// Set the icon of the button, if the Button have no label, the button well in Icon Button mode.
@@ -588,6 +597,8 @@ impl Selectable for Button {
 
     fn open(mut self, open: bool) -> Self {
         self.open = open;
+        // Only what a popover or menu opens from is told whether it's open.
+        self.trigger = true;
         self
     }
 
@@ -646,6 +657,8 @@ impl RenderOnce for Button {
         // The explicit name wins: it exists precisely for the cases where the
         // visible content is not what a listener needs to hear.
         let accessibility_label = self.accessibility_name();
+        // A press is only offered to what hears clicks: a trigger hears one that does nothing.
+        let silent_press = self.pressable() && self.on_click.is_none();
         let hover_group = self.hover_group;
         let hover_group_held = self.hover_group_held;
         let mut base = self.base;
@@ -888,6 +901,7 @@ impl RenderOnce for Button {
                 crate::global_state::GlobalState::suppress_text_selection(cx);
             })
         })
+        .when(silent_press, |this| this.on_click(|_, _, _| {}))
         .when_some(self.on_click, |this, on_click| {
             this.on_click(move |event, window, cx| {
                 if loading {

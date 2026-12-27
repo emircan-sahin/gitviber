@@ -82,6 +82,7 @@ on GitHub are its section below.
 - **Voice settings** no longer say Ready after Gemini refused the key: the banner says so until a key works.
 - **A restored tab not opened yet** shows the unsaved dot when typing is kept for it.
 - **Renaming a worktree** with its folder keeps the commit message you were writing in it.
+- **VoiceOver and the top bar.** The branch and worktrees buttons have names, and buttons that open a popover or menu can be pressed, not only focused.
 
 ## [0.1.40] - 2026-12-26
 

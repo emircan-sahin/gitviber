@@ -182,6 +182,7 @@ impl Render for WorktreeChip {
         let mut trigger = Button::new("worktree-chip")
             .ghost()
             .small()
+            .accessibility_label(tip.clone())
             .tooltip(tip)
             .child(
                 div()
