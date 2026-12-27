@@ -38,6 +38,12 @@ const CELL: f32 = WIDTH - 1.;
 const OVERLAY: f32 = 240.;
 /// The strip that opens a hidden rail: narrow, so the window's resize edge stays reachable.
 const EDGE: f32 = 4.;
+/// A "Pinned" or "Projects" line.
+const HEADING: f32 = 22.;
+/// Free space over and under a folder's card, so folders are told apart.
+const CARD_GAP: f32 = 8.;
+/// Inside the card, under its last tile.
+const CARD_FOOT: f32 = 4.;
 const OPEN_AFTER: Duration = Duration::from_millis(120);
 const CLOSE_AFTER: Duration = Duration::from_millis(200);
 
@@ -50,8 +56,9 @@ enum RowId {
 
 #[derive(Clone, Debug, PartialEq)]
 enum Kind {
-    /// The hairline above the projects in no folder.
-    Divider,
+    /// Over the pinned projects, and over those in no folder. The open list names it; the column
+    /// has only the hairline over the latter.
+    Heading(Section),
     Folder {
         id: u64,
         name: String,
@@ -67,25 +74,41 @@ enum Kind {
 #[derive(Clone, Debug, PartialEq)]
 struct Row {
     kind: Kind,
-    /// In an open folder's tinted group: whether it's the group's last line.
+    /// In an open folder's card: whether it's the card's last line.
     group: Option<bool>,
+    /// Free space over this line.
+    above: f32,
 }
 
 impl Row {
     fn id(&self) -> Option<RowId> {
         match &self.kind {
-            Kind::Divider => None,
+            Kind::Heading(_) => None,
             Kind::Folder { id, .. } => Some(RowId::Folder(*id)),
             Kind::Project { path, .. } => Some(RowId::Project(path.clone())),
         }
     }
 
-    fn height(&self) -> f32 {
+    /// The line itself, without the space around it.
+    fn body(&self) -> f32 {
         match &self.kind {
-            Kind::Divider => 9.,
+            Kind::Heading(_) => HEADING,
             Kind::Folder { open: true, .. } => 24.,
             _ => 40.,
         }
+    }
+
+    /// Inside its card, under it. An empty folder's card is its name alone.
+    fn foot(&self) -> f32 {
+        match (&self.kind, self.group) {
+            (Kind::Project { .. }, Some(true)) => CARD_FOOT,
+            _ => 0.,
+        }
+    }
+
+    /// All the room it takes in the list.
+    fn height(&self) -> f32 {
+        self.above + self.body() + self.foot()
     }
 }
 
@@ -110,10 +133,10 @@ fn rows(state: &UiState, gone: impl Fn(&str) -> bool) -> Vec<Row> {
             paths
         };
         match line {
-            Line::Header(Section::Pinned) => {}
-            Line::Header(Section::Projects) => out.push(Row {
-                kind: Kind::Divider,
+            Line::Header(section) => out.push(Row {
+                kind: Kind::Heading(section),
                 group: None,
+                above: 0.,
             }),
             Line::Folder { id, name, open, .. } => {
                 let place = Place::Folder(id);
@@ -131,11 +154,13 @@ fn rows(state: &UiState, gone: impl Fn(&str) -> bool) -> Vec<Row> {
                         members: shown_order(&members, &gone),
                     },
                     group: open.then_some(shown.is_empty()),
+                    above: 0.,
                 });
                 let n = shown.len();
                 out.extend(shown.into_iter().enumerate().map(|(i, path)| Row {
                     kind: Kind::Project { path, place },
                     group: Some(i + 1 == n),
+                    above: 0.,
                 }));
             }
             Line::Project { path, place } => {
@@ -144,8 +169,18 @@ fn rows(state: &UiState, gone: impl Fn(&str) -> bool) -> Vec<Row> {
                 out.extend(shown_order(&paths, &gone).into_iter().map(|path| Row {
                     kind: Kind::Project { path, place },
                     group: None,
+                    above: 0.,
                 }));
             }
+        }
+    }
+    // A card never touches what's next to it, and two cards share the space between them.
+    for i in 0..out.len() {
+        let opens = matches!(out[i].kind, Kind::Folder { open: true, .. });
+        let after = i > 0 && out[i - 1].group == Some(true);
+        if opens || after {
+            // At the top the list's own padding is half of it already.
+            out[i].above = if i == 0 { CARD_GAP - 4. } else { CARD_GAP };
         }
     }
     out
@@ -406,7 +441,7 @@ impl ProjectRail {
         match row.kind {
             Kind::Project { path, .. } => self.open_row(&path, cx),
             Kind::Folder { id, .. } => arrange(cx, |o, _| o.toggle_folder(id)),
-            Kind::Divider => {}
+            Kind::Heading(_) => {}
         }
     }
 
@@ -421,7 +456,8 @@ impl ProjectRail {
 
     /// Brings row `at` of `rows` into view.
     fn scroll_to(&self, rows: &[Row], at: usize, t: &AppTheme) {
-        let top = top_of(rows, at, t);
+        // The space over it comes into view with it.
+        let top = top_of(rows, at, t) - t.scaled(rows[at].above);
         let bottom = top + t.scaled(rows[at].height());
         let view = self.scroll.bounds().size.height;
         let mut off = -self.scroll.offset().y;
@@ -470,7 +506,7 @@ impl ProjectRail {
                 self.scroll_to(&rows, at, &t);
                 let mut row = self.scroll.bounds();
                 row.origin.y += top_of(&rows, at, &t) + self.scroll.offset().y;
-                row.size.height = t.scaled(rows[at].height());
+                row.size.height = t.scaled(rows[at].body());
                 gitviber_refs::ui::open_row_menu(row, window, cx);
             }
             return cx.stop_propagation();
@@ -589,48 +625,41 @@ impl ProjectRail {
         cx.notify();
     }
 
+    /// Row `ix`, `shown` of the way into the open list.
     fn row(
         &self,
         ix: usize,
         row: &Row,
         keyed: bool,
-        drawn: bool,
+        shown: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = cx.app_theme().clone();
-        let open = self.open;
+        let (open, drawn) = (self.open, self.open || shown > 0.);
         let base = div()
             .id(SharedString::from(match row.id() {
                 Some(RowId::Folder(id)) => format!("rail-folder-{id}"),
                 Some(RowId::Project(path)) => format!("rail-{path}"),
-                None => format!("rail-divider-{ix}"),
+                None => format!("rail-heading-{ix}"),
             }))
+            .debug_selector(move || format!("rail-line-{ix}"))
             .group("rail-row")
             .relative()
             .flex_none()
             .flex()
             .items_center()
             .w_full()
-            .h(t.scaled(row.height()))
-            .when_some(row.group, |d, last| {
-                let first = matches!(row.kind, Kind::Folder { .. });
-                d.child(
-                    div()
-                        .absolute()
-                        .left(px(4.))
-                        .right(px(4.))
-                        .top_0()
-                        .bottom_0()
-                        .bg(t.foreground.opacity(0.04))
-                        .when(first, |d| d.rounded_t(px(9.)))
-                        .when(last, |d| d.rounded_b(px(9.))),
-                )
-            });
-        // Behind the row's content, so hover and the keys' ring shift nothing.
+            .h(t.scaled(row.body()))
+            // A card's own space is around the card.
+            .when(row.group.is_none(), |d| d.mt(t.scaled(row.above)));
+        // Behind the row's content, so hover and the keys' ring shift nothing. In a card it keeps
+        // inside the border.
+        let side = if row.group.is_some() { 6. } else { 3. };
+        let drop = t.active;
         let wash = div()
             .absolute()
-            .left(px(3.))
-            .right(px(3.))
+            .left(px(side))
+            .right(px(side))
             .top(px(1.))
             .bottom(px(1.))
             .rounded(px(9.))
@@ -640,27 +669,50 @@ impl ProjectRail {
             } else {
                 gpui_kit::transparent_black()
             })
-            .when(open && keyed, |d| d.bg(t.hover))
-            .group_hover("rail-row", |s| s.bg(t.hover));
+            .group_drag_over::<DraggedProject>("rail-row", move |s| s.bg(drop));
+        let wash = match row.kind {
+            Kind::Heading(_) => wash,
+            _ => wash
+                .when(open && keyed, |d| d.bg(t.hover))
+                .group_hover("rail-row", |s| s.bg(t.hover)),
+        };
         match &row.kind {
-            Kind::Divider => base
-                .child(
-                    div()
-                        .absolute()
-                        .left(px(10.))
-                        .right(px(10.))
-                        .top(t.scaled(4.))
-                        .h(px(1.))
-                        .bg(t.border),
-                )
-                .drag_over::<DraggedProject>(move |s, _, _, cx| s.bg(cx.app_theme().active))
-                .on_drop(|dragged: &DraggedProject, _, cx| {
-                    let path = dragged.path.clone();
-                    arrange(cx, |o, recent| {
-                        o.drop_on(&path, DropOn::Into(Place::Loose), recent)
-                    });
-                })
-                .into_any_element(),
+            Kind::Heading(section) => {
+                let (words, into) = match section {
+                    Section::Pinned => ("Pinned", Place::Pinned),
+                    Section::Projects => ("Projects", Place::Loose),
+                };
+                base.child(wash)
+                    // The hairline gives way to the name as the list opens, so neither pops.
+                    .when(*section == Section::Projects && shown < 1., |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .left(px(10.))
+                                .w(t.scaled(CELL) - px(20.))
+                                .h(px(1.))
+                                .opacity(1. - shown)
+                                .bg(t.border),
+                        )
+                    })
+                    .when(drawn, |d| {
+                        d.child(
+                            div()
+                                .relative()
+                                // Over the tiles' left edge.
+                                .pl(t.scaled((CELL - 32.) / 2.))
+                                .opacity(shown)
+                                .text_size(t.scaled(11.))
+                                .text_color(t.muted_foreground)
+                                .child(words),
+                        )
+                    })
+                    .on_drop(move |dragged: &DraggedProject, _, cx| {
+                        let path = dragged.path.clone();
+                        arrange(cx, |o, recent| o.drop_on(&path, DropOn::Into(into), recent));
+                    })
+                    .into_any_element()
+            }
             Kind::Folder {
                 id,
                 name,
@@ -718,7 +770,7 @@ impl ProjectRail {
                                 .truncate()
                                 .text_size(rems(if unfolded { 0.6875 } else { 0.78125 }))
                                 .font_weight(t.semibold())
-                                .when(unfolded, |d| d.text_color(t.muted_foreground))
+                                .when(unfolded, |d| d.text_color(t.foreground.opacity(0.9)))
                                 .child(gitviber_ui::widgets::single_line(name)),
                         )
                         .child(
@@ -762,7 +814,6 @@ impl ProjectRail {
                         arrange(cx, |o, _| o.toggle_folder(id));
                         cx.notify();
                     }))
-                    .drag_over::<DraggedProject>(move |s, _, _, cx| s.bg(cx.app_theme().active))
                     .on_drop(move |dragged: &DraggedProject, _, cx| {
                         let path = dragged.path.clone();
                         arrange(cx, |o, recent| {
@@ -856,7 +907,6 @@ impl ProjectRail {
                     .on_drag(DraggedProject { path: dragged }, |d, _, _, cx| {
                         cx.new(|_| d.clone())
                     })
-                    .drag_over::<DraggedProject>(move |s, _, _, cx| s.bg(cx.app_theme().active))
                     .on_drop(move |dragged: &DraggedProject, _, cx| {
                         let (from, to) = (dragged.path.clone(), dropped_on.clone());
                         arrange(cx, |o, recent| {
@@ -887,15 +937,30 @@ impl ProjectRail {
         }
     }
 
-    fn list(&self, drawn: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn list(&self, shown: f32, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let rows = self.rows(cx);
         let focused = self.focus.is_focused(window);
         let keyed = focused.then(|| self.hot_at(&rows)).flatten();
-        let items: Vec<AnyElement> = rows
-            .iter()
-            .enumerate()
-            .map(|(i, row)| self.row(i, row, keyed == Some(i), drawn, cx))
-            .collect();
+        let t = cx.app_theme().clone();
+        let mut items: Vec<AnyElement> = Vec::new();
+        // The lines of the folder's card being filled.
+        let mut lines: Vec<AnyElement> = Vec::new();
+        let mut first = 0;
+        for (i, row) in rows.iter().enumerate() {
+            let line = self.row(i, row, keyed == Some(i), shown, cx);
+            let Some(last) = row.group else {
+                items.push(line);
+                continue;
+            };
+            if lines.is_empty() {
+                first = i;
+            }
+            lines.push(line);
+            if last {
+                let lines = std::mem::take(&mut lines);
+                items.push(card(lines, rows[first].above, row.foot(), &t));
+            }
+        }
         let weak = cx.weak_entity();
         div()
             .id("project-rail-list")
@@ -1009,7 +1074,7 @@ impl ProjectRail {
         } else {
             (full * (shown - 1.), full)
         };
-        let list = self.list(true, window, cx);
+        let list = self.list(shown, window, cx);
         let footer = self.footer(true, &t, cx);
         let body = div()
             .flex()
@@ -1047,9 +1112,37 @@ impl ProjectRail {
     }
 }
 
-/// How far down the list row `at` starts.
+/// How far down the list row `at`'s own line starts.
 fn top_of(rows: &[Row], at: usize, t: &AppTheme) -> Pixels {
-    rows[..at].iter().map(|r| t.scaled(r.height())).sum()
+    let over: Pixels = rows[..at].iter().map(|r| t.scaled(r.height())).sum();
+    over + t.scaled(rows[at].above)
+}
+
+/// An open folder's card, round its name and its projects: the split's look in the Sessions
+/// list. Drawn as one frame behind the lines, which it doesn't move.
+fn card(lines: Vec<AnyElement>, above: f32, foot: f32, t: &AppTheme) -> AnyElement {
+    div()
+        .relative()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .w_full()
+        .mt(t.scaled(above))
+        .pb(t.scaled(foot))
+        .child(
+            div()
+                .absolute()
+                .left(px(4.))
+                .right(px(4.))
+                .top_0()
+                .bottom_0()
+                .rounded(px(9.))
+                .border_1()
+                .border_color(t.border_strong.opacity(0.65))
+                .bg(t.foreground.opacity(0.018)),
+        )
+        .children(lines)
+        .into_any_element()
 }
 
 /// A tile in the column's cell, marked when it's the open project.
@@ -1204,7 +1297,7 @@ impl Render for ProjectRail {
             );
         }
         let t = cx.app_theme().clone();
-        let list = self.list(false, window, cx);
+        let list = self.list(0., window, cx);
         let footer = self.footer(false, &t, cx);
         root.child(tracker)
             .child(
@@ -1235,7 +1328,8 @@ mod tests {
     fn names(rows: &[Row]) -> Vec<String> {
         rows.iter()
             .map(|r| match &r.kind {
-                Kind::Divider => "-".into(),
+                Kind::Heading(Section::Pinned) => "Pinned".into(),
+                Kind::Heading(Section::Projects) => "-".into(),
                 Kind::Folder { name, open, .. } => {
                     format!("{}{name}", if *open { "v " } else { "> " })
                 }
@@ -1252,17 +1346,20 @@ mod tests {
         s.project_org.move_to("/d", Place::Folder(fun));
         s.project_org.toggle_pin("/b");
         let got = rows(&s, |_| false);
-        assert_eq!(names(&got), ["/b", "v Fun", "/c", "/d", "-", "/a", "/e"]);
-        // The open folder's tint ends at its last member.
-        assert_eq!(got[1].group, Some(false));
-        assert_eq!(got[3].group, Some(true));
-        assert_eq!(got[4].group, None);
+        assert_eq!(
+            names(&got),
+            ["Pinned", "/b", "v Fun", "/c", "/d", "-", "/a", "/e"]
+        );
+        // The open folder's card ends at its last member.
+        assert_eq!(got[2].group, Some(false));
+        assert_eq!(got[4].group, Some(true));
+        assert_eq!(got[5].group, None);
 
         s.project_org.toggle_folder(fun);
         let got = rows(&s, |_| false);
-        assert_eq!(names(&got), ["/b", "> Fun", "-", "/a", "/e"]);
+        assert_eq!(names(&got), ["Pinned", "/b", "> Fun", "-", "/a", "/e"]);
         // A closed one keeps its members for its tile.
-        let Kind::Folder { members, .. } = &got[1].kind else {
+        let Kind::Folder { members, .. } = &got[2].kind else {
             panic!("a folder")
         };
         assert_eq!(members, &["/c", "/d"]);
@@ -1310,6 +1407,58 @@ mod tests {
             assert!(org.folders.is_empty());
             assert_eq!(org.place_of("/b"), Place::Pinned);
         });
+    }
+
+    /// Two folders never touch: the space between their cards is the same as around one, and
+    /// `top_of`, which the keys' scroll and row menu go by, says where each line is drawn.
+    #[gpui_kit::test]
+    fn folder_cards_stand_apart_and_top_of_says_where(cx: &mut gpui_kit::TestAppContext) {
+        gitviber_ui::test_support::config_dir("rail-cards");
+        cx.update(|cx| {
+            gitviber_ui::init(cx);
+            let mut s = state(&["/a", "/b", "/c", "/d"]);
+            let (one, two) = (
+                s.project_org.new_folder("One"),
+                s.project_org.new_folder("Two"),
+            );
+            s.project_org.move_to("/a", Place::Folder(one));
+            s.project_org.move_to("/b", Place::Folder(two));
+            s.project_org.toggle_pin("/c");
+            UiState::update(cx, |u| *u = s);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| ProjectRail::new(window, cx));
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        cx.run_until_parked();
+        let (got, at, t) = cx.update(|_, cx| {
+            let got = rows(UiState::get(cx), |_| false);
+            let t = cx.app_theme().clone();
+            let at: Vec<Pixels> = (0..got.len()).map(|i| top_of(&got, i, &t)).collect();
+            (got, at, t)
+        });
+        assert_eq!(
+            names(&got),
+            ["Pinned", "/c", "v One", "/a", "v Two", "/b", "-", "/d"]
+        );
+        let drawn: Vec<_> = (0..got.len())
+            .map(|i| {
+                let line: &'static str = Box::leak(format!("rail-line-{i}").into_boxed_str());
+                cx.debug_bounds(line).expect("drawn")
+            })
+            .collect();
+        for i in 1..got.len() {
+            assert_eq!(drawn[i].top() - drawn[0].top(), at[i] - at[0], "line {i}");
+        }
+        // From a card's last line to what is next: its foot and the free space.
+        let apart = t.scaled(CARD_FOOT + CARD_GAP);
+        assert_eq!(drawn[4].top() - drawn[3].bottom(), apart, "card to card");
+        assert_eq!(drawn[6].top() - drawn[5].bottom(), apart, "card to heading");
+        assert_eq!(
+            drawn[2].top() - drawn[1].bottom(),
+            t.scaled(CARD_GAP),
+            "row to card"
+        );
     }
 
     #[test]
