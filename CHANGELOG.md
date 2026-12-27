@@ -17,6 +17,7 @@ on GitHub are its section below.
 
 ### Changed
 
+- **The agent list** takes up to 40% of the sidebar, so more agents show at once.
 - **Words**: "Open Project…" everywhere, "Discard all…" for the button that discards every change, and clearer notes on conflicts.
 - **An agent's effort** reads "App default · Medium" like its provider and model, and "CLI default" is no longer offered. Agents that have it keep it.
 - **Saving a new agent** opens its task field, ready to type.

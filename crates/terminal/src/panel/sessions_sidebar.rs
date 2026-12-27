@@ -141,6 +141,8 @@ pub struct SessionsSidebar {
     selected: Option<PaneId>,
     /// The list is too narrow for a row's age beside its words.
     narrow: bool,
+    /// The sidebar's height as last drawn: the agents take their share of it.
+    height: gpui::Pixels,
     /// Live `cx.observe` subscriptions keyed by `TerminalPanel` entity id.
     panel_subs: HashMap<EntityId, Subscription>,
     focus: FocusHandle,
@@ -212,6 +214,7 @@ impl SessionsSidebar {
             rename: None,
             selected: None,
             narrow: false,
+            height: px(0.),
             panel_subs: HashMap::new(),
             focus: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
@@ -1301,15 +1304,16 @@ impl Render for SessionsSidebar {
 
         let sidebar = cx.weak_entity();
         let limit = t.scaled(NARROW);
-        // The list's own width, known only once it's laid out.
-        let width = canvas(
+        // The list's own size, known only once it's laid out.
+        let measure = canvas(
             move |bounds, _, cx| {
                 let narrow = bounds.size.width < limit;
+                let height = bounds.size.height;
                 let sidebar = sidebar.clone();
                 cx.defer(move |cx| {
                     let _ = sidebar.update(cx, |this, cx| {
-                        if this.narrow != narrow {
-                            this.narrow = narrow;
+                        if this.narrow != narrow || this.height != height {
+                            (this.narrow, this.height) = (narrow, height);
                             cx.notify();
                         }
                     });
@@ -1327,7 +1331,7 @@ impl Render for SessionsSidebar {
             .track_focus(&self.focus)
             .size_full()
             .relative()
-            .child(width)
+            .child(measure)
             .on_key_down(cx.listener(Self::on_key_down))
             .on_action(cx.listener(|this, _: &terminal::RenamePane, window, cx| {
                 if this.rename.is_some() || this.search.read(cx).focus_handle(cx).is_focused(window)
