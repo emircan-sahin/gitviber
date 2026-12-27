@@ -254,8 +254,23 @@ fn program(pid: u32) -> Option<String> {
             buffer.len() as u32,
         )
     };
+    if let Some(len) = usize::try_from(len).ok().filter(|&n| n > 0) {
+        return program_name(&String::from_utf8_lossy(&buffer[..len]));
+    }
+    // No path once its file is gone (rebuilt or updated while it runs): the kernel still has
+    // the short name it started under, which holds no arguments.
+    // SAFETY: as above.
+    let len = unsafe {
+        libc::proc_name(
+            pid as libc::c_int,
+            buffer.as_mut_ptr().cast(),
+            buffer.len() as u32,
+        )
+    };
     let len = usize::try_from(len).ok().filter(|&n| n > 0)?;
-    program_name(&String::from_utf8_lossy(&buffer[..len]))
+    let name = String::from_utf8_lossy(&buffer[..len]);
+    // A version for a name (`2.1.3`) is all there is to go by then.
+    program_name(&name).or_else(|| Some(name.into_owned()))
 }
 
 /// The kernel's short name for it (`comm`), which holds no arguments.
@@ -1020,6 +1035,38 @@ mod tests {
         assert!(find(&second, Who::Session(pid)).unwrap().cpu > 0.);
         to.write_all(b"stop\n").unwrap();
         shell.wait().unwrap();
+    }
+
+    /// A program rebuilt or updated while it runs has no path any more, and still counts.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn a_process_whose_file_is_gone_still_counts_by_its_name() {
+        let dir = crate::scratch::ScratchDir::new("usage-replaced").unwrap();
+        let exe = dir.path().join("devserver");
+        std::fs::copy(std::env::current_exe().unwrap(), &exe).unwrap();
+        let mut child = crate::process::spawning(|| {
+            std::process::Command::new(&exe)
+                .args(["--ignored", "--exact", "usage::tests::waits_to_be_killed"])
+                .stdout(std::process::Stdio::null())
+                .spawn()
+        })
+        .unwrap();
+        std::fs::remove_file(&exe).unwrap();
+        let pid = child.id();
+        let walk = Processes::default().walk(&[pid]);
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let session = walk.eaters.iter().find(|e| e.who == Who::Session(pid));
+        let session = session.expect("counted");
+        assert_eq!(session.name, "devserver");
+        assert!(session.memory > 0, "{session:?}");
+    }
+
+    /// The child of the test above, which kills it.
+    #[test]
+    #[ignore]
+    fn waits_to_be_killed() {
+        std::thread::sleep(std::time::Duration::from_secs(20));
     }
 
     /// Prints a reading to set beside `top` and `vm_stat`.
