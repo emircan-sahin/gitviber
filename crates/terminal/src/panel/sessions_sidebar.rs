@@ -1363,10 +1363,12 @@ impl Render for SessionsSidebar {
     }
 }
 
-/// The saved projects, as the top bar picker arranges them.
+/// The saved projects as the rail lists them, so no group moves when a project is opened.
 fn saved_projects(cx: &App) -> Vec<String> {
-    cx.try_global::<UiState>()
-        .map_or_else(Vec::new, |s| s.project_org.flat(&s.recent_projects))
+    cx.try_global::<UiState>().map_or_else(Vec::new, |s| {
+        let org = &s.project_org;
+        org.flat(&org.in_place(&s.recent_projects))
+    })
 }
 
 /// The window's project as the list has it: its main folder, or its open worktree when only
@@ -1629,8 +1631,9 @@ mod tests {
             gitviber_ui::init(cx);
             gitviber_ui::install_core(cx);
             crate::init(cx);
+            // Their places are the order they were added in, not the last opened.
             let saved = [&nested, &b, &a].map(|p| p.to_string_lossy().into_owned());
-            UiState::update(cx, |s| s.recent_projects = saved.to_vec());
+            UiState::update(cx, |s| saved.iter().for_each(|p| s.add_recent_project(p)));
         });
         let (_, cx) = cx.add_window_view(|_, _| Empty);
         let ws = cx.update(|window, cx| {

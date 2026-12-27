@@ -193,6 +193,7 @@ impl UiState {
         self.recent_projects.insert(0, root.to_string());
         self.cap_recent_projects();
         self.project_org.assign_colors(&self.recent_projects);
+        self.project_org.keep_places(&self.recent_projects);
     }
 
     /// The oldest ones past the cap fall off the end, never a kept one or the one just opened.
@@ -416,8 +417,9 @@ pub(crate) fn init(cx: &mut App) {
     if !dropped && let Ok(Value::Object(map)) = serde_json::to_value(&state) {
         store::take_as_read(&path, map);
     }
-    // A file from before colors were kept: given now, saved with the next change.
+    // A file from before colors or places were kept: given now, saved with the next change.
     state.project_org.assign_colors(&state.recent_projects);
+    state.project_org.keep_places(&state.recent_projects);
     cx.set_global(state);
     if dropped {
         store::keep_copy(&path);

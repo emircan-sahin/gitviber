@@ -17,7 +17,8 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, App, AppContext as _, Context, DispatchPhase, Entity,
+    Animation, AnimationExt as _, AnyElement, App, AppContext as _, Context, DispatchPhase, Empty,
+    Entity,
     FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent,
     MouseExitEvent, MouseMoveEvent, ParentElement as _, Pixels, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window, canvas,
@@ -88,9 +89,9 @@ impl Row {
 /// The arranged list as the rail's rows. A folder that is gone sinks within its own part.
 fn rows(state: &UiState, gone: impl Fn(&str) -> bool) -> Vec<Row> {
     let org = &state.project_org;
-    let recent = &state.recent_projects;
-    let order = org.order(recent);
-    let mut lines = org.layout(recent, "", false).into_iter().peekable();
+    // The rail's places are fixed: opening a project never moves a tile under the pointer.
+    let order = org.in_place(&state.recent_projects);
+    let mut lines = org.layout(&order, "", false).into_iter().peekable();
     let mut out: Vec<Row> = Vec::new();
     while let Some(line) = lines.next() {
         // The projects of `place` that follow, taken off the list.
@@ -167,6 +168,9 @@ pub struct ProjectRail {
     naming: Option<(u64, Entity<InputState>, Subscription)>,
     /// The menu opened on a row, while it's up.
     menu: Option<WeakEntity<PopupMenu>>,
+    /// The clicked row, which shows no path tooltip until the pointer leaves it: one still
+    /// on its way when the row was pressed would come up anyway.
+    quiet: Option<String>,
     /// Waiting to open, or to close.
     timer: Option<Task<()>>,
     home: Option<String>,
@@ -205,6 +209,7 @@ impl ProjectRail {
             by_key: false,
             naming: None,
             menu: None,
+            quiet: None,
             timer: None,
             home: home_dir(),
             _subs: subs,
@@ -781,19 +786,34 @@ impl ProjectRail {
                 let (clicked, dropped_on, dragged, asked) =
                     (path.clone(), path.clone(), path.clone(), path.clone());
                 let (main, menu_away) = (self.main.clone(), away);
+                let left = path.clone();
                 base.cursor_pointer()
                     .child(wash)
                     .child(cell(tile.into_any_element(), current, &t))
                     .children(words)
                     .children(actions)
                     .when(open, |d| {
+                        let (rail, row) = (cx.weak_entity(), path.clone());
                         d.tooltip(move |window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(detail.clone())
-                                .build(window, cx)
+                            let quiet = rail
+                                .upgrade()
+                                .is_some_and(|r| r.read(cx).quiet.as_ref() == Some(&row));
+                            if quiet {
+                                cx.new(|_| Empty).into()
+                            } else {
+                                gpui_kit::component::tooltip::Tooltip::new(detail.clone())
+                                    .build(window, cx)
+                            }
                         })
                     })
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, _| {
+                        if !hovered && this.quiet.as_ref() == Some(&left) {
+                            this.quiet = None;
+                        }
+                    }))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.hot = Some(RowId::Project(clicked.clone()));
+                        this.quiet = Some(clicked.clone());
                         this.by_key = false;
                         this.open_row(&clicked, cx);
                         cx.notify();
@@ -804,7 +824,10 @@ impl ProjectRail {
                     .drag_over::<DraggedProject>(move |s, _, _, cx| s.bg(cx.app_theme().active))
                     .on_drop(move |dragged: &DraggedProject, _, cx| {
                         let (from, to) = (dragged.path.clone(), dropped_on.clone());
-                        arrange(cx, |o, recent| o.drop_on(&from, DropOn::Before(to), recent));
+                        arrange(cx, |o, recent| {
+                            o.keep_places(recent);
+                            o.put_before(&from, &to);
+                        });
                     })
                     .context_menu(move |menu, window, cx| {
                         let shown = cx.entity().downgrade();
@@ -1167,7 +1190,7 @@ mod tests {
 
     fn state(paths: &[&str]) -> UiState {
         let mut s = UiState::default();
-        for p in paths.iter().rev() {
+        for p in paths {
             s.add_recent_project(p);
         }
         s
@@ -1207,6 +1230,16 @@ mod tests {
             panic!("a folder")
         };
         assert_eq!(members, &["/c", "/d"]);
+    }
+
+    #[test]
+    fn opening_a_project_moves_no_tile_and_a_new_one_goes_last() {
+        let mut s = state(&["/a", "/b", "/c"]);
+        s.add_recent_project("/c");
+        assert_eq!(names(&rows(&s, |_| false)), ["/a", "/b", "/c"]);
+        s.add_recent_project("/d");
+        s.add_recent_project("/a");
+        assert_eq!(names(&rows(&s, |_| false)), ["/a", "/b", "/c", "/d"]);
     }
 
     #[test]

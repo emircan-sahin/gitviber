@@ -1,7 +1,8 @@
-//! How the saved projects are arranged: pinned ones on top, named folders, the rest by last
-//! opened or in the user's own order, and each project's tile color. `UiState::recent_projects`
-//! stays the list of projects, the latest opened first; this only arranges it, so a path it
-//! names that isn't in that list shows nowhere.
+//! How the saved projects are arranged: pinned ones on top, named folders, the rest, and each
+//! project's tile color. Every project keeps a place (`manual`), which the rail shows; the
+//! pickers may list them by last opened instead. `UiState::recent_projects` stays the list of
+//! projects, the latest opened first; this only arranges it, so a path it names that isn't in
+//! that list shows nowhere.
 
 use std::collections::BTreeMap;
 
@@ -18,7 +19,7 @@ pub enum ProjectSort {
     /// Last opened on top.
     #[default]
     Recent,
-    /// Where the user dragged them; one not placed yet (just opened) shows on top.
+    /// The places they keep, as the rail shows them.
     Manual,
 }
 
@@ -43,9 +44,12 @@ pub struct ProjectFolder {
 pub struct ProjectOrg {
     #[serde(deserialize_with = "lenient")]
     pub sort: ProjectSort,
-    /// Every project in the user's order, kept while Recent shows so switching back restores it.
+    /// Every project in the place it keeps: a new one goes to the end, only a drag moves one.
     #[serde(deserialize_with = "lenient_list")]
     pub manual: Vec<String>,
+    /// `manual` was taken from what the list showed; before that it could be stale.
+    #[serde(deserialize_with = "lenient")]
+    pub placed: bool,
     #[serde(deserialize_with = "lenient_list")]
     pub pinned: Vec<String>,
     #[serde(deserialize_with = "lenient_list")]
@@ -204,13 +208,36 @@ impl ProjectOrg {
 
     /// `recent` (latest opened first) in the order chosen.
     pub fn order(&self, recent: &[String]) -> Vec<String> {
-        let mut out = recent.to_vec();
-        if self.sort == ProjectSort::Manual {
-            let at = |p: &String| self.manual.iter().position(|m| m == p);
-            // Stable: ones not placed yet keep their recency among themselves, above the rest.
-            out.sort_by_key(|p| at(p).map_or((0, 0), |i| (1, i)));
+        match self.sort {
+            ProjectSort::Recent => recent.to_vec(),
+            ProjectSort::Manual => self.in_place(recent),
         }
+    }
+
+    /// `recent` in the places the projects keep, whatever was opened last.
+    pub fn in_place(&self, recent: &[String]) -> Vec<String> {
+        let mut out = recent.to_vec();
+        out.sort_by_key(|p| self.manual.iter().position(|m| m == p).unwrap_or(usize::MAX));
         out
+    }
+
+    /// Gives each project in `recent` without a place one, after the others. The first time,
+    /// the places are the order the list showed until then.
+    pub fn keep_places(&mut self, recent: &[String]) {
+        if !self.placed {
+            let mut shown = recent.to_vec();
+            if self.sort == ProjectSort::Manual {
+                let at = |p: &String| self.manual.iter().position(|m| m == p);
+                shown.sort_by_key(|p| at(p).map_or((0, 0), |i| (1, i)));
+            }
+            self.manual = shown;
+            self.placed = true;
+        }
+        for path in recent.iter().rev() {
+            if !self.manual.contains(path) {
+                self.manual.push(path.clone());
+            }
+        }
     }
 
     pub fn move_to(&mut self, path: &str, place: Place) {
@@ -237,14 +264,8 @@ impl ProjectOrg {
         self.move_to(path, to);
     }
 
-    /// Manual order, seeded with what showed: the user's earlier order where there was one.
     pub fn set_sort(&mut self, sort: ProjectSort, recent: &[String]) {
-        if sort == ProjectSort::Manual {
-            let was = self.sort;
-            self.sort = ProjectSort::Manual;
-            self.manual = self.order(recent);
-            self.sort = was;
-        }
+        self.keep_places(recent);
         self.sort = sort;
     }
 
@@ -264,13 +285,25 @@ impl ProjectOrg {
                 return;
             }
         }
-        // A drop among its own: the user wants it there, which only manual order keeps.
+        // A drop among its own: the user wants it there, which only manual order shows.
         self.set_sort(ProjectSort::Manual, recent);
+        self.put_before(path, &before);
+    }
+
+    /// `path` just above `before`, in that row's place.
+    pub fn put_before(&mut self, path: &str, before: &str) {
+        if before == path {
+            return;
+        }
+        let to = self.place_of(before);
+        if self.place_of(path) != to {
+            self.move_to(path, to);
+        }
         self.manual.retain(|p| p != path);
         let at = self
             .manual
             .iter()
-            .position(|p| *p == before)
+            .position(|p| p == before)
             .unwrap_or(self.manual.len());
         self.manual.insert(at, path.to_string());
     }
@@ -571,16 +604,32 @@ mod tests {
         org.drop_on("/r/a", DropOn::Before("/r/c".into()), &recent);
         assert_eq!(org.sort, ProjectSort::Manual);
         assert_eq!(org.flat(&recent), ["/r/a", "/r/c", "/r/b"]);
-        // Opening another project doesn't move the placed ones; the new one shows on top.
+        // Opening another project doesn't move the placed ones; the new one goes to the end.
         let recent = list(&["/r/d", "/r/b", "/r/c", "/r/a"]);
-        assert_eq!(org.flat(&recent), ["/r/d", "/r/a", "/r/c", "/r/b"]);
+        org.keep_places(&recent);
+        assert_eq!(org.flat(&recent), ["/r/a", "/r/c", "/r/b", "/r/d"]);
         // Back to recent and to manual again: the order the user made returns.
         org.set_sort(ProjectSort::Recent, &recent);
         assert_eq!(org.flat(&recent), recent);
         org.set_sort(ProjectSort::Manual, &recent);
-        assert_eq!(org.flat(&recent), ["/r/d", "/r/a", "/r/c", "/r/b"]);
+        assert_eq!(org.flat(&recent), ["/r/a", "/r/c", "/r/b", "/r/d"]);
         org.drop_on("/r/d", DropOn::Before("/r/d".into()), &recent);
-        assert_eq!(org.flat(&recent), ["/r/d", "/r/a", "/r/c", "/r/b"]);
+        assert_eq!(org.flat(&recent), ["/r/a", "/r/c", "/r/b", "/r/d"]);
+    }
+
+    #[test]
+    fn the_first_places_are_what_the_list_showed() {
+        // A file from a build without places, sorted by last opened: its old hand order is
+        // stale and gives way to what showed.
+        let recent = list(&["/r/c", "/r/b", "/r/a"]);
+        let mut org: ProjectOrg = serde_json::from_str(r#"{"manual": ["/r/a", "/r/b"]}"#).unwrap();
+        org.keep_places(&recent);
+        assert_eq!(org.in_place(&recent), recent);
+        // Sorted by hand: that order, with what wasn't placed on top as it showed.
+        let mut org: ProjectOrg =
+            serde_json::from_str(r#"{"sort": "manual", "manual": ["/r/a", "/r/b"]}"#).unwrap();
+        org.keep_places(&recent);
+        assert_eq!(org.in_place(&recent), ["/r/c", "/r/a", "/r/b"]);
     }
 
     #[test]
