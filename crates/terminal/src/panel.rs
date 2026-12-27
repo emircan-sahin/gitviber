@@ -2189,8 +2189,8 @@ impl TerminalPanel {
         .detach();
     }
 
-    /// Kills `ids`, asking first when one of them runs a command (an agent, a dev server), never
-    /// for a shell at its prompt.
+    /// Closes `ids`, asking first when one of them runs a command (an agent, a dev server), never
+    /// for a shell at its prompt. `what` names them in the question.
     fn kill(
         &mut self,
         ids: Vec<PaneId>,
@@ -2217,22 +2217,30 @@ impl TerminalPanel {
         }
         self.killing = true;
         let commands = if busy == 1 {
-            "1 command".to_string()
+            "1 command is".to_string()
         } else {
-            format!("{busy} commands")
+            format!("{busy} commands are")
+        };
+        // A tab holding several is still one thing.
+        let inside = if what.ends_with("terminals") {
+            "them"
+        } else {
+            "it"
         };
         let answer = window.prompt(
             PromptLevel::Warning,
-            &format!("Kill {what}"),
-            Some(&format!("Killing {what} stops {commands} still running.")),
-            &["Kill", "Cancel"],
+            &format!("Close {what}?"),
+            Some(&format!(
+                "{commands} still running in {inside} and will stop."
+            )),
+            &["Close", "Cancel"],
             cx,
         );
         cx.spawn_in(window, async move |this, cx| {
-            let kill = answer.await.ok() == Some(0);
+            let close = answer.await.ok() == Some(0);
             let _ = this.update_in(cx, |this, window, cx| {
                 this.killing = false;
-                if kill {
+                if close {
                     for id in ids {
                         this.close_pane(id, window, cx);
                     }
@@ -2258,7 +2266,12 @@ impl TerminalPanel {
             .find(|g| g.id == gid)
             .map(|g| g.panes.clone())
             .unwrap_or_default();
-        self.kill(ids, "this terminal", window, cx);
+        let what = if ids.len() == 1 {
+            "this terminal"
+        } else {
+            "this tab"
+        };
+        self.kill(ids, what, window, cx);
     }
 
     /// Kills the tab at `index`, asking first as ⌘W does.
@@ -2275,8 +2288,13 @@ impl TerminalPanel {
             .iter()
             .filter(|g| g.id != gid)
             .flat_map(|g| g.panes.clone())
-            .collect();
-        self.kill(ids, "the other terminals", window, cx);
+            .collect::<Vec<_>>();
+        let what = if ids.len() == 1 {
+            "the other terminal"
+        } else {
+            "the other terminals"
+        };
+        self.kill(ids, what, window, cx);
     }
 
     /// Kills every pane in this panel, asking first if any command or agent is still running.
@@ -3379,7 +3397,7 @@ impl TerminalPanel {
                             ),
                     )
                     .child(
-                        Self::icon_button("kill", IconName::Trash, "Kill terminal")
+                        Self::icon_button("kill", IconName::Trash, "Close terminal")
                             .disabled(!has)
                             .debug_selector(|| "toolbar-close".into())
                             .on_click(cx.listener(|this, _, w, cx| this.close_focused(w, cx))),
@@ -4002,11 +4020,11 @@ impl TerminalPanel {
                     .icon(IconName::SquareArrowOutUpRight),
                 )
                 .separator()
-                .item(item("Kill Terminal", |this, gid, w, cx| {
+                .item(item("Close Terminal", |this, gid, w, cx| {
                     this.close_group(gid, w, cx)
                 }))
                 .when(!alone, |m| {
-                    m.item(item("Kill Others", |this, gid, w, cx| {
+                    m.item(item("Close Others", |this, gid, w, cx| {
                         this.close_other_groups(gid, w, cx)
                     }))
                 })
@@ -4708,7 +4726,7 @@ impl TerminalPanel {
                     .child(action(
                         "kill-pane",
                         IconName::X,
-                        "Kill pane",
+                        "Close pane",
                         |this, id, w, cx| this.kill(vec![id], "this terminal", w, cx),
                     )),
             )
@@ -4768,7 +4786,7 @@ impl TerminalPanel {
                     .icon(IconName::SquareArrowOutUpRight),
                 )
                 .separator()
-                .item(item("Kill Pane", |this, id, w, cx| {
+                .item(item("Close Pane", |this, id, w, cx| {
                     this.kill(vec![id], "this terminal", w, cx)
                 }))
             })
@@ -6205,7 +6223,7 @@ mod tests {
 
     /// Only a close that takes the keys moves them: a shell exiting (or its worktree removed)
     /// while the user types elsewhere leaves them there; the focused pane's exit gives them to the
-    /// open tab's pane, as does a menu's Kill that put its focus back on the pane it killed. The
+    /// open tab's pane, as does a menu's Close that put its focus back on the pane it closed. The
     /// last one going leaves the panel empty and the keys where they were.
     #[gpui::test]
     fn a_close_moves_the_keys_only_when_it_took_them(cx: &mut TestAppContext) {
@@ -6249,8 +6267,8 @@ mod tests {
         assert_eq!(count(cx), 1);
         assert!(keys_of(&active(cx), cx));
 
-        // Kill Terminal in a tab's menu: the menu has the keys, its dismiss gives them back to the
-        // pane it killed, after the kill.
+        // Close Terminal in a tab's menu: the menu has the keys, its dismiss gives them back to the
+        // pane it closed, after the close.
         let menu = cx.update(|_, cx| cx.focus_handle());
         panel.update_in(cx, |p, window, cx| {
             p.open_terminal(dir.clone(), None, window, cx)
@@ -6511,7 +6529,7 @@ mod tests {
                         }
                         panel.update_in(cx, |p, window, cx| p.close_tab_at(0, window, cx));
                         if cx.has_pending_prompt() {
-                            cx.simulate_prompt_answer("Kill");
+                            cx.simulate_prompt_answer("Close");
                         }
                         cx.run_until_parked();
                     }

@@ -206,7 +206,7 @@ impl Render for PopoutTerminalWindow {
                             .ghost()
                             .xsmall()
                             .icon(Icon::new(IconName::Trash))
-                            .tooltip("Kill terminal and close window")
+                            .tooltip("Close terminal and window")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.kill_and_close(window, cx);
