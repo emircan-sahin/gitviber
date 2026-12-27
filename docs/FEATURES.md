@@ -56,7 +56,8 @@ Give every agent its own worktree and switch between them from the top bar.
 
 **Settings → Appearance → Project rail** (Always, On hover, Off) keeps your projects at the left
 edge, with your folders and each project's own icon. Point at it to see the names. Click a tile to
-open the project, drag it to reorder or into a folder, or right-click it for more. GitViber looks
+open the project, drag it to reorder or into a folder, or right-click it for more. A project keeps
+its place: opening one moves nothing and a new one goes to the end. GitViber looks
 for a picture in the project, then shows its language. **Icon** in the menu picks an image or a
 website's icon instead, and **Automatic** goes back.
 
@@ -229,6 +230,7 @@ reading.
   editor. Choose a portrait, provider, model and effort, name the agent (for example, `translator`)
   and write instructions. **Rewrite with model** sends your brief
   to the selected local CLI and puts its response back in the editor. Review it before saving.
+  Saving a new agent opens its task field.
   GitViber stores each skill under `agents/<name>/SKILL.md` in its configuration directory.
   Click a portrait to write a task. **Run** sends the role and task to the CLI without a repository
   attachment. Copy the latest answer or open a separate interactive terminal with the role.

@@ -22,7 +22,8 @@ pub(super) const TOP: f32 = 32.;
 
 pub(super) enum EditorEvent {
     Close,
-    Saved,
+    /// With the agent itself when it's a new one.
+    Saved(Option<Box<Skill>>),
     Deleted(String),
 }
 
@@ -75,6 +76,8 @@ const PERIODS: [u32; 5] = [0, 15, 60, 360, 1440];
 
 pub(super) struct AgentEditor {
     original: Option<Skill>,
+    /// The new agent being saved.
+    made: Option<Box<Skill>>,
     name: Entity<InputState>,
     body: Entity<TextareaState>,
     task: Entity<TextareaState>,
@@ -215,6 +218,7 @@ impl AgentEditor {
             avatar: from.map_or(avatar, |s| s.avatar),
             minutes: from.map_or(0, |s| s.schedule.minutes),
             original,
+            made: None,
             name: name_input,
             body: body_input,
             task: task_input,
@@ -531,6 +535,7 @@ impl AgentEditor {
             Err(why) => return failed(self, Field::Model, why, window, cx),
         };
         let original = self.original.clone();
+        self.made = original.is_none().then(|| Box::new(skill.clone()));
         self.run(action, window, cx, move |cancel| match action {
             Action::Test => {
                 let task = match skill.schedule.task.as_str() {
@@ -589,7 +594,7 @@ impl AgentEditor {
             Err(why) if why == gitviber_core::suggest::CANCELLED => {}
             result if action == Action::Test => self.tested = Some(Tested { result, seconds }),
             Ok(text) => match action {
-                Action::Save => cx.emit(EditorEvent::Saved),
+                Action::Save => cx.emit(EditorEvent::Saved(self.made.take())),
                 Action::Delete => cx.emit(EditorEvent::Deleted(text)),
                 Action::Draft => {
                     let before = self.body.read(cx).value().to_string();
@@ -1042,11 +1047,11 @@ impl AgentEditor {
                 };
                 let shown = match self.effort.as_str() {
                     "" if resolved.is_empty() => Shown::plain("App default"),
-                    // The narrow cell has room for what the default comes to, muted to say so.
                     "" => Shown {
-                        resolved: resolved.clone(),
-                        ..Shown::plain("")
+                        resolved: format!("· {resolved}"),
+                        ..Shown::plain("App default")
                     },
+                    // Only a file written before says so: it isn't offered.
                     "auto" => Shown::plain("CLI default"),
                     level => Shown::plain(capitalized(level)),
                 };
@@ -1057,9 +1062,8 @@ impl AgentEditor {
                             e.effort = v;
                             e.touched(cx);
                         };
-                        menu = choice(menu, &editor, "", default_label.clone(), &now, set);
-                        menu = choice(menu, &editor, "auto", "CLI default".into(), &now, set)
-                            .separator();
+                        menu =
+                            choice(menu, &editor, "", default_label.clone(), &now, set).separator();
                         for level in &levels {
                             menu = choice(menu, &editor, level, capitalized(level), &now, set);
                         }
@@ -1078,9 +1082,9 @@ impl AgentEditor {
                 h_flex()
                     .gap_2()
                     .items_end()
-                    .child(cell(5., "Provider", t, provider))
-                    .child(cell(5., "Model", t, model))
-                    .child(cell(3., "Effort", t, effort)),
+                    .child(cell(5.5, "Provider", t, provider))
+                    .child(cell(4.5, "Model", t, model))
+                    .child(cell(4., "Effort", t, effort)),
             )
             .children(self.error_for(Field::Model).map(|why| problem_line(why, t)))
     }
@@ -1613,6 +1617,32 @@ mod tests {
             assert_eq!(e.body.read(cx).value().as_ref(), "one\ntwo");
             assert_eq!(e.error.as_ref().unwrap().0, Field::Task);
         });
+    }
+
+    #[gpui::test]
+    fn saving_a_new_agent_opens_its_task_field(cx: &mut TestAppContext) {
+        let (sidebar, cx) = sidebar(cx);
+        let view = open(&sidebar, None, cx);
+        view.update(cx, |e, cx| {
+            e.provider = "claude".into();
+            cx.notify();
+        });
+        cx.simulate_input("helper");
+        view.update_in(cx, |e, window, cx| {
+            e.body.focus_handle(cx).focus(window, cx)
+        });
+        cx.simulate_input("Help.");
+        cx.simulate_keystrokes(SAVE);
+        draw(cx);
+        assert!(!dialog_up(cx));
+        cx.simulate_input("the task");
+        let task = sidebar.read_with(cx, |s, cx| {
+            s.studio
+                .composer
+                .as_ref()
+                .map(|c| (c.skill.name.clone(), c.input.read(cx).value().to_string()))
+        });
+        assert_eq!(task, Some(("helper".into(), "the task".into())));
     }
 
     #[gpui::test]

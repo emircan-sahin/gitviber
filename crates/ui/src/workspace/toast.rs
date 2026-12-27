@@ -5,9 +5,11 @@
 //! while the pointer is on it or the window is in the background. An error stays until closed,
 //! and so does a toast whose button is the only way forward (Sign in, Locate…, Retry). One whose
 //! buttons are all optional goes like any success: Undo (`Toast::undo`) is a second chance, Show
-//! Logs (`Toast::extra`) a way to learn more.
+//! Logs (`Toast::extra`) a way to learn more. Every one has a close button in sight.
 
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use gpui_kit::base::text::{TextView, TextViewStyle};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -43,6 +45,10 @@ pub struct Toast {
     pub closed: Option<ToastClosed>,
     /// How many of its buttons are optional (Undo, an extra): with only those, it goes by itself.
     pub optional: usize,
+    /// Goes by itself after this long, whatever its buttons.
+    pub lasting: Option<Duration>,
+    /// Its button acts on the open project: it goes when another is opened.
+    pub of_project: bool,
 }
 
 /// `Toast::on_close`'s hook.
@@ -84,6 +90,8 @@ impl Toast {
             detail: None,
             closed: None,
             optional: 0,
+            lasting: None,
+            of_project: false,
         }
     }
     pub fn info(message: impl Into<SharedString>) -> Self {
@@ -106,6 +114,19 @@ impl Toast {
     /// Text shown folded under Details: a hook's output, git's own words under an explanation.
     pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
         self.detail = Some(detail.into()).filter(|d| !d.is_empty());
+        self
+    }
+
+    /// For a button that means something only in the project that's open ("Committed · Undo").
+    pub fn of_project(mut self) -> Self {
+        self.of_project = true;
+        self
+    }
+
+    /// Goes by itself after `time`, whatever its buttons: for a word that needs longer than
+    /// most and no answer.
+    pub fn lasting(mut self, time: Duration) -> Self {
+        self.lasting = Some(time);
         self
     }
 
@@ -163,7 +184,7 @@ impl Toast {
     /// nor one with a button that's the way forward.
     pub fn autohides(&self) -> bool {
         let buttons = usize::from(self.action.is_some()) + self.more.len();
-        self.kind != ToastKind::Error && buttons == self.optional
+        self.lasting.is_some() || (self.kind != ToastKind::Error && buttons == self.optional)
     }
 
     /// Shows it in `window` now.
@@ -202,6 +223,10 @@ impl Toast {
         };
         // After `action`, which keeps any toast with a button up.
         let note = note.autohide(autohide);
+        let note = match self.lasting {
+            Some(time) => note.hide_after(time),
+            None => note,
+        };
         let (more, detail) = (self.more, self.detail);
         let note = if more.is_empty() && detail.is_none() {
             note
@@ -288,8 +313,32 @@ impl Toast {
                     .into_any_element()
             })
         };
+        let note = if self.of_project {
+            bound_to_project(note)
+        } else {
+            note
+        };
         window.push_notification(note, cx);
     }
+}
+
+/// What names the notices that go with their project.
+struct OfProject;
+
+/// `note` as one whose button acts on the open project (`Toast::of_project`).
+pub fn bound_to_project(note: Notification) -> Notification {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    note.id1::<OfProject>(NEXT.fetch_add(1, Ordering::Relaxed))
+}
+
+/// Takes down the notices bound to the project that was open, once this update is done.
+pub(super) fn drop_project_notices(window: &mut Window, cx: &mut App) {
+    window.defer(cx, |window, cx| {
+        // A window without the root has no notices to take down (a bare one in a test).
+        if window.root::<gpui_kit::base::Root>().flatten().is_some() {
+            window.remove_notification::<OfProject>(cx);
+        }
+    });
 }
 
 /// Plain text the user can select and copy (⌘C), its line breaks and spacing as written: git's
@@ -387,6 +436,35 @@ mod tests {
         fn render(&mut self, _: &mut Window, _: &mut gpui_kit::Context<Self>) -> impl IntoElement {
             div()
         }
+    }
+
+    #[gpui_kit::test]
+    fn a_projects_notice_goes_when_another_project_is_opened(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::AppContext as _;
+        crate::test_support::config_dir("toast-project");
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let host = cx.new(|_| Host);
+            gpui_kit::base::Root::new(gpui_kit::AnyView::from(host), window, cx)
+        });
+        let ws = cx.update(|window, cx| {
+            let ws = cx.new(crate::workspace::Workspace::new);
+            ws.update(cx, |ws, cx| ws.open_project("/w/a".into(), window, cx));
+            ws
+        });
+        cx.update(|window, cx| {
+            Toast::success("Committed")
+                .of_project()
+                .action("Undo", |_, _| {})
+                .show(window, cx);
+            Toast::success("Path copied").show(window, cx);
+        });
+        cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_project("/w/b".into(), window, cx)));
+        cx.run_until_parked();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(cx.update(|window, cx| window.notifications(cx).len()), 1);
     }
 
     /// An Undo toast waits while the window is in the background, then goes; Locate… stays.

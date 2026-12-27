@@ -10,13 +10,18 @@ on GitHub are its section below.
 
 - **Sessions by project.** The Sessions sidebar groups terminals and agents under their project. Start one in any saved project with **+**, and split, zoom or move a pane from its row.
 - **Status bar.** Your recent projects are a click away on the left. On the right are the CPU and memory of GitViber and everything its terminals run, and the free space on the project's disk. Hover for the heaviest sessions.
-- **Project rail.** Point at it to see names. It shows your folders and finds each project's icon by itself. Choose Always, On hover or Off in Settings → Appearance.
+- **Project rail.** Point at it to see names. It shows your folders and finds each project's icon by itself. A project keeps its place; only a drag, a pin or a folder moves it. Choose Always, On hover or Off in Settings → Appearance.
 - **Settings backups.** GitViber copies its settings before a new version first runs. Settings → Updates restores them, with Undo.
 - **Restore Last Terminals**, in the terminal's **+** menu and the command palette.
 - **Cancel a dictation** with a tap of right Option. A long one can be undone for a few seconds.
 
 ### Changed
 
+- **Voice settings**: Save also tests the key, hints are in plain words, and every language can be picked by hand, not only five.
+- **The agent list** takes up to 40% of the sidebar, so more agents show at once.
+- **Words**: "Open Project…" everywhere, "Discard all…" for the button that discards every change, and clearer notes on conflicts.
+- **An agent's effort** reads "App default · Medium" like its provider and model, and "CLI default" is no longer offered. Agents that have it keep it.
+- **Saving a new agent** opens its task field, ready to type.
 - **Agents** are created and edited in a dialog, with model and effort picked separately. An agent's last answer is kept across restarts, a missed schedule runs once after launch or wake, and a finished task notifies you when you are away.
 - **Dictation** goes into the text field you're in, not always the terminal, and the preview keeps your newest words in view. The model picker is gone: speech is always live, with the recording as a fallback.
 - **Going to a session** keeps the zoomed layout. A zoomed pane shows "2 of 4" and Show All, and state marks have shapes as well as colors.
@@ -29,6 +34,15 @@ on GitHub are its section below.
 
 ### Fixed
 
+- **Screen readers** get a name for project, session and agent rows.
+- **State marks and arrows** grow with the interface size.
+- **Sidebars grow with the interface size**, so text stays readable when zoomed in, and a narrow Sessions list drops the age before the state.
+- **Project tiles** show the same two letters in the rail, menus and status bar, and numbered projects differ (P1, P2).
+- **Small text in the Sessions and Agents lists** is easier to read in the light themes, and "Needs you" is said once, in one colour.
+- **Keyboard focus** shows as a ring on session, agent and project rows and other custom buttons.
+- **A notice with an Undo or another action for one project**, such as "Committed · Undo", goes when you open another project or worktree.
+- **Notices** always show their close button. The one about the new keyboard shortcuts goes by itself after 20 seconds and doesn't come back.
+- **Naming a project folder** replaces "New Folder" as you type, and Escape unmakes a folder just created.
 - **Right-click menus in the worktree, branch and project lists** work all over: an item past the list's edge no longer closes the list without running.
 - **Settings** survive updates: a terminal font, size or theme you chose is no longer reset, and changing one setting no longer rewrites others. A data file that can't be read is set aside instead of being overwritten.
 - **Terminals** from your last run stay on offer until you restore or forget them. A restored agent keeps its resume command until it runs again.

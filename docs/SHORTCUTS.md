@@ -91,7 +91,7 @@ In the terminal Ctrl with a letter stays the shell's, so Ctrl+B, Ctrl+E and Ctrl
 | `⌃⌘C` | Focus the commit message (in the Changes panel); again, back where focus was |
 | `⌘↵` | Commit (in the commit message); create the tag (in its message); post the comment (in an issue's comment) |
 | `⌃⇧⌘T` `⌃⇧⌘P` `⌃⌘P` | Fetch, pull, push |
-| `⌘O` | Open repository |
+| `⌘O` | Open project |
 
 ## The classic preset
 

@@ -275,14 +275,15 @@ pub enum Look {
 
 /// [`StatusDot`]'s shape in another color: a highlighted menu row's text color, say.
 pub fn state_mark(look: Look, color: Hsla) -> gpui_kit::AnyElement {
+    // In rems, so the marks grow with the text beside them: 9 and 6 px at 100%.
     let icon = |name| {
         div()
             .flex_none()
-            .size(px(9.))
-            .child(Icon::new(name).size(px(9.)).text_color(color))
+            .size(rems(0.5625))
+            .child(Icon::new(name).size_full().text_color(color))
             .into_any_element()
     };
-    let dot = || div().flex_none().size(px(6.)).rounded_full().bg(color);
+    let dot = || div().flex_none().size(rems(0.375)).rounded_full().bg(color);
     match look {
         Look::Done => icon(IconName::Check),
         Look::Working => icon(IconName::LoaderCircle),

@@ -1436,6 +1436,8 @@ mod tests {
                 ("renamed", t.renamed),
                 ("conflict", t.conflict),
                 ("info", t.info),
+                // "Needs you", in its dot's red.
+                ("destructive", t.destructive),
             ] {
                 for s in surfaces {
                     let c = contrast(over(color, rgb(s)), rgb(s));

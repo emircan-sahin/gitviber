@@ -30,7 +30,7 @@ pub use file_icon::{FileIcon, file_icon_path, folder_icon_path};
 pub use form_enter::form_enter;
 pub use keycaps::{Keycaps, chord_kbd, command_kbd, find_option_kbd, key_hint, key_hints};
 pub use list_keys::{Ends, PAGE, list_step, on_list_keys};
-pub use pressable::Pressable;
+pub use pressable::{Pressable, focus_ring};
 pub use project_tile::{DraggedProject, project_tile, swatch_tile};
 pub use relative_time::{
     RelativeTime, clock_time, full_date, now_unix, relative_time, repaint_next_minute,

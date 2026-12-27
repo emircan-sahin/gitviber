@@ -8,8 +8,12 @@ use std::time::Duration;
 
 use gitviber_ui::actions::{project as project_cmds, workbench};
 use gitviber_ui::memory::Live;
-use gitviber_ui::projects::{DropOn, Line, Place, Section, home_dir, home_relative, project_name};
-use gitviber_ui::widgets::{DraggedProject, Ends, command_kbd, list_step, project_tile};
+use gitviber_ui::projects::{
+    DropOn, Line, MadeFolder, Place, Section, home_dir, home_relative, project_name,
+};
+use gitviber_ui::widgets::{
+    DraggedProject, Ends, Pressable as _, command_kbd, list_step, project_tile,
+};
 use gitviber_ui::{ActiveAppTheme as _, AppTheme, UiState};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -17,8 +21,8 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, App, AppContext as _, Context, DispatchPhase, Entity,
-    FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent,
+    Animation, AnimationExt as _, AnyElement, App, AppContext as _, Context, DispatchPhase, Empty,
+    Entity, FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent,
     MouseExitEvent, MouseMoveEvent, ParentElement as _, Pixels, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window, canvas,
     deferred, div, point, prelude::FluentBuilder as _, px, rems,
@@ -88,9 +92,9 @@ impl Row {
 /// The arranged list as the rail's rows. A folder that is gone sinks within its own part.
 fn rows(state: &UiState, gone: impl Fn(&str) -> bool) -> Vec<Row> {
     let org = &state.project_org;
-    let recent = &state.recent_projects;
-    let order = org.order(recent);
-    let mut lines = org.layout(recent, "", false).into_iter().peekable();
+    // The rail's places are fixed: opening a project never moves a tile under the pointer.
+    let order = org.in_place(&state.recent_projects);
+    let mut lines = org.layout(&order, "", false).into_iter().peekable();
     let mut out: Vec<Row> = Vec::new();
     while let Some(line) = lines.next() {
         // The projects of `place` that follow, taken off the list.
@@ -165,8 +169,13 @@ pub struct ProjectRail {
     by_key: bool,
     /// A folder being named, in its row.
     naming: Option<(u64, Entity<InputState>, Subscription)>,
+    /// The one being named was just made: Escape unmakes it.
+    made: Option<MadeFolder>,
     /// The menu opened on a row, while it's up.
     menu: Option<WeakEntity<PopupMenu>>,
+    /// The clicked row, which shows no path tooltip until the pointer leaves it: one still
+    /// on its way when the row was pressed would come up anyway.
+    quiet: Option<String>,
     /// Waiting to open, or to close.
     timer: Option<Task<()>>,
     home: Option<String>,
@@ -204,7 +213,9 @@ impl ProjectRail {
             hot: None,
             by_key: false,
             naming: None,
+            made: None,
             menu: None,
+            quiet: None,
             timer: None,
             home: home_dir(),
             _subs: subs,
@@ -417,9 +428,14 @@ impl ProjectRail {
     fn on_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
         if self.naming.is_some() {
-            // The name field has the keys; Escape leaves the name as it was.
+            // The name field has the keys; Escape leaves the name as it was, and a folder
+            // just made is unmade.
             if k.key == "escape" {
                 self.naming = None;
+                if let Some(made) = self.made.take() {
+                    self.hot = made.with.as_ref().map(|w| RowId::Project(w.0.clone()));
+                    arrange(cx, |o, _| o.unmake_folder(&made));
+                }
                 self.focus.focus(window, cx);
                 cx.notify();
                 cx.stop_propagation();
@@ -500,18 +516,18 @@ impl ProjectRail {
     }
 
     fn new_folder(&mut self, with: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let mut id = 0;
+        let mut made = None;
         arrange(cx, |o, _| {
-            id = o.new_folder("New Folder");
-            if let Some(path) = &with {
-                o.move_to(path, Place::Folder(id));
-            }
+            made = Some(o.make_folder("New Folder", with.as_deref()))
         });
-        self.name_folder(id, window, cx);
+        let Some(made) = made else { return };
+        self.name_folder(made.id, window, cx);
+        self.made = Some(made);
     }
 
     fn name_folder(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         self.set_open(window, cx);
+        self.made = None;
         self.hot = Some(RowId::Folder(id));
         let input = cx.new(|cx| InputState::new(window, cx));
         if let Some(name) = UiState::get(cx)
@@ -524,6 +540,7 @@ impl ProjectRail {
             input.update(cx, |i, cx| {
                 i.set_value(name, window, cx);
                 i.focus(window, cx);
+                i.select_all(window, cx);
             });
         }
         let sub = cx.subscribe_in(
@@ -544,6 +561,7 @@ impl ProjectRail {
         let Some((id, input, _)) = self.naming.take() else {
             return;
         };
+        self.made = None;
         let name = input.read(cx).value().to_string();
         arrange(cx, |o, _| o.rename_folder(id, &name));
         if input.focus_handle(cx).is_focused(window) {
@@ -711,6 +729,7 @@ impl ProjectRail {
                 });
                 let weak = cx.weak_entity();
                 base.cursor_pointer()
+                    .named(name.clone())
                     .child(wash)
                     .child(cell)
                     .children(words)
@@ -772,28 +791,41 @@ impl ProjectRail {
                                 .when(missing, |d| d.text_color(t.muted_foreground))
                                 .child(project_name(&path).to_string()),
                         )
-                        .when(current, |d| {
-                            d.child(Icon::new(IconName::House).xsmall().text_color(t.primary))
-                        })
                 });
                 let actions = open.then(|| row_actions(&path, missing, away.as_ref(), &t));
                 let weak = cx.weak_entity();
                 let (clicked, dropped_on, dragged, asked) =
                     (path.clone(), path.clone(), path.clone(), path.clone());
                 let (main, menu_away) = (self.main.clone(), away);
+                let left = path.clone();
                 base.cursor_pointer()
+                    .named(project_name(&path).to_string())
                     .child(wash)
                     .child(cell(tile.into_any_element(), current, &t))
                     .children(words)
                     .children(actions)
                     .when(open, |d| {
+                        let (rail, row) = (cx.weak_entity(), path.clone());
                         d.tooltip(move |window, cx| {
-                            gpui_kit::component::tooltip::Tooltip::new(detail.clone())
-                                .build(window, cx)
+                            let quiet = rail
+                                .upgrade()
+                                .is_some_and(|r| r.read(cx).quiet.as_ref() == Some(&row));
+                            if quiet {
+                                cx.new(|_| Empty).into()
+                            } else {
+                                gpui_kit::component::tooltip::Tooltip::new(detail.clone())
+                                    .build(window, cx)
+                            }
                         })
                     })
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, _| {
+                        if !hovered && this.quiet.as_ref() == Some(&left) {
+                            this.quiet = None;
+                        }
+                    }))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.hot = Some(RowId::Project(clicked.clone()));
+                        this.quiet = Some(clicked.clone());
                         this.by_key = false;
                         this.open_row(&clicked, cx);
                         cx.notify();
@@ -804,7 +836,10 @@ impl ProjectRail {
                     .drag_over::<DraggedProject>(move |s, _, _, cx| s.bg(cx.app_theme().active))
                     .on_drop(move |dragged: &DraggedProject, _, cx| {
                         let (from, to) = (dragged.path.clone(), dropped_on.clone());
-                        arrange(cx, |o, recent| o.drop_on(&from, DropOn::Before(to), recent));
+                        arrange(cx, |o, recent| {
+                            o.keep_places(recent);
+                            o.put_before(&from, &to);
+                        });
                     })
                     .context_menu(move |menu, window, cx| {
                         let shown = cx.entity().downgrade();
@@ -1167,7 +1202,7 @@ mod tests {
 
     fn state(paths: &[&str]) -> UiState {
         let mut s = UiState::default();
-        for p in paths.iter().rev() {
+        for p in paths {
             s.add_recent_project(p);
         }
         s
@@ -1207,6 +1242,50 @@ mod tests {
             panic!("a folder")
         };
         assert_eq!(members, &["/c", "/d"]);
+    }
+
+    #[test]
+    fn opening_a_project_moves_no_tile_and_a_new_one_goes_last() {
+        let mut s = state(&["/a", "/b", "/c"]);
+        s.add_recent_project("/c");
+        assert_eq!(names(&rows(&s, |_| false)), ["/a", "/b", "/c"]);
+        s.add_recent_project("/d");
+        s.add_recent_project("/a");
+        assert_eq!(names(&rows(&s, |_| false)), ["/a", "/b", "/c", "/d"]);
+    }
+
+    /// A new folder's name is all selected, so typing replaces it; Escape unmakes the folder.
+    #[gpui_kit::test]
+    fn a_new_folders_name_is_typed_over_and_escape_unmakes_it(cx: &mut gpui_kit::TestAppContext) {
+        gitviber_ui::test_support::config_dir("rail-new-folder");
+        cx.update(|cx| {
+            gitviber_ui::init(cx);
+            UiState::update(cx, |s| *s = state(&["/a", "/b"]));
+            arrange(cx, |o, _| o.toggle_pin("/b"));
+        });
+        let mut rail = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| ProjectRail::new(window, cx));
+            rail = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let rail = rail.unwrap();
+        cx.run_until_parked();
+        rail.update_in(cx, |r, window, cx| {
+            r.new_folder(Some("/b".into()), window, cx)
+        });
+        cx.run_until_parked();
+        cx.simulate_input("Fun");
+        let typed = rail.read_with(cx, |r, cx| {
+            r.naming.as_ref().map(|n| n.1.read(cx).value().to_string())
+        });
+        assert_eq!(typed.as_deref(), Some("Fun"));
+        cx.simulate_keystrokes("escape");
+        cx.update(|_, cx| {
+            let org = &UiState::get(cx).project_org;
+            assert!(org.folders.is_empty());
+            assert_eq!(org.place_of("/b"), Place::Pinned);
+        });
     }
 
     #[test]

@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use gitviber_ui::keymap::IS_MAC;
 use gitviber_ui::memory::Live;
 use gitviber_ui::settings::{VoiceModifierSetting, VoiceStyleSetting, VoiceTriggerSetting};
-use gitviber_ui::widgets::{Keycaps, Pressable as _, field_name, single_line};
+use gitviber_ui::widgets::{Keycaps, Pressable as _, field_name, focus_ring, single_line};
 use gitviber_ui::{ActiveAppTheme as _, Settings, store};
 #[cfg(target_os = "macos")]
 use gitviber_voice::LocalKeyEvent;
@@ -1497,9 +1497,12 @@ fn waveform_bars(levels: &[f32; BAR_COUNT], reduce_motion: bool, cx: &App) -> An
 
 fn stop_button(cx: &mut Context<VoiceOverlay>) -> AnyElement {
     let t = cx.app_theme().clone();
+    // The keys' ring in the button's own blue wouldn't show on it.
+    let ring = focus_ring(t.primary_foreground);
     div()
         .id("voice-stop-btn")
         .pressable(cx)
+        .focus_visible(move |s| s.shadow(ring))
         .flex()
         .flex_none()
         .items_center()

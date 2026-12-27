@@ -559,8 +559,14 @@ impl SessionsSidebar {
         self.studio.editor = None;
         match event {
             EditorEvent::Close => {}
-            EditorEvent::Saved => {
+            EditorEvent::Saved(made) => {
                 self.studio.collapsed = false;
+                // A new agent is made to be given a task: its field opens, ready to type.
+                if let Some(skill) = made {
+                    let skill = (**skill).clone();
+                    self.studio.list.push(skill.clone());
+                    self.compose(skill, window, cx);
+                }
                 skills_changed(cx);
             }
             EditorEvent::Deleted(name) => {
@@ -680,7 +686,7 @@ impl SessionsSidebar {
                     v_flex()
                         .id("agent-list")
                         .max_h(
-                            whole_rows(&heights)
+                            whole_rows(&heights, list_room(self.height / t.scaled(1.)))
                                 .into_iter()
                                 .map(|h| t.scaled(h))
                                 .sum::<gpui::Pixels>(),
@@ -748,6 +754,7 @@ impl SessionsSidebar {
                 h_flex()
                     .id(("launch-agent", i))
                     .pressable(cx)
+                    .named(a.name.clone())
                     .flex_1()
                     .min_w_0()
                     .gap_2()
@@ -863,9 +870,14 @@ fn row_height(below: bool) -> f32 {
     if below { 44. } else { 32. }
 }
 
+/// The room for the agents in a sidebar `tall` high (at scale 1): 40% of it, and never less
+/// than four rows.
+fn list_room(tall: f32) -> f32 {
+    (tall * 0.4).max(176.)
+}
+
 /// The rows the list has room for before it scrolls: it ends on a whole one.
-fn whole_rows(heights: &[f32]) -> Vec<f32> {
-    let mut room = 176.;
+fn whole_rows(heights: &[f32], mut room: f32) -> Vec<f32> {
     heights
         .iter()
         .copied()
@@ -910,7 +922,8 @@ fn dialog_title(editor: &Entity<AgentEditor>, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// A row for a file that can't be used: greyed, saying why, never just missing.
+/// A row for a file that can't be used: greyed, saying why, never just missing. Grey text rather
+/// than a faded row, so that why still reads.
 fn broken_row(i: usize, b: &Broken, t: &gitviber_ui::AppTheme) -> AnyElement {
     let tip = format!("{}\n{}", b.why, b.path.display());
     h_flex()
@@ -920,7 +933,7 @@ fn broken_row(i: usize, b: &Broken, t: &gitviber_ui::AppTheme) -> AnyElement {
         .h(t.scaled(row_height(true)))
         .px_1()
         .gap_2()
-        .opacity(0.6)
+        .text_color(t.muted_foreground)
         .child(
             div()
                 .flex_none()
@@ -958,10 +971,15 @@ mod tests {
     use super::*;
     #[test]
     fn the_list_ends_on_a_whole_row() {
-        assert_eq!(whole_rows(&[44.; 5]), [44.; 4]);
-        assert_eq!(whole_rows(&[32.; 7]), [32.; 5]);
-        assert_eq!(whole_rows(&[32., 44., 32., 44., 32.]).len(), 4);
-        assert_eq!(whole_rows(&[32., 44.]), [32., 44.]);
+        assert_eq!(whole_rows(&[44.; 5], list_room(0.)), [44.; 4]);
+        assert_eq!(whole_rows(&[32.; 7], list_room(0.)), [32.; 5]);
+        assert_eq!(
+            whole_rows(&[32., 44., 32., 44., 32.], list_room(0.)).len(),
+            4
+        );
+        assert_eq!(whole_rows(&[32., 44.], list_room(0.)), [32., 44.]);
+        // A tall sidebar gives them 40% of it.
+        assert_eq!(whole_rows(&[44.; 12], list_room(900.)), [44.; 8]);
     }
     #[test]
     fn global_defaults_follow_settings_until_overridden() {

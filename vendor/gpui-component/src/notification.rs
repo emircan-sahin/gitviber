@@ -125,6 +125,8 @@ pub struct Notification {
     placement: Option<Anchor>,
     delivery: Option<NotificationDelivery>,
     autohide: bool,
+    // GitViber: how long one that hides itself stays (upstream: 5 s, always).
+    timeout: Duration,
     action_builder: Option<Rc<dyn Fn(&mut Self, &mut Window, &mut Context<Self>) -> Button>>,
     content_builder: Option<Rc<dyn Fn(&mut Self, &mut Window, &mut Context<Self>) -> AnyElement>>,
     on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
@@ -185,6 +187,7 @@ impl Notification {
             placement: None,
             delivery: None,
             autohide: true,
+            timeout: Duration::from_secs(5),
             action_builder: None,
             content_builder: None,
             on_click: None,
@@ -323,6 +326,13 @@ impl Notification {
         self
     }
 
+    /// GitViber: hides it after `timeout`; call after `action`, which keeps it up.
+    pub fn hide_after(mut self, timeout: Duration) -> Self {
+        self.autohide = true;
+        self.timeout = timeout;
+        self
+    }
+
     /// Set the click callback of the notification.
     pub fn on_click(
         mut self,
@@ -433,7 +443,9 @@ impl Render for Notification {
             .rounded(cx.theme().radius_lg)
             .shadow(toast_shadow(1.))
             .py_3p5()
-            .px_4()
+            // GitViber: room for the close button, which always shows.
+            .pl_4()
+            .pr_7()
             .gap_3()
             .refine_style(&self.style)
             .when_some(icon, |this, icon| {
@@ -470,8 +482,7 @@ impl Render for Notification {
                     .absolute()
                     .top_1()
                     .right_1()
-                    .invisible()
-                    .group_hover("", |this| this.visible())
+                    // GitViber: seen without hovering (upstream: on hover only).
                     .child(
                         Button::new("close")
                             .icon(IconName::Close)
@@ -864,6 +875,7 @@ impl NotificationList {
         let autohide = notification.autohide;
         let window_id = window.window_handle().window_id();
 
+        let timeout = notification.timeout;
         let notification = cx.new(|_| notification);
 
         let dismiss_id = id.clone();
@@ -896,7 +908,7 @@ impl NotificationList {
             id,
             notification,
             ToastOptions {
-                timeout: autohide.then_some(Duration::from_secs(5)),
+                timeout: autohide.then_some(timeout),
             },
             cx.background_executor().now(),
         );

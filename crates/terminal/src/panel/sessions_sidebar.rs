@@ -26,8 +26,8 @@ use gpui::{
     Anchor, AnyElement, AnyWindowHandle, App, AppContext as _, Context, Entity, EntityId,
     FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
     ParentElement as _, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, WeakEntity, Window, div, img, prelude::FluentBuilder as _, px,
-    rems,
+    Styled as _, Subscription, Task, WeakEntity, Window, canvas, div, img,
+    prelude::FluentBuilder as _, px, rems,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -118,6 +118,9 @@ struct SidebarRename {
     _events: Subscription,
 }
 
+/// Under this width, at scale 1, a row drops its age.
+const NARROW: f32 = 250.;
+
 /// Calm, airy, Grokbot-inspired Sessions list mounted inside the left sidebar.
 pub struct SessionsSidebar {
     folded: HashSet<u64>,
@@ -136,6 +139,10 @@ pub struct SessionsSidebar {
     rename: Option<SidebarRename>,
     /// Keyboard cursor inside the list (shown only while the sidebar itself has focus).
     selected: Option<PaneId>,
+    /// The list is too narrow for a row's age beside its words.
+    narrow: bool,
+    /// The sidebar's height as last drawn: the agents take their share of it.
+    height: gpui::Pixels,
     /// Live `cx.observe` subscriptions keyed by `TerminalPanel` entity id.
     panel_subs: HashMap<EntityId, Subscription>,
     focus: FocusHandle,
@@ -206,6 +213,8 @@ impl SessionsSidebar {
             search,
             rename: None,
             selected: None,
+            narrow: false,
+            height: px(0.),
             panel_subs: HashMap::new(),
             focus: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
@@ -592,12 +601,12 @@ impl SessionsSidebar {
                         } else {
                             IconName::ChevronDown
                         })
-                        .size(px(12.))
+                        .size(t.scaled(12.))
                         .text_color(t.muted_foreground),
                     )
             })
             .child(match &key {
-                Some(path) => project_tile(path, 16., cx),
+                Some(path) => project_tile(path, t.scaled(16.).into(), cx),
                 None => div().flex_none().child(
                     Icon::new(IconName::Folder)
                         .size(px(14.))
@@ -727,7 +736,7 @@ impl SessionsSidebar {
                         } else {
                             IconName::ChevronDown
                         })
-                        .size(px(12.)),
+                        .size(t.scaled(12.)),
                     )
             })
             .child(div().flex_none().child(format!("Split · {panes}")))
@@ -779,6 +788,7 @@ impl SessionsSidebar {
         let avatar_path = avatars::path(avatar_idx);
         let time_label = format_age(now, entry.since);
         let row_group: SharedString = format!("session-row-{pane_id}").into();
+        let needs = entry.look == Some(Look::Needs);
         let unread_attention = entry.look.is_some_and(Look::is_news) && !entry.is_active;
 
         let target = entry.target();
@@ -875,6 +885,7 @@ impl SessionsSidebar {
 
         // The age at the right edge; on hover, or under the keys' cursor, the actions float over
         // the row's end instead, so nothing moves and what they cover is plainly covered.
+        // In a narrow list the age goes before the words about the state.
         let time = (!is_renaming).then(|| {
             h_flex()
                 .flex_none()
@@ -882,13 +893,16 @@ impl SessionsSidebar {
                 .gap(px(5.))
                 .when(is_kb_selected, |d| d.invisible())
                 .group_hover(row_group.clone(), |s| s.invisible())
-                .child(
-                    div()
-                        .text_size(rems(0.6875))
-                        .text_color(t.muted_foreground.opacity(0.75))
-                        .child(time_label),
-                )
-                .when(unread_attention, |d| {
+                .when(!self.narrow, |d| {
+                    d.child(
+                        div()
+                            .text_size(rems(0.6875))
+                            .text_color(t.muted_foreground)
+                            .child(time_label),
+                    )
+                })
+                // "Needs you" says it already, and blue means unread.
+                .when(unread_attention && !needs, |d| {
                     d.child(div().w(px(6.5)).h(px(6.5)).rounded_full().bg(t.info))
                 })
         });
@@ -965,6 +979,10 @@ impl SessionsSidebar {
             .debug_selector(move || format!("session-row-{pane_id}"))
             .group(row_group)
             .pressable(cx)
+            .named(match entry.state {
+                Some(state) => format!("{}, {state}", entry.title),
+                None => entry.title.clone(),
+            })
             .relative()
             .flex()
             .items_center()
@@ -1034,8 +1052,10 @@ impl SessionsSidebar {
                             line.min_w_0()
                                 .truncate()
                                 .text_size(rems(0.6875))
-                                .text_color(if entry.look == Some(Look::Needs) {
-                                    t.conflict
+                                .text_color(if highlighted {
+                                    t.foreground
+                                } else if needs {
+                                    t.destructive
                                 } else if unread_attention {
                                     t.info
                                 } else {
@@ -1196,7 +1216,7 @@ impl Render for SessionsSidebar {
                         .child(
                             div()
                                 .text_size(px(12.))
-                                .text_color(t.muted_foreground.opacity(0.8))
+                                .text_color(t.muted_foreground)
                                 .child(if has_query {
                                     "Try another name or clear your search."
                                 } else {
@@ -1286,12 +1306,36 @@ impl Render for SessionsSidebar {
             new_in = new_in.track_focus(focus);
         }
 
+        let sidebar = cx.weak_entity();
+        let limit = t.scaled(NARROW);
+        // The list's own size, known only once it's laid out.
+        let measure = canvas(
+            move |bounds, _, cx| {
+                let narrow = bounds.size.width < limit;
+                let height = bounds.size.height;
+                let sidebar = sidebar.clone();
+                cx.defer(move |cx| {
+                    let _ = sidebar.update(cx, |this, cx| {
+                        if this.narrow != narrow || this.height != height {
+                            (this.narrow, this.height) = (narrow, height);
+                            cx.notify();
+                        }
+                    });
+                });
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
+
         v_flex()
             .id("sessions-sidebar")
             .debug_selector(|| "sessions-sidebar".into())
             .key_context("SessionsSidebar")
             .track_focus(&self.focus)
             .size_full()
+            .relative()
+            .child(measure)
             .on_key_down(cx.listener(Self::on_key_down))
             .on_action(cx.listener(|this, _: &terminal::RenamePane, window, cx| {
                 if this.rename.is_some() || this.search.read(cx).focus_handle(cx).is_focused(window)
@@ -1363,10 +1407,12 @@ impl Render for SessionsSidebar {
     }
 }
 
-/// The saved projects, as the top bar picker arranges them.
+/// The saved projects as the rail lists them, so no group moves when a project is opened.
 fn saved_projects(cx: &App) -> Vec<String> {
-    cx.try_global::<UiState>()
-        .map_or_else(Vec::new, |s| s.project_org.flat(&s.recent_projects))
+    cx.try_global::<UiState>().map_or_else(Vec::new, |s| {
+        let org = &s.project_org;
+        org.flat(&org.in_place(&s.recent_projects))
+    })
 }
 
 /// The window's project as the list has it: its main folder, or its open worktree when only
@@ -1629,8 +1675,9 @@ mod tests {
             gitviber_ui::init(cx);
             gitviber_ui::install_core(cx);
             crate::init(cx);
+            // Their places are the order they were added in, not the last opened.
             let saved = [&nested, &b, &a].map(|p| p.to_string_lossy().into_owned());
-            UiState::update(cx, |s| s.recent_projects = saved.to_vec());
+            UiState::update(cx, |s| saved.iter().for_each(|p| s.add_recent_project(p)));
         });
         let (_, cx) = cx.add_window_view(|_, _| Empty);
         let ws = cx.update(|window, cx| {

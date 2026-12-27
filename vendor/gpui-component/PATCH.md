@@ -108,5 +108,8 @@ size table once beats setting a size at ~360 call sites.
   component's managed tooltip is also dismissed by a press of any button (upstream: left only).
   The view's `tooltip` debug selector is for tests.
 
+- A toast's close button always shows (`notification.rs`; upstream: on hover), with room kept
+  for it, and `hide_after` sets how long one that goes by itself stays (upstream: 5 s).
+
 Untouched on purpose: icon sizes, tabs, toggles, lists' row padding, the switch's own sizes
 (28×16 at Small is the old app's).

@@ -58,7 +58,7 @@ pub(super) fn recent_projects(open: Option<&str>, window: &mut Window, cx: &mut 
         let name = project_name(&path).to_string();
         let tip: SharedString = home_relative(&path, home.as_deref()).into();
         let (asked, open) = (path.clone(), open.map(str::to_string));
-        let tile = project_tile(&path, t.scaled(14.).into(), cx);
+        let tile = project_tile(&path, t.scaled(16.).into(), cx);
         div()
             .id(SharedString::from(format!("recent-project-{i}")))
             .debug_selector(move || format!("recent-project-{i}"))
@@ -71,6 +71,7 @@ pub(super) fn recent_projects(open: Option<&str>, window: &mut Window, cx: &mut 
             .rounded(px(3.))
             .hover(|s| s.bg(t.hover).text_color(t.foreground))
             .pressable(cx)
+            .named(name.clone())
             .child(tile)
             .child(div().max_w(t.scaled(120.)).truncate().child(name))
             .tooltip(move |window, cx| {

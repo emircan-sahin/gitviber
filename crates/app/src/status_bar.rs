@@ -26,7 +26,7 @@ fn item(id: &'static str, cx: &App) -> gpui_kit::Stateful<gpui_kit::Div> {
         .items_center()
         .gap_1()
         .h_full()
-        .px(px(6.))
+        .px(t.scaled(6.))
         .rounded(px(3.))
         .hover(|s| s.bg(t.hover))
 }

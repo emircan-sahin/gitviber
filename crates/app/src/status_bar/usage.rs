@@ -16,7 +16,7 @@ use gpui_kit::{
     AnyElement, App, AppContext as _, BorrowAppContext as _, Context, Entity, Global,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window, div,
-    prelude::FluentBuilder as _, px,
+    prelude::FluentBuilder as _,
 };
 
 /// A change draws the whole window again, so the numbers don't follow faster.
@@ -444,9 +444,9 @@ impl Item {
             .debug_selector(|| "status-usage".into())
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(cx.app_theme().scaled(8.))
             .h_full()
-            .px(px(6.))
+            .px(cx.app_theme().scaled(6.))
             .children(shown.cpu.filter(|_| cpu).map(|text| part(text, shown.hot)))
             .child(part(shown.memory, shown.tight))
             .on_hover(move |&over, _, cx| {
@@ -477,9 +477,9 @@ fn free_space(room: Room, fit: &Fit, cx: &App) -> impl IntoElement {
         .debug_selector(|| "status-disk".into())
         .flex()
         .items_center()
-        .gap(px(6.))
+        .gap(t.scaled(6.))
         .h_full()
-        .px(px(6.))
+        .px(t.scaled(6.))
         .text_color(text)
         .when(fit.bar, |d| {
             d.child(

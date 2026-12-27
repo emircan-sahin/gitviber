@@ -108,7 +108,7 @@ pub fn build(cx: &App) -> Vec<Menu> {
         item(app::Quit, "Quit GitViber"),
     ]);
     let mut file_items = vec![
-        item(file::OpenRepo, "Open Repository…"),
+        item(file::OpenRepo, "Open Project…"),
         item(file::CloneRepo, "Clone Repository…"),
         MenuItem::submenu(recent_menu(recent)),
         sep(),

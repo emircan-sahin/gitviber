@@ -41,6 +41,20 @@ pub const TERMINAL_SIDE: Limits = Limits {
 pub const SPLIT_MIN_RATIO: f32 = 0.20;
 pub const SPLIT_MAX_RATIO: f32 = 0.80;
 
+/// The left and right sidebars' limits at interface scale `scale`, in a body `total` wide: their
+/// width follows their text. In a window too small for both at that size they grow only as far
+/// as still fits both, so zooming in never takes a sidebar away.
+pub fn sides(scale: f32, total: f32) -> (Limits, Limits) {
+    let fits = ((total - CENTER_MIN) / (LEFT.min + RIGHT.min)).max(1.);
+    let scale = scale.min(fits);
+    let at = |l: Limits| Limits {
+        base: (l.base * scale).round(),
+        min: (l.min * scale).round(),
+        ..l
+    };
+    (at(LEFT), at(RIGHT))
+}
+
 impl Limits {
     fn clamp(self, size: f32, total: f32) -> f32 {
         size.clamp(self.min, (self.max_share * total).max(self.min))
@@ -95,14 +109,17 @@ pub fn fit_header(limits: Limits, drawn: f32, spare: f32, total: f32, other: f32
 /// with the room, as nothing saved changes here.
 pub fn fit_sides(
     total: f32,
+    scale: f32,
     left: Option<Option<f32>>,
     right: Option<Option<f32>>,
 ) -> (Option<f32>, Option<f32>) {
-    let mut l = left.map(|s| LEFT.clamp(s.unwrap_or(LEFT.base), total));
-    let mut r = right.map(|s| RIGHT.clamp(s.unwrap_or(RIGHT.base), total));
+    let (left_limits, right_limits) = sides(scale, total);
+    let mut l = left.map(|s| left_limits.clamp(s.unwrap_or(left_limits.base), total));
+    let mut r = right.map(|s| right_limits.clamp(s.unwrap_or(right_limits.base), total));
     let room = (total - CENTER_MIN).max(0.);
-    let mins =
-        |l: Option<f32>, r: Option<f32>| l.map_or(0., |_| LEFT.min) + r.map_or(0., |_| RIGHT.min);
+    let mins = |l: Option<f32>, r: Option<f32>| {
+        l.map_or(0., |_| left_limits.min) + r.map_or(0., |_| right_limits.min)
+    };
     if mins(l, r) > room {
         r = None;
     }
@@ -110,7 +127,7 @@ pub fn fit_sides(
         l = None;
     }
     let mut over = l.unwrap_or(0.) + r.unwrap_or(0.) - room;
-    for (side, min) in [(&mut r, RIGHT.min), (&mut l, LEFT.min)] {
+    for (side, min) in [(&mut r, right_limits.min), (&mut l, left_limits.min)] {
         if let Some(w) = side.as_mut().filter(|_| over > 0.) {
             let give = (*w - min).min(over);
             *w -= give;
@@ -176,6 +193,18 @@ mod tests {
     }
 
     #[test]
+    fn the_sidebars_grow_with_the_interface_while_both_fit() {
+        let at_150 = fit_sides(1400., 1.5, Some(None), Some(None));
+        assert_eq!(at_150, (Some(420.), Some(390.)));
+        // A saved width under the grown min is drawn at the min.
+        assert_eq!(fit_sides(1400., 1.5, Some(Some(220.)), None).0, Some(330.));
+        // The smallest window holds both, grown as far as they fit.
+        let (l, r) = fit_sides(900., 1.5, Some(None), Some(None));
+        let (l, r) = (l.expect("the left"), r.expect("the right"));
+        assert!(l > LEFT.min && r > RIGHT.min && l + r <= 900. - CENTER_MIN + 1.);
+    }
+
+    #[test]
     fn a_saved_size_that_cant_be_drawn_opens_at_the_base() {
         let s = saved(PanelSizes {
             left: stored(-50.),
@@ -188,7 +217,7 @@ mod tests {
             (None, None, None)
         );
         assert_eq!(
-            fit_sides(1480., Some(s.left.size), Some(s.right.size)),
+            fit_sides(1480., 1., Some(s.left.size), Some(s.right.size)),
             (Some(LEFT.base), Some(RIGHT.base))
         );
         let s = saved(PanelSizes {
@@ -229,7 +258,7 @@ mod tests {
                 ..PanelSizes::default()
             });
             for total in [900., 1200., 1480., 3008., 6000.] {
-                let (l, r) = fit_sides(total, Some(s.left.size), Some(s.right.size));
+                let (l, r) = fit_sides(total, 1., Some(s.left.size), Some(s.right.size));
                 for (w, min) in [(l, LEFT.min), (r, RIGHT.min)] {
                     if let Some(w) = w {
                         assert!(w.is_finite() && w >= min, "{size} at {total}: {w}");
@@ -285,6 +314,7 @@ mod tests {
         for step in 0..5000 {
             let drawn = fit_sides(
                 total,
+                1.,
                 left_open.then_some(left),
                 right_open.then_some(right),
             );
@@ -310,6 +340,7 @@ mod tests {
             }
             let (l, r) = fit_sides(
                 total,
+                1.,
                 left_open.then_some(left),
                 right_open.then_some(right),
             );
@@ -326,6 +357,7 @@ mod tests {
             // Drawn again as it was: nothing here keeps state of its own.
             let again = fit_sides(
                 total,
+                1.,
                 left_open.then_some(left),
                 right_open.then_some(right),
             );
@@ -336,10 +368,10 @@ mod tests {
     #[test]
     fn saved_sizes_draw_as_saved_with_room() {
         assert_eq!(
-            fit_sides(1480., Some(Some(320.)), Some(Some(260.))),
+            fit_sides(1480., 1., Some(Some(320.)), Some(Some(260.))),
             (Some(320.), Some(260.))
         );
-        assert_eq!(fit_sides(1480., Some(None), None), (Some(280.), None));
+        assert_eq!(fit_sides(1480., 1., Some(None), None), (Some(280.), None));
     }
 
     #[test]
@@ -355,31 +387,31 @@ mod tests {
 
     #[test]
     fn sizes_stay_inside_their_limits() {
-        assert_eq!(fit_sides(1480., Some(Some(50.)), None).0, Some(220.));
-        assert_eq!(fit_sides(1000., Some(Some(900.)), None).0, Some(450.));
+        assert_eq!(fit_sides(1480., 1., Some(Some(50.)), None).0, Some(220.));
+        assert_eq!(fit_sides(1000., 1., Some(Some(900.)), None).0, Some(450.));
     }
 
     #[test]
     fn a_shrinking_window_squeezes_the_center_then_right_then_left() {
         // 1200 wide: 840 for both, the code view alone gives way.
         assert_eq!(
-            fit_sides(1200., Some(Some(400.)), Some(Some(300.))),
+            fit_sides(1200., 1., Some(Some(400.)), Some(Some(300.))),
             (Some(400.), Some(300.))
         );
         // 900 wide: 540 for both sidebars.
-        let (l, r) = fit_sides(900., Some(Some(320.)), Some(Some(260.)));
+        let (l, r) = fit_sides(900., 1., Some(Some(320.)), Some(Some(260.)));
         assert_eq!(l, Some(320.));
         assert_eq!(r, Some(220.));
-        let (l, r) = fit_sides(900., Some(Some(400.)), Some(Some(300.)));
+        let (l, r) = fit_sides(900., 1., Some(Some(400.)), Some(Some(300.)));
         assert_eq!((l, r), (Some(340.), Some(200.)));
         // 700 wide: 340 left over; the right can't keep its min next to the left's, and the left
         // stops at its 45% share.
-        let (l, r) = fit_sides(700., Some(Some(320.)), Some(Some(260.)));
+        let (l, r) = fit_sides(700., 1., Some(Some(320.)), Some(Some(260.)));
         assert_eq!((l, r), (Some(315.), None));
-        assert_eq!(fit_sides(500., Some(Some(320.)), None), (None, None));
+        assert_eq!(fit_sides(500., 1., Some(Some(320.)), None), (None, None));
         // With the room back, the saved sizes are drawn again.
         assert_eq!(
-            fit_sides(2400., Some(Some(400.)), Some(Some(300.))),
+            fit_sides(2400., 1., Some(Some(400.)), Some(Some(300.))),
             (Some(400.), Some(300.))
         );
     }
@@ -387,8 +419,14 @@ mod tests {
     #[test]
     fn a_closed_side_stays_closed_at_any_width() {
         for total in [900., 1480., 3000., 6000.] {
-            assert_eq!(fit_sides(total, None, Some(Some(260.))), (None, Some(260.)));
-            assert_eq!(fit_sides(total, Some(Some(320.)), None), (Some(320.), None));
+            assert_eq!(
+                fit_sides(total, 1., None, Some(Some(260.))),
+                (None, Some(260.))
+            );
+            assert_eq!(
+                fit_sides(total, 1., Some(Some(320.)), None),
+                (Some(320.), None)
+            );
         }
     }
 

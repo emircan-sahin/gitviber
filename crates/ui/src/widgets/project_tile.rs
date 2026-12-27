@@ -9,12 +9,14 @@ use gpui_kit::{
 };
 
 use super::FileIcon;
-use crate::UiState;
 use crate::projects::{Swatch, initials, project_name};
 use crate::theme::ActiveAppTheme;
+use crate::{AppTheme, UiState};
 
-/// Tiles this big or bigger take two letters; smaller ones have room for one.
-const TWO_LETTERS: f32 = 24.;
+/// The smallest tile, at scale 1, that holds both letters; smaller ones show one.
+const TWO_LETTERS: f32 = 16.;
+/// From this size a picture sits inside an edge.
+const FRAMED: f32 = 24.;
 
 /// `size` in pixels: 16 in a compact row, 18 in the top bar, 24 in a roomy list.
 pub fn project_tile(path: &str, size: f32, cx: &App) -> Div {
@@ -39,8 +41,9 @@ pub fn project_tile(path: &str, size: f32, cx: &App) -> Div {
     }
     let t = cx.app_theme();
     let (dark, plain, edge) = (t.dark, t.elevated, t.border);
+    let two = holds_two(size, t);
     // A picture keeps its own colors: the tile under it is neutral.
-    let framed = size >= TWO_LETTERS;
+    let framed = size >= FRAMED;
     let tile = div()
         .flex_none()
         .flex()
@@ -60,24 +63,30 @@ pub fn project_tile(path: &str, size: f32, cx: &App) -> Div {
         gpui_kit::img(crate::store::config_dir().join(file))
             .size_full()
             .object_fit(gpui_kit::ObjectFit::Contain)
-            .with_fallback(move || initial(swatch, &name, size, dark).into_any_element()),
+            .with_fallback(move || initial(swatch, &name, size, two, dark).into_any_element()),
     )
 }
 
 /// `name`'s letters on `swatch`; also the color menu's sample.
 pub fn swatch_tile(swatch: &Swatch, name: &str, size: f32, cx: &App) -> Div {
-    initial(swatch, name, size, cx.app_theme().dark)
+    let t = cx.app_theme();
+    initial(swatch, name, size, holds_two(size, t), t.dark)
 }
-fn initial(swatch: &Swatch, name: &str, size: f32, dark: bool) -> Div {
+
+/// Whether both letters fit a tile `size` across: the letters grow with the interface.
+fn holds_two(size: f32, t: &AppTheme) -> bool {
+    size >= f32::from(t.scaled(TWO_LETTERS))
+}
+fn initial(swatch: &Swatch, name: &str, size: f32, two: bool, dark: bool) -> Div {
     let mut letters = initials(name);
-    if size < TWO_LETTERS {
+    if !two {
         letters = letters.chars().take(1).collect();
     }
     let text = match size {
         30.0.. => 0.75,
-        TWO_LETTERS.. => 0.625,
-        18.0.. => 0.6875,
-        _ => 0.59375,
+        FRAMED.. => 0.625,
+        _ if two => 0.5625,
+        _ => 0.5,
     };
     div()
         .size(px(size))

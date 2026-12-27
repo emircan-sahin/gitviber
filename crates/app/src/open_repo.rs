@@ -1,4 +1,4 @@
-//! Opening a folder as the main window's project: File → Open Repository…, Open Recent, a
+//! Opening a folder as the main window's project: File → Open Project…, Open Recent, a
 //! project's row, a drop, `gitviber <path>`. git is asked first, off the UI thread: a folder in
 //! no repository opens as a plain project (git's views offer Initialize there) unless it's a
 //! home, volume or system folder, too big to watch and list as one, a file outside
