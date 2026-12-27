@@ -17,6 +17,7 @@ on GitHub are its section below.
 
 ### Changed
 
+- **Saving a new agent** opens its task field, ready to type.
 - **Agents** are created and edited in a dialog, with model and effort picked separately. An agent's last answer is kept across restarts, a missed schedule runs once after launch or wake, and a finished task notifies you when you are away.
 - **Dictation** goes into the text field you're in, not always the terminal, and the preview keeps your newest words in view. The model picker is gone: speech is always live, with the recording as a fallback.
 - **Going to a session** keeps the zoomed layout. A zoomed pane shows "2 of 4" and Show All, and state marks have shapes as well as colors.

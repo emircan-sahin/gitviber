@@ -559,8 +559,14 @@ impl SessionsSidebar {
         self.studio.editor = None;
         match event {
             EditorEvent::Close => {}
-            EditorEvent::Saved => {
+            EditorEvent::Saved(made) => {
                 self.studio.collapsed = false;
+                // A new agent is made to be given a task: its field opens, ready to type.
+                if let Some(skill) = made {
+                    let skill = (**skill).clone();
+                    self.studio.list.push(skill.clone());
+                    self.compose(skill, window, cx);
+                }
                 skills_changed(cx);
             }
             EditorEvent::Deleted(name) => {
