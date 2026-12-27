@@ -104,6 +104,8 @@ pub struct Walk {
     pub eaters: Vec<Eater>,
     /// Whether their `cpu` means anything yet.
     pub timed: bool,
+    /// The whole machine's share over the same stretch, what couldn't be read included.
+    pub cpu: Option<f32>,
 }
 
 /// What one process has used: CPU time of its own and of the children it has reaped (so a
@@ -153,6 +155,7 @@ fn used_since(before: &HashMap<u32, Seen>, now: &HashMap<u32, Seen>) -> HashMap<
 #[derive(Default)]
 pub struct Processes {
     at: Option<Instant>,
+    machine: Option<Ticks>,
     seen: HashMap<u32, Seen>,
 }
 
@@ -161,6 +164,12 @@ impl Processes {
     /// Those of other users that can't be read are left out.
     pub fn walk(&mut self, sessions: &[u32]) -> Walk {
         let now = Instant::now();
+        let ticks = cpu_ticks();
+        let machine = self
+            .machine
+            .zip(ticks)
+            .and_then(|(before, now)| busy_share(before, now));
+        self.machine = ticks;
         let elapsed = self.at.map(|at| now.duration_since(at).as_nanos() as f64);
         let cores = std::thread::available_parallelism().map_or(1, |n| n.get()) as f64;
         let children = children();
@@ -226,6 +235,7 @@ impl Processes {
         Walk {
             eaters,
             timed: elapsed.is_some(),
+            cpu: machine,
         }
     }
 }

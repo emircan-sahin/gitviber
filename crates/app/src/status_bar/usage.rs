@@ -44,6 +44,8 @@ const RISE: usize = 3;
 const FALL: usize = 2;
 /// How many eaters the tooltip names, GitViber aside.
 const NAMED: usize = 4;
+/// From this share of the machine, what couldn't be read gets a line of its own.
+const REST: u8 = 3;
 const DISK_EVERY: Duration = Duration::from_secs(30);
 /// A disk is filling up from this share, and about full from this or under this many bytes.
 const DISK_AMBER: u8 = 85;
@@ -197,12 +199,19 @@ fn fit(width: f32, scale: f32, operation: bool) -> Fit {
 struct Row {
     name: String,
     cpu: u8,
-    memory: u64,
+    /// None for what couldn't be read, whose CPU share alone is known.
+    memory: Option<u64>,
 }
 
 /// A walk's eaters as the tooltip lists them: the heaviest by CPU, then memory, and GitViber
-/// whether or not it is among them.
-fn rows(walk: Vec<Eater>, sessions: &[SessionShell], projects: &[String]) -> Vec<Row> {
+/// whether or not it is among them. Last, what the `machine`'s share has beyond all of them:
+/// the system's own processes and other users', which can't be read.
+fn rows(
+    walk: Vec<Eater>,
+    machine: Option<f32>,
+    sessions: &[SessionShell],
+    projects: &[String],
+) -> Vec<Row> {
     let label = |e: &Eater| match &e.who {
         Who::Own => "GitViber".to_string(),
         Who::Program(name) => name.clone(),
@@ -224,13 +233,16 @@ fn rows(walk: Vec<Eater>, sessions: &[SessionShell], projects: &[String]) -> Vec
             }
         }
     };
+    let rest = machine.map_or(0, |m| {
+        (m - walk.iter().map(|e| e.cpu).sum::<f32>()).round() as u8
+    });
     let mut all: Vec<(bool, Row)> = walk
         .iter()
         .map(|e| {
             let row = Row {
                 name: label(e),
                 cpu: e.cpu.round() as u8,
-                memory: e.memory,
+                memory: Some(e.memory),
             };
             (e.who == Who::Own, row)
         })
@@ -241,10 +253,16 @@ fn rows(walk: Vec<Eater>, sessions: &[SessionShell], projects: &[String]) -> Vec
             .cmp(&(a.cpu, a.memory))
             .then_with(|| a.name.cmp(&b.name))
     });
+    let rest = (rest >= REST).then(|| Row {
+        name: "System and other users".into(),
+        cpu: rest,
+        memory: None,
+    });
     all.into_iter()
         .enumerate()
         .filter(|(i, (own, _))| *i < NAMED || *own)
         .map(|(_, (_, row))| row)
+        .chain(rest)
         .collect()
 }
 
@@ -474,7 +492,9 @@ impl Monitor {
         let projects = cx
             .try_global::<UiState>()
             .map_or(&[][..], |s| s.recent_projects.as_slice());
-        self.top = walk.timed.then(|| rows(walk.eaters, sessions, projects));
+        self.top = walk
+            .timed
+            .then(|| rows(walk.eaters, walk.cpu, sessions, projects));
         self.gpu = gpu;
         cx.notify();
     }
@@ -574,7 +594,7 @@ fn tip(monitor: &Monitor, cx: &App) -> AnyElement {
                     .flex_none()
                     .justify_end()
                     .w(t.scaled(54.))
-                    .child(bytes(row.memory)),
+                    .children(row.memory.map(bytes)),
             )
     };
     let shown = monitor.shown.as_ref();
@@ -974,7 +994,7 @@ mod tests {
             program("WindowServer", 9.4, 500),
             eater(Who::Session(7), "cargo", 71.2, 2000),
         ];
-        let listed = rows(walk, &sessions, &projects);
+        let listed = rows(walk, None, &sessions, &projects);
         let names: Vec<&str> = listed.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(
             names,
@@ -994,15 +1014,41 @@ mod tests {
             .map(|i| program(&format!("p{i}"), 10., i))
             .chain([eater(Who::Own, "gitviber", 0., 1)])
             .collect();
-        let listed = rows(walk, &[], &[]);
+        let listed = rows(walk, None, &[], &[]);
         let names: Vec<&str> = listed.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(names, ["p5", "p4", "p3", "p2", "GitViber"]);
         // A session whose program is its name isn't said twice.
         let walk = vec![eater(Who::Session(7), "Terminal 3", 1., 1)];
         assert_eq!(
-            rows(walk, &sessions, &projects)[0].name,
+            rows(walk, None, &sessions, &projects)[0].name,
             "Terminal 3 (git_viber)"
         );
+    }
+
+    #[test]
+    fn what_cannot_be_read_has_a_line_of_its_own_from_3_percent() {
+        let walk = || {
+            (0..6)
+                .map(|i| Eater {
+                    who: Who::Program(format!("p{i}")),
+                    name: format!("p{i}"),
+                    cpu: 2.,
+                    memory: i,
+                })
+                .collect::<Vec<_>>()
+        };
+        // All six are taken off the machine's share, not the four listed alone, and the line is
+        // beyond the four.
+        let listed = rows(walk(), Some(95.), &[], &[]);
+        assert_eq!(listed.len(), NAMED + 1);
+        let rest = &listed[NAMED];
+        assert_eq!(rest.name, "System and other users");
+        assert_eq!((rest.cpu, rest.memory), (83, None));
+        assert_eq!(rows(walk(), Some(15.), &[], &[]).len(), NAMED + 1, "3%");
+        assert_eq!(rows(walk(), Some(14.), &[], &[]).len(), NAMED, "2%");
+        // A share under the sum, the two readings not being one instant's, is nothing.
+        assert_eq!(rows(walk(), Some(5.), &[], &[]).len(), NAMED);
+        assert_eq!(rows(walk(), None, &[], &[]).len(), NAMED);
     }
 
     #[test]
