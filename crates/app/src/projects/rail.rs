@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use gitviber_ui::actions::{project as project_cmds, workbench};
 use gitviber_ui::memory::Live;
+use gitviber_ui::motion::Tween;
 use gitviber_ui::projects::{
     DropOn, Line, MadeFolder, Place, Section, home_dir, home_relative, project_name,
 };
@@ -21,9 +22,9 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, App, AppContext as _, Context, DispatchPhase, Empty,
-    Entity, FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent,
-    MouseExitEvent, MouseMoveEvent, ParentElement as _, Pixels, Render, ScrollHandle, SharedString,
+    AnyElement, App, AppContext as _, Context, DispatchPhase, Empty, Entity, FocusHandle,
+    Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent, MouseExitEvent,
+    MouseMoveEvent, ParentElement as _, Pixels, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window, canvas,
     deferred, div, point, prelude::FluentBuilder as _, px, rems,
 };
@@ -39,7 +40,6 @@ const OVERLAY: f32 = 240.;
 const EDGE: f32 = 4.;
 const OPEN_AFTER: Duration = Duration::from_millis(120);
 const CLOSE_AFTER: Duration = Duration::from_millis(200);
-const WIDEN: Duration = Duration::from_millis(120);
 
 /// A row the keys act on, by what it shows, so a change of the list keeps it.
 #[derive(Clone, Debug, PartialEq)]
@@ -157,11 +157,12 @@ pub struct ProjectRail {
     away: Option<Away>,
     /// The column shows; else only the left edge opens the list.
     docked: bool,
+    /// Wanted open.
     open: bool,
+    /// How open it is on screen, 0 shut to 1 open, as it moves there.
+    shown: Tween,
     /// The pointer is over it.
     inside: bool,
-    /// Counts openings, so each one widens from the start.
-    opened: usize,
     focus: FocusHandle,
     scroll: ScrollHandle,
     hot: Option<RowId>,
@@ -206,8 +207,8 @@ impl ProjectRail {
             away: None,
             docked: true,
             open: false,
+            shown: Tween::at(0.),
             inside: false,
-            opened: 0,
             focus,
             scroll: ScrollHandle::new(),
             hot: None,
@@ -233,8 +234,9 @@ impl ProjectRail {
     /// What the window is in, told on each of its draws.
     pub fn sync(&mut self, main: String, away: Option<Away>, docked: bool, cx: &mut Context<Self>) {
         if self.docked != docked {
-            // Another way of showing it starts closed.
+            // Another way of showing it starts closed, with no motion.
             self.open = false;
+            self.shown = Tween::at(0.);
             self.inside = false;
             self.timer = None;
             self.naming = None;
@@ -267,7 +269,7 @@ impl ProjectRail {
             return;
         }
         self.open = true;
-        self.opened += 1;
+        self.shown.head_for(1., cx.background_executor().now());
         window.refresh();
         cx.notify();
     }
@@ -276,8 +278,18 @@ impl ProjectRail {
         self.timer = None;
         self.naming = None;
         self.open = false;
+        self.shown.head_for(0., cx.background_executor().now());
         window.refresh();
         cx.notify();
+    }
+
+    /// How much of the open list is on screen. Reduce Motion: all of it or none, at once.
+    fn progress(&self, cx: &App) -> f32 {
+        if cx.reduce_motion() {
+            if self.open { 1. } else { 0. }
+        } else {
+            self.shown.value(cx.background_executor().now())
+        }
     }
 
     /// Something in the open list is being used, so the pointer leaving doesn't close it.
@@ -309,6 +321,9 @@ impl ProjectRail {
             }
         } else if self.open {
             self.timer = None;
+        } else if self.progress(cx) > 0. {
+            // Still on its way out: the pointer on what's left of it turns it round at once.
+            self.set_open(window, cx);
         } else if !self.menu_up(window, cx) {
             self.timer = Some(cx.spawn_in(window, async move |this, cx| {
                 cx.background_executor().timer(OPEN_AFTER).await;
@@ -344,7 +359,8 @@ impl ProjectRail {
     }
 
     /// Follows the pointer by the mouse itself: hover styles can't say it of an area whose rows
-    /// cover it. `open_list`: the open list, which a menu over it doesn't count as leaving.
+    /// cover it. `open_list`: the open list, which a menu over it doesn't count as leaving; one
+    /// on its way out is as the column and the edge are.
     fn tracker(&self, open_list: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let this = cx.weak_entity();
         canvas(
@@ -573,7 +589,14 @@ impl ProjectRail {
         cx.notify();
     }
 
-    fn row(&self, ix: usize, row: &Row, keyed: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn row(
+        &self,
+        ix: usize,
+        row: &Row,
+        keyed: bool,
+        drawn: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = cx.app_theme().clone();
         let open = self.open;
         let base = div()
@@ -707,7 +730,7 @@ impl ProjectRail {
                         )
                         .into_any_element(),
                 };
-                let words = open.then(|| {
+                let words = drawn.then(|| {
                     div()
                         .relative()
                         .flex_1()
@@ -772,7 +795,7 @@ impl ProjectRail {
                     f32::from(t.scaled(32.)),
                     cx,
                 ));
-                let words = open.then(|| {
+                let words = drawn.then(|| {
                     div()
                         .relative()
                         .flex_1()
@@ -864,14 +887,14 @@ impl ProjectRail {
         }
     }
 
-    fn list(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn list(&self, drawn: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let rows = self.rows(cx);
         let focused = self.focus.is_focused(window);
         let keyed = focused.then(|| self.hot_at(&rows)).flatten();
         let items: Vec<AnyElement> = rows
             .iter()
             .enumerate()
-            .map(|(i, row)| self.row(i, row, keyed == Some(i), cx))
+            .map(|(i, row)| self.row(i, row, keyed == Some(i), drawn, cx))
             .collect();
         let weak = cx.weak_entity();
         div()
@@ -912,8 +935,7 @@ impl ProjectRail {
     }
 
     /// Open Project and Settings, at the bottom.
-    fn footer(&self, t: &AppTheme, cx: &App) -> AnyElement {
-        let open = self.open;
+    fn footer(&self, drawn: bool, t: &AppTheme, cx: &App) -> AnyElement {
         let line = |button: Button, words: &'static str, action: Box<dyn gpui_kit::Action>| {
             let asked = action.boxed_clone();
             div()
@@ -932,7 +954,7 @@ impl ProjectRail {
                             window.dispatch_action(action.boxed_clone(), cx)
                         })),
                 )
-                .when(open, |d| {
+                .when(drawn, |d| {
                     d.child(
                         div()
                             .id(words)
@@ -950,10 +972,10 @@ impl ProjectRail {
         let button = |id: &'static str, icon: IconName| Button::new(id).ghost().small().icon(icon);
         let add = button("open-project-rail", IconName::Plus)
             .accessibility_label("Open project")
-            .when(!open, |b| b.tooltip("Open project"));
+            .when(!drawn, |b| b.tooltip("Open project"));
         let settings = button("rail-settings", IconName::SlidersHorizontal)
             .accessibility_label("Settings")
-            .when(!open, |b| {
+            .when(!drawn, |b| {
                 b.tooltip("Open Settings")
                     .tooltip_key_binding(command_kbd("workbench.openSettings", cx))
             });
@@ -975,21 +997,27 @@ impl ProjectRail {
             .into_any_element()
     }
 
-    /// The open list, over what is right of the column.
-    fn overlay(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    /// The open list, over what is right of the column, `shown` of the way in: from the column
+    /// its edge moves out, and hidden it slides in from the window's edge. What's in it is laid
+    /// out at its full width all along, and clipped, so no ellipsis crawls.
+    fn overlay(&mut self, shown: f32, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let t = cx.app_theme().clone();
-        let docked = self.docked;
-        let list = self.list(window, cx);
-        let footer = self.footer(&t, cx);
+        let full = f32::from(t.scaled(OVERLAY));
+        let (left, width) = if self.docked {
+            let column = f32::from(t.scaled(WIDTH));
+            (0., column + (full - column) * shown)
+        } else {
+            (full * (shown - 1.), full)
+        };
+        let list = self.list(true, window, cx);
+        let footer = self.footer(true, &t, cx);
         let body = div()
             .flex()
             .flex_col()
-            .size_full()
-            .overflow_hidden()
-            .bg(t.sidebar)
-            .border_r_1()
-            .border_color(t.border)
-            .shadow_lg()
+            .flex_none()
+            .h_full()
+            // Inside the border.
+            .w(px(full - 1.))
             .child(
                 div()
                     .pt_1()
@@ -1000,29 +1028,21 @@ impl ProjectRail {
                     .child(list),
             )
             .child(footer);
-        let from = f32::from(t.scaled(if docked { WIDTH } else { 0. }));
-        let to = f32::from(t.scaled(OVERLAY));
         let panel = div()
             .debug_selector(|| "project-rail-overlay".into())
             .absolute()
-            .left_0()
+            .left(px(left))
             .top_0()
             .h_full()
-            .w(px(to))
+            .w(px(width))
+            .overflow_hidden()
+            .bg(t.sidebar)
+            .border_r_1()
+            .border_color(t.border)
+            .shadow_lg()
             .occlude()
-            .child(self.tracker(true, cx))
+            .child(self.tracker(self.open, cx))
             .child(body);
-        let panel = if cx.reduce_motion() {
-            panel.into_any_element()
-        } else {
-            panel
-                .with_animation(
-                    ("rail-widen", self.opened),
-                    Animation::new(WIDEN),
-                    move |d, delta| d.w(px(from + (to - from) * delta)),
-                )
-                .into_any_element()
-        };
         deferred(panel).with_priority(1).into_any_element()
     }
 }
@@ -1163,8 +1183,12 @@ impl Render for ProjectRail {
             .flex()
             .flex_col()
             .on_key_down(cx.listener(Self::on_key));
-        if self.open {
-            let overlay = self.overlay(window, cx);
+        let shown = self.progress(cx);
+        if !cx.reduce_motion() && self.shown.moving(cx.background_executor().now()) {
+            window.request_animation_frame();
+        }
+        if self.open || shown > 0. {
+            let overlay = self.overlay(shown, window, cx);
             return root.child(overlay);
         }
         let tracker = self.tracker(false, cx);
@@ -1180,8 +1204,8 @@ impl Render for ProjectRail {
             );
         }
         let t = cx.app_theme().clone();
-        let list = self.list(window, cx);
-        let footer = self.footer(&t, cx);
+        let list = self.list(false, window, cx);
+        let footer = self.footer(false, &t, cx);
         root.child(tracker)
             .child(
                 div()

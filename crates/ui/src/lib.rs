@@ -18,6 +18,7 @@ pub mod kept_edits;
 pub mod keymap;
 pub mod legacy;
 pub mod memory;
+pub mod motion;
 mod notify;
 pub mod open_in;
 pub mod projects;

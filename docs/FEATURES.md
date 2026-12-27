@@ -55,8 +55,9 @@ Give every agent its own worktree and switch between them from the top bar.
 ### Project shortcuts
 
 **Settings → Appearance → Project rail** (Always, On hover, Off) keeps your projects at the left
-edge, with your folders and each project's own icon. Point at it to see the names. Click a tile to
-open the project, drag it to reorder or into a folder, or right-click it for more. A project keeps
+edge, with your folders and each project's own icon. Point at it to see the names; the list slides
+open over what is beside it, and slides shut again when you leave. Click a tile to open the project,
+drag it to reorder or into a folder, or right-click it for more. A project keeps
 its place: opening one moves nothing and a new one goes to the end. GitViber looks
 for a picture in the project, then shows its language. **Icon** in the menu picks an image or a
 website's icon instead, and **Automatic** goes back.

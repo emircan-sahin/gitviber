@@ -3568,13 +3568,21 @@ mod tests {
                 cx.simulate_mouse_move(point(px(x), px(130.)), None, Modifiers::none());
                 cx.run_until_parked();
             };
+            // Time passes, then the frame it asked for, if it asked for one.
             let wait = |ms: u64, cx: &mut VisualTestContext| {
                 cx.executor()
                     .advance_clock(std::time::Duration::from_millis(ms));
                 draw(cx);
+                let asked = cx.update(|window, cx| window.simulate_next_frame(cx));
+                draw(cx);
+                asked
             };
             let open =
                 |cx: &mut VisualTestContext| cx.debug_bounds("project-rail-overlay").is_some();
+            let panel_at = |cx: &mut VisualTestContext| {
+                let b = cx.debug_bounds("project-rail-overlay").expect("on screen");
+                (f32::from(b.origin.x), f32::from(b.size.width))
+            };
             draw(cx);
             let tile = cx.debug_bounds("rail-current").expect("the open project");
             let panel = bounds(cx, L).expect("drawn");
@@ -3584,18 +3592,53 @@ mod tests {
             assert!(!open(cx), "not at once");
             wait(80, cx);
             assert!(open(cx));
+            assert!(panel_at(cx).1 < 240., "on its way out of the column");
+            assert_eq!(
+                cx.debug_bounds("rail-current"),
+                Some(tile),
+                "tiles stay put"
+            );
+            wait(200, cx);
+            assert_eq!(panel_at(cx), (0., 240.));
             assert_eq!(
                 cx.debug_bounds("rail-current"),
                 Some(tile),
                 "tiles stay put"
             );
             assert_eq!(bounds(cx, L), Some(panel), "nothing is laid out again");
+            assert_eq!(wait(50, cx), 0, "settled open: no more frames");
 
+            // Leaving goes back through the widths it came by.
             point_at(600., cx);
             wait(100, cx);
-            assert!(open(cx), "a moment to come back");
-            wait(250, cx);
+            assert_eq!(panel_at(cx).1, 240., "a moment to come back");
+            wait(100, cx);
+            wait(40, cx);
+            let leaving = panel_at(cx).1;
+            assert!(leaving > 52. && leaving < 240., "{leaving}");
+            assert_eq!(
+                cx.debug_bounds("rail-current"),
+                Some(tile),
+                "tiles stay put"
+            );
+
+            // Back on what is left of it: it turns round at once, from where it was.
+            point_at(20., cx);
+            assert_eq!(panel_at(cx).1, leaving, "no jump");
+            wait(30, cx);
+            let turned = panel_at(cx).1;
+            assert!(turned > leaving && turned < 240., "{leaving} {turned}");
+
+            point_at(600., cx);
+            wait(200, cx);
+            wait(200, cx);
             assert!(!open(cx));
+            assert_eq!(
+                cx.debug_bounds("rail-current"),
+                Some(tile),
+                "tiles stay put"
+            );
+            assert_eq!(wait(50, cx), 0, "settled shut: no more frames");
 
             point_at(20., cx);
             wait(60, cx);
@@ -3616,7 +3659,24 @@ mod tests {
             assert!(!open(cx), "only the edge opens it");
             point_at(1., cx);
             wait(150, cx);
-            assert!(open(cx));
+            let (x, width) = panel_at(cx);
+            assert!(
+                x < 0. && width == 240.,
+                "slides in from the edge: {x} {width}"
+            );
+            wait(200, cx);
+            assert_eq!(panel_at(cx), (0., 240.));
+
+            point_at(600., cx);
+            wait(200, cx);
+            wait(40, cx);
+            let (x, width) = panel_at(cx);
+            assert!(
+                x < 0. && x > -240. && width == 240.,
+                "slides out: {x} {width}"
+            );
+            wait(200, cx);
+            assert!(!open(cx));
         }
 
         /// A repo git can't open shows what git said on both sides, not a skeleton for ever.
