@@ -80,6 +80,7 @@ on GitHub are its section below.
 - **Settings → Notifications** says once that desktop notifications are off, not under five rows.
 - **Voice settings** no longer say Ready after Gemini refused the key: the banner says so until a key works.
 - **A restored tab not opened yet** shows the unsaved dot when typing is kept for it.
+- **Renaming a worktree** with its folder keeps the commit message you were writing in it.
 
 ## [0.1.40] - 2026-12-26
 

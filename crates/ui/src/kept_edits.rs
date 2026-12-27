@@ -25,6 +25,19 @@ struct Stores(Vec<Store>);
 
 impl Global for Stores {}
 
+/// Takes what else is kept by folder, like a commit message's draft, from a folder to where it
+/// is now.
+pub type Mover = fn(from: &str, to: &str, cx: &mut App);
+
+#[derive(Default)]
+struct Movers(Vec<Mover>);
+
+impl Global for Movers {}
+
+pub fn register_mover(cx: &mut App, mover: Mover) {
+    cx.default_global::<Movers>().0.push(mover);
+}
+
 /// Whether an editor keeps typing for a tab of the project at `root` that shows `selection`.
 pub type Holds = fn(root: &str, selection: &Selection, cx: &mut App) -> bool;
 
@@ -115,6 +128,12 @@ pub fn move_under(from: &str, to: &str, cx: &mut App) {
                 (store.rename)((&folder, &file), (&new_folder, &new_file), cx);
             }
         }
+    }
+    let movers = cx
+        .try_global::<Movers>()
+        .map_or_else(Vec::new, |m| m.0.clone());
+    for mover in movers {
+        mover(from, to, cx);
     }
     cx.default_global::<Gone>().0.push(from.to_string());
 }

@@ -33,7 +33,7 @@ Give every agent its own worktree and switch between them from the top bar.
 - **Setup.** A new worktree can run a command such as `claude` in its terminal right away, and gets
   copies of the ignored files `.worktreeinclude` lists, like your `.env`. The submodules you have set
   up come along, copied from your clone rather than downloaded again.
-- **Organize.** Rename one along with its folder (typing you never saved moves too), give it a color its chip and picker row wear,
+- **Organize.** Rename one along with its folder (typing you never saved and the commit message you were writing move too), give it a color its chip and picker row wear,
   lock it, and remove or prune it when the work is merged. Deleting one names what goes with it,
   typing you never saved included, and
   keeps commits that are on no branch.

@@ -183,6 +183,23 @@ pub fn set_draft(root: &str, draft: Option<Draft>, cx: &mut App) {
     update(cx, |s| s.drafts.put(root, draft));
 }
 
+/// Takes the commit message drafts of `from`, and of worktrees inside it, along to `to`.
+pub(crate) fn move_drafts(from: &str, to: &str, cx: &mut App) {
+    let drafts = saved(cx).drafts.iter();
+    let moved: Vec<(String, String)> = drafts
+        .filter_map(|(root, _)| {
+            let rest = root.strip_prefix(from)?;
+            (rest.is_empty() || rest.starts_with('/'))
+                .then(|| (root.to_string(), format!("{to}{rest}")))
+        })
+        .collect();
+    for (old, new) in moved {
+        let kept = draft(&old, cx);
+        set_draft(&old, None, cx);
+        set_draft(&new, kept, cx);
+    }
+}
+
 pub fn edit(root: &str, path: &str, cx: &mut App) -> Option<Edit> {
     edits(cx).0.get(root)?.get(path).cloned()
 }
@@ -328,6 +345,20 @@ mod tests {
             kept_edits::move_under("/w/stays", "/w/moved", cx);
             assert_eq!(edit("/w/stays", "b.rs", cx), None);
             assert_eq!(edit("/w/moved", "b.rs", cx), typed());
+
+            // The commit message goes along with a renamed folder, and only with that one.
+            let message = |summary: &str| {
+                Some(Draft {
+                    summary: summary.into(),
+                    ..Default::default()
+                })
+            };
+            set_draft("/w/a", message("Fix it"), cx);
+            set_draft("/w/ab", message("Other"), cx);
+            kept_edits::move_under("/w/a", "/w/z", cx);
+            assert_eq!(draft("/w/a", cx), None);
+            assert_eq!(draft("/w/z", cx), message("Fix it"));
+            assert_eq!(draft("/w/ab", cx), message("Other"));
         });
     }
 
