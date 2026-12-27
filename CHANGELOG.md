@@ -34,6 +34,7 @@ on GitHub are its section below.
 
 ### Fixed
 
+- **The three panel buttons** at the top right no longer all turn disabled after a click, and commands and menus keep working when the part that had focus leaves the screen.
 - **Screen readers** get a name for project, session and agent rows.
 - **State marks and arrows** grow with the interface size.
 - **Sidebars grow with the interface size**, so text stays readable when zoomed in, and a narrow Sessions list drops the age before the state.

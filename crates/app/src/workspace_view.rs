@@ -22,10 +22,10 @@ use gitviber_ui::workspace::{
 use gitviber_ui::{ActiveAppTheme, Settings, UiState, theme, windows};
 use gpui_kit::Focusable as _;
 use gpui_kit::component::InteractiveElementExt as _;
-use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::resizable::HandleEdge;
 use gpui_kit::component::resize_handle;
+use gpui_kit::component::{Sizable as _, WindowExt as _};
 use gpui_kit::{
     AnyElement, AnyView, AnyWindowHandle, App, AppContext as _, Axis, Context, DispatchPhase,
     DragMoveEvent, Empty, Entity, ExternalPaths, FocusHandle, Global, InteractiveElement as _,
@@ -111,8 +111,6 @@ pub struct WorkspaceView {
     /// The sidebars' widths in the last frame (None: not drawn), for the drags and double
     /// clicks, which never take room from the other side.
     drawn_sides: (Option<f32>, Option<f32>),
-    /// A frame was drawn: GPUI can tell which commands apply only from one.
-    drawn: bool,
     /// The window's title as last set.
     title: String,
     /// ⌘F sent on to the active tab: set while it goes, so it can't come back here for good.
@@ -253,6 +251,7 @@ impl WorkspaceView {
                 this.git_side(cx)
             }),
         );
+        subs.push(cx.on_focus_lost(window, Self::focus_drawn));
         let sessions_sidebar = cx.new(|cx| gitviber_terminal::SessionsSidebar::new(window, cx));
         let rail = cx.new(|cx| crate::projects::ProjectRail::new(window, cx));
         let overlay = cx.new(|_| ShortcutOverlay::new(workspace.clone()));
@@ -297,7 +296,6 @@ impl WorkspaceView {
             sizes: layout::saved(UiState::get(cx).panels.clone()),
             center_split_ratio: layout::fit_split_ratio(UiState::get(cx).center_split_ratio),
             drawn_sides: (None, None),
-            drawn: false,
             title: String::new(),
             find_resent: Rc::default(),
             _memory_tick: memory_tick,
@@ -514,6 +512,43 @@ impl WorkspaceView {
             });
         }
         cx.notify();
+    }
+
+    /// A panel's button and its show/hide command.
+    pub(crate) fn toggle_panel(&mut self, slot: Slot, window: &mut Window, cx: &mut Context<Self>) {
+        self.workspace
+            .update(cx, |ws, cx| ws.toggle_shown(slot, window, cx));
+    }
+
+    /// Focus went to something the frame just drawn doesn't have (a panel the Sessions side
+    /// stands in for, one a narrow window left out). No key or command answers there, and no
+    /// further frame would come to say otherwise: it goes to what is on screen.
+    fn focus_drawn(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(focused) = window.focused(cx) else {
+            return;
+        };
+        // A dialog and a sheet sit beside the workspace, not in it.
+        if self.focus.contains(&focused, window)
+            || window.has_active_dialog(cx)
+            || window.has_active_sheet(cx)
+        {
+            return;
+        }
+        let ws = self.workspace.read(cx);
+        let sessions = self.drawn_sides.0.is_some()
+            && self.effective_left_mode(cx) == gitviber_ui::state::LeftSidebarMode::Sessions
+            && ws
+                .active_panel(Slot::Left, cx)
+                .and_then(|id| ws.built_panel(id))
+                .and_then(|p| p.focus_handle(cx))
+                .is_some_and(|h| h == focused);
+        if sessions {
+            self.sessions_sidebar.focus_handle(cx).focus(window, cx);
+        } else {
+            self.focus.focus(window, cx);
+        }
+        // Moved while drawing, which asks for no frame by itself.
+        cx.defer_in(window, |_, window, _| window.refresh());
     }
 
     /// ⌃5 / Alt+5: switches the left sidebar to Sessions mode and focuses it.
@@ -1611,8 +1646,7 @@ impl Render for WorkspaceView {
             .filter(|_| !self.workspace.read(cx).is_open(Slot::Bottom));
         // A rail with its column shows Settings at its foot.
         let docked = Settings::get(cx).rail_docked() && ctx.project.is_some();
-        let top = top_bar(&ctx, self.drawn, news, docked, window, cx);
-        self.drawn = true;
+        let top = top_bar(&ctx, cx.weak_entity(), news, docked, window, cx);
         let status = status_bar(&ctx, &self.open_in, &self.voice, window, cx);
         let viewport = window.viewport_size();
         let (
@@ -2068,16 +2102,13 @@ impl WorkspaceView {
             .on_action(cx.listener(|this, _: &view::Issues, w, cx| this.show_left("issues", w, cx)))
             .on_action(cx.listener(|this, _: &view::Sessions, w, cx| this.show_sessions(w, cx)))
             .on_action(cx.listener(|this, _: &view::ToggleGitPanel, w, cx| {
-                this.workspace
-                    .update(cx, |ws, cx| ws.toggle_shown(Slot::Left, w, cx))
+                this.toggle_panel(Slot::Left, w, cx)
             }))
             .on_action(cx.listener(|this, _: &view::ToggleExplorer, w, cx| {
-                this.workspace
-                    .update(cx, |ws, cx| ws.toggle_shown(Slot::Right, w, cx))
+                this.toggle_panel(Slot::Right, w, cx)
             }))
             .on_action(cx.listener(|this, _: &terminal::Toggle, w, cx| {
-                this.workspace
-                    .update(cx, |ws, cx| ws.toggle_shown(Slot::Bottom, w, cx))
+                this.toggle_panel(Slot::Bottom, w, cx)
             }))
             .on_action(cx.listener(|this, _: &terminal::DockBottom, _, cx| {
                 this.workspace
@@ -2994,6 +3025,132 @@ mod tests {
             (1200., 700.),
             START,
         ];
+
+        /// Draws only what the app would: a frame of its own here would hide a button left
+        /// disabled until something else redraws it.
+        fn click_button(cx: &mut VisualTestContext, id: &'static str) {
+            let button = cx.debug_bounds(id).expect(id);
+            cx.simulate_click(button.center(), Modifiers::none());
+            cx.run_until_parked();
+        }
+
+        /// Every panel built once, then closed, and focus on the window: nothing in a panel or
+        /// tab has it, as at a launch or after a click on an empty place.
+        fn closed_with_nothing_focused(cx: &mut VisualTestContext) {
+            let ws = workspace(cx);
+            for slot in [Slot::Left, Slot::Right, Slot::Bottom] {
+                ws.update(cx, |ws, cx| ws.set_open(slot, true, cx));
+                draw(cx);
+            }
+            for slot in [Slot::Left, Slot::Right, Slot::Bottom] {
+                ws.update(cx, |ws, cx| ws.set_open(slot, false, cx));
+                draw(cx);
+            }
+            cx.update(|window, cx| window.blur(cx));
+            draw(cx);
+        }
+
+        const BUTTONS: [(&str, usize); 3] = [
+            ("toggle-git", L),
+            ("toggle-explorer", R),
+            ("toggle-terminal", B),
+        ];
+
+        /// After a click on one of the three, the other two still work with no other input, and
+        /// each closes what it opened.
+        fn every_button_works(cx: &mut VisualTestContext, after: &str) {
+            for first in 0..3 {
+                closed_with_nothing_focused(cx);
+                for step in 0..3 {
+                    let (id, slot) = BUTTONS[(first + step) % 3];
+                    click_button(cx, id);
+                    assert!(open(cx)[slot], "{after}: {id} opens, {first} clicked first");
+                }
+                for step in 0..3 {
+                    let (id, slot) = BUTTONS[(first + step) % 3];
+                    click_button(cx, id);
+                    assert!(
+                        !open(cx)[slot],
+                        "{after}: {id} closes, {first} clicked first"
+                    );
+                }
+            }
+        }
+
+        #[gpui_kit::test]
+        fn a_panel_button_never_leaves_the_others_dead(cx: &mut TestAppContext) {
+            let project = setup("buttons", cx);
+            let cx = &mut launch(Some(project), START, cx);
+            every_button_works(cx, "as launched");
+            // Leaving full screen.
+            resize(cx, (2560., 1440.));
+            resize(cx, (1100., 700.));
+            every_button_works(cx, "after a smaller window");
+        }
+
+        /// A git panel that takes focus, as the real one does (a placeholder has none).
+        struct Focused(FocusHandle);
+
+        impl Render for Focused {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div().size_full().track_focus(&self.0)
+            }
+        }
+
+        impl gitviber_ui::workspace::Panel for Focused {
+            fn panel_focus(&self, _: &App) -> Option<FocusHandle> {
+                Some(self.0.clone())
+            }
+        }
+
+        /// The Sessions side draws no git panel, so focus can't be left on that panel.
+        #[gpui_kit::test]
+        fn the_sessions_side_opens_with_focus_on_what_it_draws(cx: &mut TestAppContext) {
+            let project = setup("buttons-sessions", cx);
+            cx.update(|cx| {
+                gitviber_ui::workspace::register_panel(
+                    cx,
+                    gitviber_ui::workspace::PanelSpec::new(
+                        "changes",
+                        Slot::Left,
+                        "Changes",
+                        |_, _, cx| cx.new(|cx| Focused(cx.focus_handle())),
+                    ),
+                );
+            });
+            let cx = &mut launch(Some(project), START, cx);
+            let ws = workspace(cx);
+            closed_with_nothing_focused(cx);
+            cx.update(|_, cx| {
+                UiState::update_later(cx, |s| {
+                    s.left_mode = state::LeftSidebarMode::Sessions;
+                })
+            });
+            draw(cx);
+            click_button(cx, "toggle-git");
+            assert!(cx.debug_bounds("sessions-side").is_some());
+            cx.update(|window, cx| {
+                assert_eq!(
+                    ws.read(cx).focused_part(window, cx),
+                    Some(Part::Slot(Slot::Left)),
+                    "focus is in the side that was opened"
+                );
+                assert!(
+                    window.is_action_available(&view::ToggleExplorer, cx),
+                    "the menus and the palette still offer it"
+                );
+            });
+            click_button(cx, "toggle-explorer");
+            assert!(open(cx)[R]);
+            // F6 onto the side goes the same way.
+            for _ in 0..4 {
+                cx.dispatch_action(view::FocusNextPanel);
+                cx.run_until_parked();
+                cx.update(|window, cx| {
+                    assert!(window.is_action_available(&view::ToggleExplorer, cx));
+                });
+            }
+        }
 
         /// A drag of a panel's edge to each of `to`, released at the last.
         fn drag(cx: &mut VisualTestContext, slot: usize, to: &[(f32, f32)]) {
