@@ -910,7 +910,8 @@ fn dialog_title(editor: &Entity<AgentEditor>, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
-/// A row for a file that can't be used: greyed, saying why, never just missing.
+/// A row for a file that can't be used: greyed, saying why, never just missing. Grey text rather
+/// than a faded row, so that why still reads.
 fn broken_row(i: usize, b: &Broken, t: &gitviber_ui::AppTheme) -> AnyElement {
     let tip = format!("{}\n{}", b.why, b.path.display());
     h_flex()
@@ -920,7 +921,7 @@ fn broken_row(i: usize, b: &Broken, t: &gitviber_ui::AppTheme) -> AnyElement {
         .h(t.scaled(row_height(true)))
         .px_1()
         .gap_2()
-        .opacity(0.6)
+        .text_color(t.muted_foreground)
         .child(
             div()
                 .flex_none()

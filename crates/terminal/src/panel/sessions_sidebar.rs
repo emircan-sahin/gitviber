@@ -779,6 +779,7 @@ impl SessionsSidebar {
         let avatar_path = avatars::path(avatar_idx);
         let time_label = format_age(now, entry.since);
         let row_group: SharedString = format!("session-row-{pane_id}").into();
+        let needs = entry.look == Some(Look::Needs);
         let unread_attention = entry.look.is_some_and(Look::is_news) && !entry.is_active;
 
         let target = entry.target();
@@ -885,10 +886,11 @@ impl SessionsSidebar {
                 .child(
                     div()
                         .text_size(rems(0.6875))
-                        .text_color(t.muted_foreground.opacity(0.75))
+                        .text_color(t.muted_foreground)
                         .child(time_label),
                 )
-                .when(unread_attention, |d| {
+                // "Needs you" says it already, and blue means unread.
+                .when(unread_attention && !needs, |d| {
                     d.child(div().w(px(6.5)).h(px(6.5)).rounded_full().bg(t.info))
                 })
         });
@@ -1034,8 +1036,10 @@ impl SessionsSidebar {
                             line.min_w_0()
                                 .truncate()
                                 .text_size(rems(0.6875))
-                                .text_color(if entry.look == Some(Look::Needs) {
-                                    t.conflict
+                                .text_color(if highlighted {
+                                    t.foreground
+                                } else if needs {
+                                    t.destructive
                                 } else if unread_attention {
                                     t.info
                                 } else {
@@ -1196,7 +1200,7 @@ impl Render for SessionsSidebar {
                         .child(
                             div()
                                 .text_size(px(12.))
-                                .text_color(t.muted_foreground.opacity(0.8))
+                                .text_color(t.muted_foreground)
                                 .child(if has_query {
                                     "Try another name or clear your search."
                                 } else {
