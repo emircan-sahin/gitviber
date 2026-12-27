@@ -238,3 +238,30 @@ fn a_press_outside_the_popover_and_its_dropdown_closes_both(cx: &mut TestAppCont
     assert!(!drawn("menu-item-Last Opened", cx));
     assert!(!drawn("project-picker", cx));
 }
+
+/// A button's tooltip still waiting to show doesn't after a right press, which opens menus.
+#[gpui_kit::test]
+fn a_right_press_drops_a_buttons_pending_tooltip(cx: &mut TestAppContext) {
+    let (_, cx) = window_with("refs-popover-tooltip", project_chip, cx);
+    click(point(px(20.), px(10.)), cx);
+    let sort = bounds("project-sort", cx).center();
+    let hover_then = |press: bool, cx: &mut VisualTestContext| {
+        cx.simulate_mouse_move(AWAY, None, Modifiers::default());
+        settle(cx);
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        settle(cx);
+        cx.simulate_mouse_move(sort, None, Modifiers::default());
+        settle(cx);
+        if press {
+            right_click(sort, cx);
+        }
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        settle(cx);
+    };
+    hover_then(false, cx);
+    assert!(drawn("tooltip", cx), "hovering shows it");
+    hover_then(true, cx);
+    assert!(!drawn("tooltip", cx));
+}

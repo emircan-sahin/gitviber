@@ -7,13 +7,13 @@ use std::{
 
 use gpui::{
     Action, AnyElement, AnyView, App, AppContext, Bounds, Context, ElementId, GlobalElementId,
-    IntoElement, MouseButton, ParentElement, Pixels, Render, SharedString,
+    InteractiveElement as _, IntoElement, ParentElement, Pixels, Render, SharedString,
     StatefulInteractiveElement, StyleRefinement, Styled, Window, div, prelude::FluentBuilder, px,
     rems,
 };
 pub use gpui_base::TooltipDefaults;
 use gpui_base::{
-    Tooltip as BaseTooltip, TooltipOverlay as BaseTooltipOverlay,
+    GlobalState, Tooltip as BaseTooltip, TooltipOverlay as BaseTooltipOverlay,
     TooltipRequest as BaseTooltipRequest, TooltipTransition as BaseTooltipTransition,
 };
 
@@ -42,6 +42,7 @@ pub struct Tooltip {
     content: TooltipContext,
     key_binding: Option<Kbd>,
     action: Option<(Box<dyn Action>, Option<SharedString>)>,
+    in_menu: bool,
 }
 
 impl Tooltip {
@@ -52,6 +53,7 @@ impl Tooltip {
             content: TooltipContext::Text(text.into()),
             key_binding: None,
             action: None,
+            in_menu: false,
         }
     }
 
@@ -65,6 +67,7 @@ impl Tooltip {
             style: StyleRefinement::default(),
             key_binding: None,
             action: None,
+            in_menu: false,
             content: TooltipContext::Element(Box::new(move |window, cx| {
                 builder(window, cx).into_any_element()
             })),
@@ -74,6 +77,13 @@ impl Tooltip {
     /// Set Action to display key binding information for the tooltip if it exists.
     pub fn action(mut self, action: &dyn Action, context: Option<&str>) -> Self {
         self.action = Some((action.boxed_clone(), context.map(SharedString::new)));
+        self
+    }
+
+    /// GitViber: this tooltip belongs to a popup menu's item. Every other one
+    /// is hidden while a menu is open, so that none covers it.
+    pub fn in_menu(mut self) -> Self {
+        self.in_menu = true;
         self
     }
 
@@ -97,6 +107,10 @@ impl Styled for Tooltip {
 }
 impl Render for Tooltip {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.in_menu && GlobalState::is_popup_menu_open(cx) {
+            return div();
+        }
+
         let key_binding = if let Some(key_binding) = &self.key_binding {
             Some(key_binding.clone())
         } else {
@@ -111,7 +125,8 @@ impl Render for Tooltip {
             }
         };
 
-        div().child(
+        // GitViber: the debug selector is for tests.
+        div().debug_selector(|| "tooltip".into()).child(
             // Wrap in a child, to ensure the left margin is applied to the tooltip
             BaseTooltip::new("tooltip-popup")
                 .h_flex()
@@ -327,7 +342,8 @@ pub(crate) trait ManagedTooltipExt:
                 }
             }
         })
-        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+        // GitViber: any button, as a right press opens a menu (upstream: left).
+        .capture_any_mouse_down(move |_, window, cx| {
             WindowState::press_tooltip_trigger(trigger.borrow().bounds, window, cx);
             if let Some(overlay) = WindowState::tooltip_overlay(window, cx) {
                 overlay.update(cx, |overlay, cx| {

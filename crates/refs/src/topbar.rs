@@ -469,7 +469,7 @@ fn history_menu(
                 .flex_1()
                 .min_w_0()
                 .child(text.clone())
-                .tooltip(move |window, cx| Tooltip::new(note.clone()).build(window, cx))
+                .tooltip(move |window, cx| Tooltip::new(note.clone()).in_menu().build(window, cx))
         })
         .icon(Icon::new(if forward {
             IconName::Redo2
