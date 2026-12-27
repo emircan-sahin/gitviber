@@ -12,6 +12,7 @@ use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::{AnyWindowHandle, App, ParentElement as _, SharedString, WeakEntity, Window, px};
 
 use crate::help::toast;
+use crate::popout_tab::{self, Popout};
 
 type Then = Box<dyn FnOnce(bool, &mut App)>;
 
@@ -26,10 +27,13 @@ pub fn install(cx: &mut App) {
                     ws.update(cx, |ws, cx| ws.force_close_tabs(&close, cx));
                 }
             });
-            ask(keys, ws, then, cx)
+            ask(keys, ws, Popouts::None, then, cx)
         }),
     );
-    set_settle_edits(cx, Rc::new(ask));
+    set_settle_edits(
+        cx,
+        Rc::new(|keys, ws, then, cx| ask(keys, ws, Popouts::OfProject, then, cx)),
+    );
 }
 
 /// What the ask says, and whether it offers Save: only when every tab can save what it has (a
@@ -64,18 +68,54 @@ pub fn wording(names: &[SharedString], savable: usize) -> (String, bool) {
     }
 }
 
-/// Asks about `keys`' unsaved edits in the main window, then `then(true)` once they're saved or
-/// dropped (and the tabs closed), or `then(false)` when the user keeps them. After the update
-/// that asked: a quit's own dialog button may be what's running.
-fn ask(keys: Vec<SharedString>, ws: WeakEntity<Workspace>, then: Then, cx: &mut App) {
-    cx.defer(move |cx| ask_now(keys, ws, then, cx));
+/// Which popped-out tabs an ask takes in with the workspace's.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Popouts {
+    None,
+    /// Those of the project the workspace has open: a switch leaves it.
+    OfProject,
+    All,
 }
 
-fn ask_now(keys: Vec<SharedString>, ws: WeakEntity<Workspace>, then: Then, cx: &mut App) {
+/// Asks once about every tab's unsaved edits a quit would lose, popped-out ones of any project
+/// included; false, and nothing asked, when there are none.
+pub(crate) fn ask_to_quit(then: fn(bool, &mut App), cx: &mut App) -> bool {
+    let Some(ws) = crate::workspace_view::main_workspace(cx) else {
+        return false;
+    };
+    let keys = ws.read(cx).unkept_dirty_tabs(cx);
+    if keys.is_empty() && popout_tab::unkept_of(None, cx).is_empty() {
+        return false;
+    }
+    ask(keys, ws.downgrade(), Popouts::All, Box::new(then), cx);
+    true
+}
+
+/// Asks about `keys`' unsaved edits in the main window, then `then(true)` once they're saved or
+/// dropped (and the tabs closed), or `then(false)` when the user keeps them. After the update
+/// that asked: a quit's own dialog button may be what's running. `popouts`: the tabs popped out
+/// of its project are asked about with them.
+fn ask(
+    keys: Vec<SharedString>,
+    ws: WeakEntity<Workspace>,
+    popouts: Popouts,
+    then: Then,
+    cx: &mut App,
+) {
+    cx.defer(move |cx| ask_now(keys, ws, popouts, then, cx));
+}
+
+fn ask_now(
+    keys: Vec<SharedString>,
+    ws: WeakEntity<Workspace>,
+    popouts: Popouts,
+    then: Then,
+    cx: &mut App,
+) {
     let Some(workspace) = ws.upgrade() else {
         return then(true, cx);
     };
-    let handles: Vec<_> = keys
+    let mut handles: Vec<_> = keys
         .iter()
         .filter_map(|k| {
             // Either pane: a tab in the split asked about too, or its typing went unasked.
@@ -87,6 +127,25 @@ fn ask_now(keys: Vec<SharedString>, ws: WeakEntity<Workspace>, then: Then, cx: &
             ))
         })
         .collect();
+    let mut owner = Owner {
+        ws: Some(ws),
+        keys: handles.iter().map(|(k, _, _)| k.clone()).collect(),
+        popouts: vec![],
+    };
+    let root = workspace
+        .read(cx)
+        .project()
+        .map(|p| p.read(cx).root().to_path_buf());
+    let popped = match popouts {
+        Popouts::None => vec![],
+        Popouts::OfProject if root.is_none() => vec![],
+        Popouts::OfProject => popout_tab::unkept_of(root.as_deref(), cx),
+        Popouts::All => popout_tab::unkept_of(None, cx),
+    };
+    for (handle, popout) in popped {
+        handles.push(handle);
+        owner.popouts.push(popout);
+    }
     if handles.is_empty() {
         return then(true, cx);
     }
@@ -103,7 +162,7 @@ fn ask_now(keys: Vec<SharedString>, ws: WeakEntity<Workspace>, then: Then, cx: &
     else {
         return then(false, cx);
     };
-    open_ask_dialog(handles, Some(ws), window, then, cx);
+    open_ask_dialog(handles, owner, window, then, cx);
 }
 
 /// Asks about standalone dirty tab handles (e.g. a popped-out tab that cannot dock back) directly
@@ -118,12 +177,34 @@ pub(crate) fn ask_in_window(
     if handles.is_empty() {
         return then(true, cx);
     }
-    open_ask_dialog(handles, None, window, then, cx);
+    open_ask_dialog(handles, Owner::default(), window, then, cx);
+}
+
+/// Where the asked-about tabs live, to close them once they're settled.
+#[derive(Clone, Default)]
+struct Owner {
+    ws: Option<WeakEntity<Workspace>>,
+    /// The tabs of `ws`; the popped-out ones aren't its.
+    keys: Vec<SharedString>,
+    popouts: Vec<Popout>,
+}
+
+impl Owner {
+    /// The settled tabs close: their edits were written, or let go. A popped-out one saved stays
+    /// open: its window doesn't go with the project.
+    fn settled(&self, dropped: bool, cx: &mut App) {
+        if let Some(ws) = self.ws.as_ref().and_then(|ws| ws.upgrade()) {
+            ws.update(cx, |ws, cx| ws.force_close_tabs(&self.keys, cx));
+        }
+        for popout in self.popouts.iter().filter(|_| dropped) {
+            popout.close(cx);
+        }
+    }
 }
 
 fn open_ask_dialog(
     handles: Vec<(SharedString, SharedString, TabHandle)>,
-    ws: Option<WeakEntity<Workspace>>,
+    owner: Owner,
     window: AnyWindowHandle,
     then: Then,
     cx: &mut App,
@@ -137,15 +218,19 @@ fn open_ask_dialog(
     let fallback = answer.clone();
     let opened = window.update(cx, |_, window, cx| {
         window.activate_window();
-        let (handles, ws, message) = (Rc::new(handles), ws.clone(), SharedString::from(message));
+        let (handles, message) = (Rc::new(handles), SharedString::from(message));
         window.open_dialog(cx, move |dialog, _, _| {
             let button = |id: &'static str, label: &'static str, choice: Choice| {
-                let (handles, ws, answer, decided) =
-                    (handles.clone(), ws.clone(), answer.clone(), decided.clone());
+                let (handles, owner, answer, decided) = (
+                    handles.clone(),
+                    owner.clone(),
+                    answer.clone(),
+                    decided.clone(),
+                );
                 Button::new(id).label(label).on_click(move |_, window, cx| {
                     decided.set(true);
                     window.close_dialog(cx);
-                    choose_opt(choice, &handles, ws.as_ref(), answer.clone(), window, cx);
+                    choose_for(choice, &handles, &owner, answer.clone(), window, cx);
                 })
             };
             let mut footer = DialogFooter::new()
@@ -206,13 +291,18 @@ pub fn choose(
     window: &mut Window,
     cx: &mut App,
 ) {
-    choose_opt(choice, handles, Some(ws), answer, window, cx);
+    let owner = Owner {
+        ws: Some(ws.clone()),
+        keys: handles.iter().map(|(k, _, _)| k.clone()).collect(),
+        popouts: vec![],
+    };
+    choose_for(choice, handles, &owner, answer, window, cx);
 }
 
-fn choose_opt(
+fn choose_for(
     choice: Choice,
     handles: &Handles,
-    ws: Option<&WeakEntity<Workspace>>,
+    owner: &Owner,
     answer: Answer,
     window: &mut Window,
     cx: &mut App,
@@ -223,12 +313,10 @@ fn choose_opt(
             for (_, _, h) in handles {
                 h.discard(cx);
             }
-            if let Some(ws) = ws {
-                close(ws, handles, cx);
-            }
+            owner.settled(true, cx);
             answer.give(true, cx);
         }
-        Choice::Save => save_all(handles, ws.cloned(), answer, window, cx),
+        Choice::Save => save_all(handles, owner.clone(), answer, window, cx),
     }
 }
 
@@ -238,28 +326,13 @@ pub type Handles = [(
     gitviber_ui::workspace::TabHandle,
 )];
 
-/// The settled tabs close: their edits were written, or let go.
-fn close(ws: &WeakEntity<Workspace>, handles: &Handles, cx: &mut App) {
-    let keys: Vec<SharedString> = handles.iter().map(|(k, _, _)| k.clone()).collect();
-    if let Some(ws) = ws.upgrade() {
-        ws.update(cx, |ws, cx| ws.force_close_tabs(&keys, cx));
-    }
-}
-
 /// Saves each tab; all written, they close and `answer(true)`; one that wasn't keeps everything
 /// where it is (its own error says why).
-fn save_all(
-    handles: &Handles,
-    ws: Option<WeakEntity<Workspace>>,
-    answer: Answer,
-    window: &mut Window,
-    cx: &mut App,
-) {
+fn save_all(handles: &Handles, owner: Owner, answer: Answer, window: &mut Window, cx: &mut App) {
     let saves: Vec<_> = handles
         .iter()
         .map(|(_, name, h)| (name.clone(), h.save(window, cx)))
         .collect();
-    let handles = handles.to_vec();
     cx.spawn(async move |cx| {
         let mut failed: Vec<SharedString> = Vec::new();
         for (name, save) in saves {
@@ -273,9 +346,7 @@ fn save_all(
         }
         cx.update(|cx| {
             if failed.is_empty() {
-                if let Some(ws) = &ws {
-                    close(ws, &handles, cx);
-                }
+                owner.settled(false, cx);
                 answer.give(true, cx);
             } else {
                 let names: Vec<&str> = failed.iter().map(|n| n.as_ref()).collect();

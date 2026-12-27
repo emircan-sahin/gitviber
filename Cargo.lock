@@ -2369,6 +2369,7 @@ dependencies = [
  "gitviber-voice",
  "gpui-kit",
  "gpui-pre",
+ "gpui-pre-macos",
  "image",
  "miniz_oxide 0.8.9",
  "objc2 0.6.4",
@@ -2503,6 +2504,8 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "raw-window-handle",
  "regex",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

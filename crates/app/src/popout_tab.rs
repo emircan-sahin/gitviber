@@ -1,23 +1,28 @@
 //! Pop-out tab window: moves any live tab (Browser, File, Diff, Markdown, Review…) into its own
 //! native GPUI window without reloading it, and docks it back on demand or safe close.
 
-use gitviber_ui::actions::{tab as tab_act, view};
+use gitviber_ui::actions::{
+    browser, file, history, search, tab as tab_act, terminal, view, workbench,
+};
 use gitviber_ui::keymap;
 use gitviber_ui::memory::Live;
 use gitviber_ui::settings::PinchZoom;
-use gitviber_ui::state::SplitAxis;
+use gitviber_ui::state::{SplitAxis, TabSnapshot, UiState};
 use gitviber_ui::widgets::{DragOutsideMode, drag_chip, is_outside_viewport, set_drag_outside};
-use gitviber_ui::workspace::{Tab, TabIcon, Workspace};
+use gitviber_ui::workspace::{Popouts, Tab, TabIcon, Workspace, selection_key, set_popouts};
 use gitviber_ui::{ActiveAppTheme, Settings, theme, windows};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Icon, Sizable as _, TitleBar};
 use gpui_kit::{
-    AnyWindowHandle, App, AppContext as _, Context, DispatchPhase, Entity, FocusHandle, Global,
-    InteractiveElement as _, IntoElement, KeyDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement as _, PinchEvent, Pixels, Point, Render, SharedString, StyleRefinement,
-    Styled as _, Subscription, WeakEntity, Window, canvas, div, prelude::*, px, rems, size,
+    Action, AnyWindowHandle, App, AppContext as _, Context, DispatchPhase, Div, Entity,
+    FocusHandle, Global, InteractiveElement as _, IntoElement, KeyDownEvent, MouseMoveEvent,
+    MouseUpEvent, ParentElement as _, PinchEvent, Pixels, Point, Render, SharedString, Stateful,
+    StyleRefinement, Styled as _, Subscription, WeakEntity, Window, canvas, div, prelude::*, px,
+    rems, size,
 };
+
+use std::rc::Rc;
 
 const DEFAULT_SIZE: (f32, f32) = (1080., 740.);
 const MIN_SIZE: (f32, f32) = (460., 320.);
@@ -27,73 +32,218 @@ struct OpenPopouts(Vec<(AnyWindowHandle, WeakEntity<PopoutTabWindow>)>);
 
 impl Global for OpenPopouts {}
 
-/// Docks back any popped-out tab carrying unsaved edits that aren't self-kept when the main
-/// window still shows its project, so the standard quit Save/Discard/Cancel prompt covers it.
-/// Dirty tabs that cannot dock back (e.g. main window switched project) stay open for
-/// [`settle_undockable_dirty_for_quit`].
-pub fn dock_dirty_for_quit(cx: &mut App) {
+/// Docks every popped-out tab back whose project the main window shows, so it's saved with the
+/// project's tabs and there on the next launch. One of another project goes with that one's.
+pub fn dock_for_quit(cx: &mut App) {
     let Some(entries) = cx.try_global::<OpenPopouts>().map(|g| g.0.clone()) else {
         return;
     };
+    // Docking shows each tab: the one that was active is what the next launch starts on.
+    let main = entries
+        .first()
+        .and_then(|(_, w)| w.upgrade())
+        .and_then(|p| Some((p.read(cx).main_window, p.read(cx).workspace.upgrade()?)));
+    let active = main
+        .as_ref()
+        .and_then(|(_, ws)| ws.read(cx).tabs().active_key().cloned());
     for (win, weak) in entries {
         let Some(entity) = weak.upgrade() else {
             continue;
         };
-        let should_dock = {
-            let pop = entity.read(cx);
-            pop.is_dirty_unkept(cx) && pop.can_dock_to_workspace(cx)
-        };
-        if should_dock {
+        if entity.read(cx).can_dock_to_workspace(cx) {
             let _ = win.update(cx, |_, window, cx| {
                 entity.update(cx, |this, cx| this.dock_back_and_close(None, window, cx));
             });
+        } else if let Some((root, tab)) = entity.read(cx).snapshot() {
+            UiState::update(cx, |s| {
+                let mut saved = s.workspace(&root).cloned().unwrap_or_default();
+                let known = saved.tabs.iter().chain(&saved.secondary_tabs);
+                if !known.into_iter().any(|t| t.key == tab.key) {
+                    saved.tabs.push(tab);
+                    s.save_workspace(&root, saved);
+                }
+            });
         }
+    }
+    if let (Some((window, ws)), Some(active)) = (main, active) {
+        let _ = window.update(cx, |_, window, cx| {
+            ws.update(cx, |ws, cx| ws.activate_tab(&active, window, cx))
+        });
     }
 }
 
-/// If any popped-out tab still holds unsaved unkept edits and cannot dock back to the main
-/// workspace, asks Save / Don't Save / Cancel on its own pop-out window and returns `true`.
-/// Calls `then(true, cx)` once settled (after closing that pop-out) or `then(false, cx)` on Cancel.
-pub fn settle_undockable_dirty_for_quit(
-    then: impl FnOnce(bool, &mut App) + 'static,
-    cx: &mut App,
-) -> bool {
-    let Some(entries) = cx.try_global::<OpenPopouts>().map(|g| g.0.clone()) else {
-        return false;
-    };
-    for (win, weak) in entries {
-        let Some(entity) = weak.upgrade() else {
-            continue;
-        };
-        let handles = {
-            let pop = entity.read(cx);
-            if !pop.is_dirty_unkept(cx) {
-                continue;
-            }
-            pop.dirty_handles(cx)
-        };
-        if handles.is_empty() {
-            continue;
-        }
-        let weak_close = weak.clone();
-        crate::dialogs::unsaved::ask_in_window(
-            handles,
-            win,
-            move |go, cx| {
-                if go {
-                    let _ = win.update(cx, |_, window, cx| {
-                        let _ = weak_close.update(cx, |this, cx| {
-                            this.finish_close_without_dock(window, cx);
-                        });
-                    });
-                }
-                then(go, cx);
-            },
-            cx,
-        );
-        return true;
+/// How the workspace reaches the tabs that left it.
+pub fn install(cx: &mut App) {
+    set_popouts(
+        cx,
+        Popouts {
+            // A switch asks about the tabs popped out of the project it leaves, too.
+            // Asked in the middle of the workspace's update, so without a look at its tabs.
+            edits: Rc::new(|root, cx| {
+                popped(cx).iter().any(|(_, pop)| {
+                    let pop = pop.read(cx);
+                    pop.origin_project.as_deref() == Some(root) && pop.is_dirty_unkept(cx)
+                })
+            }),
+            find: Rc::new(|key, root, cx| {
+                let (window, pop) = find(key, root, cx)?;
+                let handle = pop.read(cx).tab.as_ref()?.1.handle()?.clone();
+                Some((window, handle))
+            }),
+            select: Rc::new(|key, root, selection, cx| {
+                let Some((_, pop)) = find(key, root, cx) else {
+                    return;
+                };
+                pop.update(cx, |pop, cx| {
+                    if let Some((key, tab)) = &mut pop.tab {
+                        *key = selection_key(&selection).into();
+                        tab.set_selection(selection);
+                    }
+                    cx.notify();
+                });
+            }),
+            origin: Rc::new(|window, cx| {
+                let open = cx.try_global::<OpenPopouts>()?;
+                let (_, pop) = open.0.iter().find(|(w, _)| *w == window)?;
+                let pop = pop.upgrade()?;
+                let pop = pop.read(cx);
+                Some((pop.workspace.clone(), pop.origin_project.clone()))
+            }),
+        },
+    );
+}
+
+/// The popped-out tab under `key`: of the project at `root`, or a page, which is any project's.
+fn find(
+    key: &str,
+    root: Option<&std::path::Path>,
+    cx: &App,
+) -> Option<(AnyWindowHandle, Entity<PopoutTabWindow>)> {
+    cx.try_global::<OpenPopouts>()?
+        .0
+        .iter()
+        .find_map(|(w, pop)| {
+            let pop = pop.upgrade()?;
+            let p = pop.read(cx);
+            let here = key.starts_with("browser::") || p.origin_project.as_deref() == root;
+            let found = here && p.tab.as_ref().is_some_and(|(k, _)| k.as_ref() == key);
+            found.then_some((*w, pop))
+        })
+}
+
+/// A popped-out tab and its window, for the ask before its edits would be lost.
+#[derive(Clone)]
+pub(crate) struct Popout {
+    window: AnyWindowHandle,
+    view: WeakEntity<PopoutTabWindow>,
+}
+
+impl Popout {
+    /// Its edits were dropped: the window goes, as a dropped tab closes.
+    pub(crate) fn close(&self, cx: &mut App) {
+        let _ = self.window.update(cx, |_, window, cx| {
+            let _ = self
+                .view
+                .update(cx, |this, cx| this.finish_close_without_dock(window, cx));
+        });
     }
-    false
+}
+
+/// Every pop-out window, with what's in it.
+fn popped(cx: &App) -> Vec<(AnyWindowHandle, Entity<PopoutTabWindow>)> {
+    let open = cx.try_global::<OpenPopouts>().map_or(&[][..], |g| &g.0);
+    open.iter()
+        .filter_map(|(window, view)| Some((*window, view.upgrade()?)))
+        .collect()
+}
+
+/// The tabs popped out of the project at `root` (None: of any) whose unsaved edits nothing else
+/// keeps.
+pub(crate) fn unkept_of(
+    root: Option<&std::path::Path>,
+    cx: &App,
+) -> Vec<(
+    (
+        SharedString,
+        SharedString,
+        gitviber_ui::workspace::TabHandle,
+    ),
+    Popout,
+)> {
+    popped(cx)
+        .into_iter()
+        .filter_map(|(window, view)| {
+            let pop = view.read(cx);
+            let of = root.is_none() || pop.origin_project.as_deref() == root;
+            if !of || !(pop.is_dirty_unkept(cx) || pop.twin_unsaved(cx)) {
+                return None;
+            }
+            let handle = pop.dirty_handles(cx).into_iter().next()?;
+            Some((
+                handle,
+                Popout {
+                    window,
+                    view: view.downgrade(),
+                },
+            ))
+        })
+        .collect()
+}
+
+/// Runs `action` in the main window, which comes forward.
+fn run_in_main(main: AnyWindowHandle, action: &dyn Action, cx: &mut App) {
+    let action = action.boxed_clone();
+    let _ = main.update(cx, |_, window, cx| {
+        window.activate_window();
+        window.dispatch_action(action, cx);
+    });
+}
+
+macro_rules! send_to_main {
+    ($root:expr, $main:expr, $($action:ty),* $(,)?) => {
+        $root$(.on_action(move |a: &$action, _: &mut Window, cx: &mut App| run_in_main($main, a, cx)))*
+    };
+}
+
+/// The keys and menu items that go somewhere: the main window has where. The tab has its own first;
+/// what acts on a file or on git without showing it stays out, as it would act on something else.
+fn navigation(root: Stateful<Div>, main: AnyWindowHandle) -> Stateful<Div> {
+    send_to_main!(
+        root,
+        main,
+        file::OpenRepo,
+        workbench::ShowCommands,
+        workbench::QuickOpen,
+        workbench::OpenChange,
+        search::FindInFiles,
+        view::Changes,
+        view::History,
+        view::Pulls,
+        view::Issues,
+        view::Sessions,
+        view::ToggleGitPanel,
+        view::ToggleExplorer,
+        view::ShowExplorer,
+        view::FocusGitPanel,
+        view::FocusCode,
+        terminal::New,
+        terminal::Toggle,
+        terminal::Focus,
+        browser::Open,
+        history::Search,
+        tab_act::ReopenClosed,
+        tab_act::Next,
+        tab_act::Prev,
+        tab_act::Last,
+        tab_act::Goto1,
+        tab_act::Goto2,
+        tab_act::Goto3,
+        tab_act::Goto4,
+        tab_act::Goto5,
+        tab_act::Goto6,
+        tab_act::Goto7,
+        tab_act::Goto8,
+    )
 }
 
 #[derive(Clone)]
@@ -192,6 +342,20 @@ impl PopoutTabWindow {
         }
     }
 
+    /// The tab as its own project's workspace saves it, and that project.
+    fn snapshot(&self) -> Option<(String, TabSnapshot)> {
+        let (key, tab) = self.tab.as_ref()?;
+        let sel = serde_json::to_value(tab.selection()?).ok()?;
+        let root = self.origin_project.as_ref()?.to_string_lossy().into_owned();
+        let key = key.to_string();
+        let tab = TabSnapshot {
+            key,
+            sel,
+            preview: false,
+        };
+        Some((root, tab))
+    }
+
     fn is_dirty(&self, cx: &App) -> bool {
         self.tab.as_ref().is_some_and(|(_, tab)| tab.is_dirty(cx))
     }
@@ -217,6 +381,22 @@ impl PopoutTabWindow {
             .collect()
     }
 
+    /// The main window has the same file open with typing of its own (opened there before this one
+    /// was, or put back with its project): docking would drop one of the two.
+    fn twin_unsaved(&self, cx: &App) -> bool {
+        self.is_dirty(cx) && self.twin_dirty(cx)
+    }
+
+    fn twin_dirty(&self, cx: &App) -> bool {
+        let (Some(ws), Some((key, _))) = (self.workspace.upgrade(), &self.tab) else {
+            return false;
+        };
+        let ws = ws.read(cx);
+        let root = ws.project().map(|p| p.read(cx).root());
+        root == self.origin_project.as_deref()
+            && ws.find_tab(key).is_some_and(|t| t.item.is_dirty(cx))
+    }
+
     fn can_dock_to_workspace(&self, cx: &App) -> bool {
         let Some(ws) = self.workspace.upgrade() else {
             return false;
@@ -232,11 +412,12 @@ impl PopoutTabWindow {
             .read(cx)
             .project()
             .map(|p| p.read(cx).root().to_path_buf());
-        current == self.origin_project
+        current == self.origin_project && !self.twin_unsaved(cx)
     }
 
     fn dock_back_only(&mut self, to_secondary: Option<SplitAxis>, cx: &mut Context<Self>) -> bool {
         let can_dock = self.can_dock_to_workspace(cx);
+        let twin = self.twin_dirty(cx);
         let Some((key, tab)) = self.tab.take() else {
             return true;
         };
@@ -252,7 +433,14 @@ impl PopoutTabWindow {
         };
         let main = self.main_window;
         let _ = main.update(cx, |_, window, cx| {
-            ws.update(cx, |ws, cx| ws.dock_tab(key, tab, to_secondary, window, cx));
+            ws.update(cx, |ws, cx| {
+                // The one there has typing this one hasn't: it stays, and this one goes.
+                if twin {
+                    ws.activate_tab(&key, window, cx);
+                } else {
+                    ws.dock_tab(key, tab, to_secondary, window, cx);
+                }
+            });
             window.activate_window();
         });
         true
@@ -617,8 +805,7 @@ impl Render for PopoutTabWindow {
             .size_0()
         });
 
-        div()
-            .id("popout-tab-window")
+        navigation(div().id("popout-tab-window"), self.main_window)
             .key_context(keymap::ROOT_CONTEXT)
             .track_focus(&self.focus)
             .relative()
@@ -716,8 +903,8 @@ pub fn open_at(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gitviber_ui::workspace::{TabItem, Workspace};
-    use gpui_kit::{SharedString, TestAppContext};
+    use gitviber_ui::workspace::{Selection, TabItem, Workspace};
+    use gpui_kit::{SharedString, TestAppContext, VisualTestContext};
 
     struct DummyTab {
         title: SharedString,
@@ -814,7 +1001,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn dock_dirty_for_quit_returns_unsaved_popout_tab_to_main_workspace(cx: &mut TestAppContext) {
+    fn dock_for_quit_returns_a_popout_tab_to_main_workspace(cx: &mut TestAppContext) {
         gitviber_ui::test_support::config_dir("popout-dirty-quit-test");
         cx.update(gitviber_ui::init);
         let (host, main_cx) = cx.add_window_view(|_, cx| Host(cx.new(Workspace::new)));
@@ -836,7 +1023,7 @@ mod tests {
         });
         cx.run_until_parked();
 
-        cx.update(dock_dirty_for_quit);
+        cx.update(dock_for_quit);
         cx.run_until_parked();
 
         let dirty = cx.update(|cx| ws.read(cx).unkept_dirty_tabs(cx));
@@ -894,21 +1081,338 @@ mod tests {
         });
         assert!(!cx.update(|cx| pop_view.read(cx).can_dock_to_workspace(cx)));
 
-        // dock_dirty_for_quit leaves an undockable dirty pop-out intact rather than dropping it;
-        // settle_undockable_dirty_for_quit opens the dialog on the pop-out window.
-        cx.update(dock_dirty_for_quit);
+        // A quit's docking leaves an undockable dirty pop-out intact rather than dropping it.
+        cx.update(dock_for_quit);
         cx.run_until_parked();
         assert!(
             cx.update(|cx| pop_view.read(cx).tab.is_some()),
-            "dock_dirty_for_quit must not drop an undockable dirty tab"
+            "dock_for_quit must not drop an undockable dirty tab"
         );
-        let prompted = cx.update(|cx| settle_undockable_dirty_for_quit(|_, _| {}, cx));
-        cx.run_until_parked();
-        assert!(prompted);
-        let asking_quit = pop_handle
-            .update(cx, |_, window, cx| window.has_active_dialog(cx))
-            .unwrap();
-        assert!(asking_quit, "undockable dirty pop-out must prompt on quit");
         assert!(cx.update(|cx| pop_view.read(cx).tab.is_some()));
+    }
+
+    /// Two repos alike to the byte, so nothing on disk tells them apart.
+    fn repo(name: &str) -> std::path::PathBuf {
+        let dir = gitviber_ui::test_support::temp_dir(name);
+        std::fs::write(dir.join("README.md"), "same\n").unwrap();
+        let made = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&dir)
+            .status();
+        assert!(made.unwrap().success());
+        dir.canonicalize().unwrap()
+    }
+
+    struct Popped {
+        ws: Entity<Workspace>,
+        main: AnyWindowHandle,
+        window: AnyWindowHandle,
+        view: Entity<PopoutTabWindow>,
+    }
+
+    impl Popped {
+        fn draw(&self, cx: &mut TestAppContext) {
+            for _ in 0..3 {
+                cx.run_until_parked();
+                let _ = cx.update_window(self.window, |_, window, cx| window.draw(cx).clear(cx));
+            }
+            cx.run_until_parked();
+        }
+
+        fn root(&self, cx: &mut TestAppContext) -> std::path::PathBuf {
+            cx.update(|cx| {
+                let project = self.ws.read(cx).project().unwrap().read(cx);
+                project.root().to_path_buf()
+            })
+        }
+
+        fn save(&self, cx: &mut TestAppContext) {
+            let _ = self.window.update(cx, |_, window, cx| {
+                let handle = self.view.read(cx).dirty_handles(cx)[0].2.clone();
+                handle.save(window, cx).unwrap().detach();
+            });
+            cx.run_until_parked();
+        }
+
+        /// Types at the start of the popped-out file.
+        fn type_text(&self, text: &str, cx: &mut TestAppContext) {
+            let text = text.to_string();
+            let _ = cx.update_window(self.window, |_, window, cx| {
+                let tab = &self.view.read(cx).tab.as_ref().unwrap().1;
+                tab.focus_handle(cx).unwrap().focus(window, cx);
+            });
+            self.draw(cx);
+            VisualTestContext::from_window(self.window, cx).simulate_input(&text);
+            self.draw(cx);
+        }
+
+        fn switch(&self, to: &std::path::Path, cx: &mut TestAppContext) {
+            let _ = self.main.update(cx, |_, window, cx| {
+                self.ws
+                    .update(cx, |ws, cx| ws.open_project(to.into(), window, cx))
+            });
+            cx.run_until_parked();
+        }
+
+        fn is_dirty(&self, cx: &mut TestAppContext) -> bool {
+            cx.update(|cx| self.view.read(cx).is_dirty(cx))
+        }
+    }
+
+    /// `README.md` of `project` open in a window of its own.
+    fn pop_out_file(project: &std::path::Path, cx: &mut TestAppContext) -> Popped {
+        cx.update(|cx| {
+            gitviber_ui::init(cx);
+            let core = gitviber_ui::install_core(cx);
+            gitviber_diff::set_core(core, cx);
+            gitviber_files::init(cx);
+            crate::dialogs::unsaved::install(cx);
+            install(cx);
+            Settings::update(cx, |s| s.markdown_preview = false);
+        });
+        let mut ws = None;
+        let main: AnyWindowHandle = cx
+            .add_window(|window, cx| {
+                let made = cx.new(Workspace::new);
+                Workspace::register_window(&made, window, cx);
+                ws = Some(made.clone());
+                let host = cx.new(|_| Host(made));
+                gpui_kit::base::Root::new(host, window, cx)
+            })
+            .into();
+        let ws = ws.unwrap();
+        let _ = main.update(cx, |_, window, cx| {
+            ws.update(cx, |ws, cx| ws.open_project(project.into(), window, cx))
+        });
+        cx.run_until_parked();
+        let _ = main.update(cx, |_, window, cx| {
+            let weak = ws.downgrade();
+            gitviber_files::open_file(&weak, "README.md", Default::default(), window, cx);
+        });
+        cx.run_until_parked();
+        let (key, tab) = cx
+            .update(|cx| ws.update(cx, |ws, cx| ws.take_tab("file::README.md", cx)))
+            .unwrap();
+        let (weak, mut view) = (ws.downgrade(), None);
+        let window: AnyWindowHandle = cx
+            .add_window(|window, cx| {
+                let v = cx.new(|cx| PopoutTabWindow::new(key, tab, weak, main, window, cx));
+                view = Some(v.clone());
+                gpui_kit::base::Root::new(v, window, cx)
+            })
+            .into();
+        let popped = Popped {
+            ws,
+            main,
+            window,
+            view: view.unwrap(),
+        };
+        popped.draw(cx);
+        popped
+    }
+
+    /// A popped-out file outlives its project's place in the main window: a switch leaves it as it
+    /// is, typing and all, and a save goes to its own project, though the open one has the very
+    /// same file.
+    #[gpui_kit::test]
+    fn a_popped_out_file_saves_into_its_own_project(cx: &mut TestAppContext) {
+        use gpui_kit::component::WindowExt as _;
+
+        gitviber_ui::test_support::config_dir("popout-own-project");
+        let (a, b) = (repo("popout-own-a"), repo("popout-own-b"));
+        let pop = pop_out_file(&a, cx);
+        let read = |dir: &std::path::Path| std::fs::read_to_string(dir.join("README.md")).unwrap();
+        pop.type_text("typed ", cx);
+        assert!(pop.is_dirty(cx));
+        pop.switch(&b, cx);
+        assert_eq!(pop.root(cx), b, "nothing is lost, so nothing is asked");
+        let asked = |w: AnyWindowHandle, cx: &mut TestAppContext| {
+            w.update(cx, |_, window, cx| window.has_active_dialog(cx))
+                .unwrap()
+        };
+        assert!(!asked(pop.main, cx) && !asked(pop.window, cx));
+        assert!(pop.is_dirty(cx));
+        pop.save(cx);
+        assert!(!pop.is_dirty(cx));
+        assert_eq!(
+            (read(&a), read(&b)),
+            ("typed same\n".into(), "same\n".into())
+        );
+    }
+
+    /// Opened again from the main window, a popped-out file comes forward: no second editor whose
+    /// typing docking would drop.
+    #[gpui_kit::test]
+    fn a_popped_out_file_has_no_second_copy(cx: &mut TestAppContext) {
+        gitviber_ui::test_support::config_dir("popout-twin");
+        let (a, b) = (repo("popout-twin-a"), repo("popout-twin-b"));
+        let pop = pop_out_file(&a, cx);
+        let open = |cx: &mut TestAppContext| {
+            let _ = pop.main.update(cx, |_, window, cx| {
+                let weak = pop.ws.downgrade();
+                gitviber_files::open_file(&weak, "README.md", Default::default(), window, cx);
+            });
+            cx.run_until_parked();
+        };
+        let has =
+            |cx: &mut TestAppContext| cx.update(|cx| pop.ws.read(cx).has_tab("file::README.md"));
+        open(cx);
+        assert!(!has(cx));
+        // The next project's file of that name is another one.
+        pop.switch(&b, cx);
+        open(cx);
+        assert!(has(cx));
+        pop.switch(&a, cx);
+        assert!(!has(cx));
+        // Two copies all the same, both typed into: neither is dropped by docking or closing.
+        pop.type_text("popped ", cx);
+        let _ = pop.main.update(cx, |_, window, cx| {
+            pop.ws.update(cx, |ws, cx| {
+                let tab = cx.new(|_| DirtyTab);
+                ws.add_tab("file::README.md", tab, None, cx);
+                assert!(ws.has_tab("file::README.md"));
+                let _ = window;
+            })
+        });
+        assert!(!cx.update(|cx| pop.view.read(cx).can_dock_to_workspace(cx)));
+        cx.update(dock_for_quit);
+        cx.run_until_parked();
+        assert!(cx.update(|cx| pop.view.read(cx).tab.is_some()));
+        assert!(has(cx));
+        // Saved, this one goes and the typing in the main window stays.
+        pop.save(cx);
+        let _ = pop.window.update(cx, |_, window, cx| {
+            pop.view
+                .update(cx, |v, cx| v.dock_back_and_close(None, window, cx))
+        });
+        cx.run_until_parked();
+        let kept = cx.update(|cx| pop.ws.read(cx).unkept_dirty_tabs(cx));
+        assert_eq!(kept, vec![SharedString::from("file::README.md")]);
+    }
+
+    /// Text nothing else keeps, in a popped-out tab, is asked about before its project is left.
+    #[gpui_kit::test]
+    fn a_switch_asks_about_a_popped_out_draft(cx: &mut TestAppContext) {
+        use gpui_kit::component::WindowExt as _;
+
+        gitviber_ui::test_support::config_dir("popout-draft");
+        let (a, b) = (repo("popout-draft-a"), repo("popout-draft-b"));
+        let pop = pop_out_file(&a, cx);
+        cx.update(|cx| {
+            let tab = cx.new(|_| DirtyTab);
+            pop.ws
+                .update(cx, |ws, cx| ws.add_tab("draft", tab, None, cx));
+            let draft = pop.ws.update(cx, |ws, cx| ws.take_tab("draft", cx));
+            pop.view.update(cx, |v, _| v.tab = draft);
+        });
+        pop.switch(&b, cx);
+        assert_eq!(pop.root(cx), a, "the switch waits for the answer");
+        let asking = pop
+            .main
+            .update(cx, |_, window, cx| window.has_active_dialog(cx));
+        assert!(asking.unwrap());
+    }
+
+    struct Menu(Rc<std::cell::Cell<u32>>, FocusHandle);
+    impl Render for Menu {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let ran = self.0.clone();
+            div()
+                .track_focus(&self.1)
+                .size_full()
+                .on_action(move |_: &workbench::ShowCommands, _, _| ran.set(ran.get() + 1))
+        }
+    }
+
+    /// The keys that open something elsewhere work in a pop-out window: the main one runs them.
+    #[gpui_kit::test]
+    fn navigation_keys_run_in_the_main_window(cx: &mut TestAppContext) {
+        gitviber_ui::test_support::config_dir("popout-keys");
+        let a = repo("popout-keys");
+        let pop = pop_out_file(&a, cx);
+        let ran = Rc::new(std::cell::Cell::new(0));
+        let main: AnyWindowHandle = cx
+            .add_window(|window, cx| {
+                let focus = cx.focus_handle();
+                focus.focus(window, cx);
+                Menu(ran.clone(), focus)
+            })
+            .into();
+        let _ = cx.update_window(main, |_, window, cx| window.draw(cx).clear(cx));
+        pop.view.update(cx, |v, cx| {
+            v.main_window = main;
+            cx.notify();
+        });
+        pop.draw(cx);
+        let _ = pop.window.update(cx, |_, window, cx| {
+            window.dispatch_action(Box::new(workbench::ShowCommands), cx)
+        });
+        cx.run_until_parked();
+        assert_eq!(ran.get(), 1);
+    }
+
+    /// A page's address as it is now is what a popped-out browser tab saves and docks with.
+    #[gpui_kit::test]
+    fn a_popped_out_tab_takes_its_newer_selection_back(cx: &mut TestAppContext) {
+        gitviber_ui::test_support::config_dir("popout-selection");
+        let a = repo("popout-selection");
+        let pop = pop_out_file(&a, cx);
+        let page = |url: &str| Selection::Browser {
+            id: "p1".into(),
+            url: url.into(),
+            title: None,
+            device: None,
+            zoom: None,
+            scheme: None,
+        };
+        cx.update(|cx| {
+            let tab = cx.new(|_| DummyTab { title: "P".into() });
+            pop.ws.update(cx, |ws, cx| {
+                ws.add_tab("browser::p1", tab, Some(page("http://a.test/")), cx)
+            });
+            let tab = pop.ws.update(cx, |ws, cx| ws.take_tab("browser::p1", cx));
+            pop.view.update(cx, |v, _| v.tab = tab);
+            pop.ws.update(cx, |ws, cx| {
+                ws.set_selection(&"browser::p1".into(), page("http://b.test/"), cx)
+            });
+        });
+        cx.run_until_parked();
+        cx.update(dock_for_quit);
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let ws = pop.ws.read(cx);
+            let tab = ws.find_tab("browser::p1").expect("docked");
+            let url = match tab.item.selection() {
+                Some(Selection::Browser { url, .. }) => url.as_str(),
+                _ => "",
+            };
+            assert_eq!(url, "http://b.test/");
+        });
+    }
+
+    /// A definition or a link followed from a popped-out file opens in the main window.
+    #[gpui_kit::test]
+    fn a_link_in_a_popped_out_tab_opens_in_the_main_window(cx: &mut TestAppContext) {
+        gitviber_ui::test_support::config_dir("popout-links");
+        let (a, b) = (repo("popout-links-a"), repo("popout-links-b"));
+        for dir in [&a, &b] {
+            std::fs::write(dir.join("other.md"), "other\n").unwrap();
+        }
+        let pop = pop_out_file(&a, cx);
+        let follow = |cx: &mut TestAppContext| {
+            let _ = pop.window.update(cx, |_, window, cx| {
+                let weak = pop.ws.downgrade();
+                gitviber_files::open_file(&weak, "other.md", Default::default(), window, cx);
+            });
+            cx.run_until_parked();
+        };
+        let has =
+            |cx: &mut TestAppContext| cx.update(|cx| pop.ws.read(cx).has_tab("file::other.md"));
+        follow(cx);
+        assert!(has(cx));
+        // Another project is there now: its file of that name isn't the one meant.
+        pop.switch(&b, cx);
+        follow(cx);
+        assert!(!has(cx));
     }
 }

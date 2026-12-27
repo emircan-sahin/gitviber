@@ -12,6 +12,7 @@ pub mod code;
 mod code_map;
 mod compare;
 mod edit;
+pub(crate) mod edits;
 pub mod explorer;
 pub mod file_view;
 pub mod hover_preview;
@@ -32,14 +33,14 @@ use gitviber_core::git::FileChange;
 use gitviber_core::grep::Query;
 use gitviber_ui::workspace::{
     BarItem, BarSlot, PanelContext, PanelSpec, Selection, Slot, TabHandle, Workspace,
-    register_bar_item, register_opener, register_panel,
+    register_bar_item, register_opener, register_panel, selection_key,
 };
 use gpui_kit::{App, AppContext as _, SharedString, WeakEntity, Window};
 
 pub use code::{CodeBlock, CodeEvent, CodeView};
 pub use compare::CompareTab;
 pub use explorer::ExplorerPanel;
-pub use file_view::{FileSource, FileView, set_code_attacher};
+pub use file_view::{FileSource, FileView, on_disk_bar, set_code_attacher};
 pub use hover_preview::{HoverPreview, PreviewTarget};
 pub use media::MediaView;
 pub use raster::ImagePreview;
@@ -98,7 +99,7 @@ pub fn init(cx: &mut App) {
     );
     // A diff's Go to Definition into another file, and its preview's file links, land on the line.
     gitviber_diff::set_file_opener(cx, |path, at, window, cx| {
-        let Some(ws) = Workspace::for_window(window, cx) else {
+        let Some(ws) = Workspace::behind(window, cx) else {
             return;
         };
         let options = OpenOptions {
@@ -222,8 +223,22 @@ fn open(
     let Some(ws) = workspace.upgrade() else {
         return;
     };
+    let (weak, again, options) = (workspace.clone(), selection.clone(), opts.clone());
+    if Workspace::sent_to_own_window(&ws, &selection, window, cx, move |window, cx| {
+        open(&weak, again, options, window, cx)
+    }) {
+        return;
+    }
     ws.update(cx, |ws, cx| {
         if !ws.open(selection.clone(), opts.preview, window, cx) {
+            return;
+        }
+        if let Some((popped, tab)) = ws.popped_out(&selection_key(&selection), cx) {
+            if let (Some(reveal), Ok(view)) = (opts.reveal, tab.view().downcast::<FileView>()) {
+                _ = popped.update(cx, |_, window, cx| {
+                    view.update(cx, |v, cx| v.reveal(reveal, window, cx))
+                });
+            }
             return;
         }
         let view = ws
@@ -412,8 +427,29 @@ pub(crate) fn path_moved(
     let Some(ws) = workspace.upgrade() else {
         return;
     };
+    // A file popped out follows its rename too.
+    if let Some(to) = to {
+        let key = format!("file::{from}");
+        if let Some((popped, tab)) = ws.read(cx).popped_out(&key, cx)
+            && let Ok(view) = tab.view().downcast::<FileView>()
+        {
+            let path = to.to_string();
+            let selection = Selection::File { path: path.clone() };
+            if ws.update(cx, |ws, cx| ws.rename_tab(&key, selection, cx)) {
+                _ = popped.update(cx, |_, window, cx| {
+                    view.update(cx, |v, cx| v.moved_to(path, window, cx))
+                });
+            }
+        }
+    }
     let keys = tabs_in(ws.read(cx), from);
     let Some(to) = to else {
+        for key in &keys {
+            let handle = ws.read(cx).tabs().get(key).and_then(|t| t.item.handle());
+            if let Some(handle) = handle.cloned() {
+                handle.discard(cx);
+            }
+        }
         ws.update(cx, |ws, cx| ws.force_close_tabs(&keys, cx));
         return;
     };

@@ -384,8 +384,18 @@ impl GuideView {
         cx.notify();
     }
 
-    fn read_stamp(&mut self, wait: Duration, cx: &mut Context<Self>) {
+    /// Core on the guide's repo: a popped-out guide outlives its project in the window.
+    pub(super) fn core(&self, cx: &App) -> Arc<gitviber_core::Core> {
         let core = gitviber_ui::core(cx);
+        if self.root.as_os_str().is_empty() {
+            core.here()
+        } else {
+            core.at(&self.root)
+        }
+    }
+
+    fn read_stamp(&mut self, wait: Duration, cx: &mut Context<Self>) {
+        let core = self.core(cx);
         self._stamp = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(wait).await;
             let stamp = cx
@@ -421,7 +431,7 @@ impl GuideView {
         if self.files.range() == Some(&range) {
             return;
         }
-        let core = gitviber_ui::core(cx);
+        let core = self.core(cx);
         let commit = match &self.of {
             GuideOf::Commit { commit } => Some(commit.sha.clone()),
             _ => None,
@@ -576,7 +586,7 @@ impl GuideView {
             }));
             return;
         }
-        let (core, base, from) = (gitviber_ui::core(cx), base.clone(), saved.run.base.clone());
+        let (core, base, from) = (self.core(cx), base.clone(), saved.run.base.clone());
         self._shared = Some(cx.spawn(async move |this, cx| {
             let review = cx
                 .background_spawn(async move { api::changes::branch_review(&core, base) })

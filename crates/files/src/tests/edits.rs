@@ -431,3 +431,153 @@ fn the_trash_lists_a_few_unsaved_files_then_counts_the_rest() {
         "Unsaved edits in src/m0/mod.rs, src/m1/mod.rs, src/m2/mod.rs and 2 more are lost."
     );
 }
+
+/// A tab that outlives its project in the window (popped out) saves into its own repo, never into
+/// the one open now, even where that has the very same file; and it keeps showing its own file.
+#[gpui_kit::test]
+fn a_file_saves_into_its_own_repo_after_a_switch(cx: &mut TestAppContext) {
+    setup(cx);
+    let (a, b) = (small_repo("own-a"), small_repo("own-b"));
+    let (ws, cx) = open_repo(cx, &a);
+    let view = open(cx, &ws, "src/b.rs");
+    let gone = open(cx, &ws, "a.txt");
+    std::fs::remove_file(b.join("a.txt")).unwrap();
+    for (worktree, typed) in [(false, "one "), (true, "two ")] {
+        cx.update(|window, cx| {
+            ws.update(cx, |ws, cx| {
+                if worktree {
+                    ws.open_project(a.clone(), window, cx);
+                } else {
+                    ws.open_project(b.clone(), window, cx);
+                }
+            })
+        });
+        cx.run_until_parked();
+        if worktree {
+            cx.update(|_, cx| ws.update(cx, |ws, cx| ws.switch_worktree(b.clone(), cx)));
+            cx.run_until_parked();
+        }
+        let open_now = cx.update(|_, cx| gitviber_ui::core(cx).repo().unwrap());
+        assert_eq!(open_now, b.canonicalize().unwrap());
+        for (view, rel) in [(&view, "src/b.rs"), (&gone, "a.txt")] {
+            let code = code_of(cx, view).expect("the text shows");
+            type_in(cx, &code, typed);
+            let task = cx.update(|window, cx| code.update(cx, |c, cx| c.save_task(window, cx)));
+            let saved = outcome(cx, task.unwrap());
+            cx.run_until_parked();
+            assert!(!cx.has_pending_prompt(), "its own file hasn't changed");
+            assert_eq!(saved.get(), Some(true));
+            let on_disk = std::fs::read_to_string(a.join(rel)).unwrap();
+            assert!(on_disk.starts_with(typed), "{rel}: {on_disk}");
+        }
+        assert_eq!(std::fs::read_to_string(b.join("src/b.rs")).unwrap(), "b\n");
+        assert!(!b.join("a.txt").exists());
+    }
+    _ = std::fs::remove_dir_all(&a);
+    _ = std::fs::remove_dir_all(&b);
+}
+
+/// The recovery copy's file, as it is on disk.
+fn kept_file(cx: &mut VisualTestContext) -> String {
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    cx.update(|_, cx| gitviber_ui::store::flush(cx));
+    let path = gitviber_ui::store::config_dir().join("file-edits.json");
+    std::fs::read_to_string(path).unwrap_or_default()
+}
+
+/// Typing not saved needs no question when the project is left: it comes back with its tab, and
+/// says when the file changed or went meanwhile. Saved or dropped, nothing of it stays.
+#[gpui_kit::test]
+fn unsaved_typing_comes_back_after_its_project_was_left(cx: &mut TestAppContext) {
+    setup(cx);
+    let (a, b) = (small_repo("kept-a"), small_repo("kept-b"));
+    let file = a.join("src/b.rs");
+    let (ws, cx) = open_repo(cx, &a);
+    let view = open(cx, &ws, "src/b.rs");
+    let code = code_of(cx, &view).expect("the text shows");
+    type_in(cx, &code, "mine ");
+    assert!(kept_file(cx).contains("mine b"), "kept on a pause");
+    // Typed right before leaving: no pause needed.
+    type_in(cx, &code, "all ");
+    assert!(
+        cx.update(|_, cx| ws.read(cx).unkept_dirty_tabs(cx))
+            .is_empty()
+    );
+    drop((view, code));
+    let switch = |to: &std::path::Path, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_project(to.into(), window, cx)));
+        cx.run_until_parked();
+        draw(cx);
+    };
+    for (now, disk) in [
+        (Some("b\n"), OnDisk::Same),
+        (Some("theirs\n"), OnDisk::Changed),
+        (None, OnDisk::Deleted),
+    ] {
+        switch(&b, cx);
+        // The other project's same path has none of it.
+        let other = open(cx, &ws, "src/b.rs");
+        let clean = code_of(cx, &other).unwrap();
+        assert_eq!(flags(cx, &clean), (false, OnDisk::Same));
+        drop((other, clean));
+        switch(&b, cx);
+        match now {
+            Some(text) => std::fs::write(&file, text).unwrap(),
+            None => std::fs::remove_file(&file).unwrap(),
+        }
+        switch(&a, cx);
+        let view = open(cx, &ws, "src/b.rs");
+        let code = code_of(cx, &view).expect("the typing shows");
+        let text = cx.update(|_, cx| code.read(cx).text(cx).to_string());
+        assert_eq!(text, "all mine b\n", "{disk:?}");
+        assert_eq!(flags(cx, &code), (true, disk));
+    }
+    // Deleted meanwhile: a save writes it back, and the copy goes.
+    let view = active_file(cx, &ws);
+    let code = code_of(cx, &view).unwrap();
+    let task = cx.update(|window, cx| code.update(cx, |c, cx| c.save_task(window, cx)));
+    let saved = outcome(cx, task.unwrap());
+    cx.run_until_parked();
+    assert_eq!(saved.get(), Some(true));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "all mine b\n");
+    assert!(!kept_file(cx).contains("mine"));
+    // Don't Save: gone here and for the next time.
+    type_in(cx, &code, "dropped ");
+    assert!(kept_file(cx).contains("dropped"));
+    cx.update(|_, cx| view.update(cx, gitviber_ui::workspace::TabItem::discard));
+    cx.update(|_, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.force_close_tabs(&["file::src/b.rs".into()], cx)
+        })
+    });
+    drop((view, code));
+    assert!(!kept_file(cx).contains("dropped"));
+    _ = std::fs::remove_dir_all(&a);
+    _ = std::fs::remove_dir_all(&b);
+}
+
+/// Kept typing this build can't read is set aside, not written over by the next key.
+#[gpui_kit::test]
+fn an_unreadable_copy_of_typing_is_kept(cx: &mut TestAppContext) {
+    setup(cx);
+    let repo = small_repo("kept-bad");
+    let config = gitviber_ui::store::config_dir();
+    std::fs::create_dir_all(&config).unwrap();
+    let bad = r#"{"/r": {"a.rs": {"text": 1}}}"#;
+    std::fs::write(config.join("file-edits.json"), bad).unwrap();
+    let (ws, cx) = open_repo(cx, &repo);
+    let view = open(cx, &ws, "src/b.rs");
+    let code = code_of(cx, &view).unwrap();
+    type_in(cx, &code, "new ");
+    assert!(kept_file(cx).contains("new b"));
+    let aside = std::fs::read_dir(&config).unwrap().flatten().any(|e| {
+        e.file_name()
+            .to_string_lossy()
+            .starts_with("file-edits.json.bad-")
+            && std::fs::read_to_string(e.path()).unwrap() == bad
+    });
+    assert!(aside);
+    _ = std::fs::remove_dir_all(&repo);
+}

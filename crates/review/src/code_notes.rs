@@ -62,6 +62,12 @@ pub(crate) fn repo_root(cx: &App) -> Option<String> {
         .filter(|r| !r.is_empty())
 }
 
+/// The root of the repo `code`'s file is in: a popped-out tab's may not be the open one.
+fn root_of(code: &Entity<CodeView>, cx: &App) -> Option<String> {
+    let root = code.read(cx).source().root.as_ref()?;
+    Some(root.to_string_lossy().into_owned()).filter(|r| !r.is_empty() && repo_root(cx).is_some())
+}
+
 fn lines_of(code: &Entity<CodeView>, cx: &App) -> Vec<String> {
     code.read(cx)
         .text(cx)
@@ -72,7 +78,7 @@ fn lines_of(code: &Entity<CodeView>, cx: &App) -> Vec<String> {
 
 /// Notes on `code`'s lines, the file's in the open worktree. Lives as long as the code view.
 pub(crate) fn attach(code: &Entity<CodeView>, cx: &mut App) -> Option<Entity<CodeNotes>> {
-    repo_root(cx)?;
+    root_of(code, cx)?;
     code.update(cx, |c, _| c.set_notes(true));
     Some(cx.new(|cx| {
         let subscriptions = vec![
@@ -97,6 +103,10 @@ pub(crate) fn attach(code: &Entity<CodeView>, cx: &mut App) -> Option<Entity<Cod
 }
 
 impl CodeNotes {
+    fn root(&self, cx: &App) -> Option<String> {
+        root_of(&self.code.upgrade()?, cx)
+    }
+
     /// Each block's line now, by id: typing moves them with their lines.
     fn carried(&self, code: &Entity<CodeView>, cx: &App) -> HashMap<String, u32> {
         self.shown
@@ -170,7 +180,7 @@ impl CodeNotes {
     }
 
     fn submit(&mut self, cx: &mut Context<Self>) {
-        let (Some(code), Some(root)) = (self.code.upgrade(), repo_root(cx)) else {
+        let (Some(code), Some(root)) = (self.code.upgrade(), self.root(cx)) else {
             return;
         };
         let Some(d) = &self.draft else { return };
@@ -219,7 +229,7 @@ impl CodeNotes {
             let start = (end + d.anchor.start).saturating_sub(d.anchor.end).max(1);
             d.anchor = anchor_at(&lines, start, end);
         }
-        if let Some(root) = repo_root(cx) {
+        if let Some(root) = self.root(cx) {
             let path = code.read(cx).source().path.clone();
             let at = carried
                 .into_iter()
@@ -237,7 +247,7 @@ impl CodeNotes {
         let Some(code) = self.code.upgrade() else {
             return;
         };
-        let root = repo_root(cx).unwrap_or_default();
+        let root = self.root(cx).unwrap_or_default();
         let (path, dirty) = {
             let c = code.read(cx);
             (c.source().path.clone(), c.is_dirty())

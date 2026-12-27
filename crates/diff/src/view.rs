@@ -277,7 +277,7 @@ impl DiffView {
             cx.new(|cx| ImageCompare::new(source, cx))
         });
         let view = DiffView {
-            core: crate::core(cx),
+            core: crate::view_core(cx),
             source,
             focus: cx.focus_handle(),
             state: State::Loading,
@@ -337,6 +337,22 @@ impl DiffView {
         &self.source
     }
 
+    /// Reads and writes in the repo at `root` from here on, the tab's own: one built while a
+    /// project was still opening may have started on the last one.
+    pub fn set_root(&mut self, root: &std::path::Path, cx: &mut Context<Self>) {
+        let same = self.core.repo().is_ok_and(|r| r == root);
+        self.core = self.core.at(root);
+        if same || self.has_unsaved_edits(cx) {
+            return;
+        }
+        if self.image.is_some() {
+            let (source, core) = (self.source.clone(), self.core.clone());
+            self.image = Some(cx.new(|cx| ImageCompare::new_in(core, source, cx)));
+        }
+        self.web = None;
+        self.load(cx);
+    }
+
     /// The language its lines are colored as, while they show (not a preview, an image or a
     /// placeholder).
     pub(crate) fn shown_language(&self) -> Option<&str> {
@@ -361,8 +377,8 @@ impl DiffView {
             return false;
         }
         self.image = image_format(&source.path).map(|_| {
-            let source = source.clone();
-            cx.new(|cx| ImageCompare::new(source, cx))
+            let (source, core) = (source.clone(), self.core.clone());
+            cx.new(|cx| ImageCompare::new_in(core, source, cx))
         });
         if self.source.compare != source.compare {
             self.web = None;
@@ -647,10 +663,10 @@ impl DiffView {
             return;
         };
         let (base, text) = (data.old.text(), data.new.text());
-        let path = self.source.path.clone();
+        let (core, path) = (self.core.clone(), self.source.path.clone());
         let language = language::of_source(&self.source, data).to_string();
         let read = kept.as_ref().map_or(text, |(_, read)| read.clone());
-        let edit = cx.new(|cx| DiffEditor::new(path, &language, &base, &read, window, cx));
+        let edit = cx.new(|cx| DiffEditor::new(core, path, &language, &base, &read, window, cx));
         if let Some((typed, _)) = &kept {
             edit.update(cx, |e, cx| e.set_text(typed, window, cx));
         }
@@ -2313,9 +2329,13 @@ impl DiffView {
                     .small()
                     .label("Download with Git LFS")
                     .on_click(cx.listener(|this, _, window, cx| {
-                        download_lfs(this.source.path.clone(), window, cx, |this, cx| {
-                            this.refresh(cx)
-                        })
+                        download_lfs(
+                            this.core.clone(),
+                            this.source.path.clone(),
+                            window,
+                            cx,
+                            |this, cx| this.refresh(cx),
+                        )
                     })),
             )
             .into_any_element()
@@ -2382,12 +2402,12 @@ fn more_right(scroll: ScrollHandle, bg: gpui_kit::Hsla) -> impl IntoElement {
 
 /// Fetches `path`'s Git LFS object, says how it went, then `done` reads the diff again.
 pub(crate) fn download_lfs<V: 'static>(
+    core: Arc<Core>,
     path: String,
     window: &mut Window,
     cx: &mut Context<V>,
     done: impl FnOnce(&mut V, &mut Context<V>) + 'static,
 ) {
-    let core = crate::core(cx);
     cx.spawn_in(window, async move |this, cx| {
         let op = format!("lfs-pull:{path}");
         let shown = path.clone();

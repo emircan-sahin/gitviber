@@ -36,6 +36,24 @@ pub fn vault_write_file(_core: &Core, vault: String, path: String, content: Stri
     in_vault(vault, move |r| obsidian::write_file(r, &path, &content))
 }
 
+/// Writes back a note deleted under its unsaved text.
+pub fn vault_restore_file(_core: &Core, vault: String, path: String, content: String) -> Res<()> {
+    in_vault(vault, move |r| obsidian::restore_file(r, &path, &content))
+}
+
+/// Where the note that held `text` at `path` is now (obsidian::moved_file).
+pub fn vault_moved_file(
+    _core: &Core,
+    vault: String,
+    path: String,
+    text: String,
+    seen: Vec<String>,
+) -> Res<Option<String>> {
+    in_vault(vault, move |r| {
+        Ok(obsidian::moved_file(r, &path, &text, &seen))
+    })
+}
+
 /// Shows a vault file in the file manager.
 pub fn vault_reveal(_core: &Core, vault: String, path: String) -> Res<()> {
     in_vault(vault, move |r| {

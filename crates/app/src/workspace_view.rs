@@ -141,6 +141,15 @@ pub fn main_workspace(cx: &App) -> Option<Entity<Workspace>> {
     cx.try_global::<MainWindow>()?.workspace.upgrade()
 }
 
+/// Makes `workspace` in `window` the main one, without the whole view.
+#[cfg(test)]
+pub(crate) fn set_main_for_test(window: AnyWindowHandle, ws: &Entity<Workspace>, cx: &mut App) {
+    cx.set_global(MainWindow {
+        window,
+        workspace: ws.downgrade(),
+    });
+}
+
 pub fn main_window(cx: &App) -> Option<AnyWindowHandle> {
     let main = cx.try_global::<MainWindow>()?;
     main.workspace.upgrade()?;

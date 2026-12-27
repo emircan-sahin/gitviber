@@ -41,6 +41,7 @@ use gpui_kit::{
 
 use crate::backend;
 use crate::edit::{self as lines, LineEdit};
+use crate::edits::{self, Edit};
 use crate::text::{self, Bar, BarKind};
 use crate::{OpenOptions, Reveal, open_file};
 
@@ -70,6 +71,8 @@ pub const MAX_HIGHLIGHT_BYTES: usize = 2_000_000;
 /// Past this the bars aren't worked out again while typing.
 const MAX_LIVE_BARS_BYTES: usize = 1_500_000;
 const SETTLE: Duration = Duration::from_millis(150);
+/// Typing goes to the recovery copy once it pauses this long.
+const KEEP_AFTER: Duration = Duration::from_millis(500);
 
 pub(crate) fn bind_keys(cx: &mut App) {
     // The code's own field, not the find or go-to box over it.
@@ -108,7 +111,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
 }
 
 /// The text a save compares the disk with, as read or written (line endings and all).
-fn text_hash(text: &str) -> u64 {
+pub(crate) fn text_hash(text: &str) -> u64 {
     let mut h = DefaultHasher::new();
     text.hash(&mut h);
     h.finish()
@@ -306,6 +309,8 @@ pub struct CodeView {
     saving: Option<u64>,
     /// What happened to the file on disk under unsaved typing (the header says so).
     disk: OnDisk,
+    /// The recovery copy (`edits`) has this view's typing.
+    kept: bool,
     /// The bracket at the caret and its match, in the editable view.
     brackets: Option<RangeDecorationCollection>,
     /// The caret and edit count they were found for.
@@ -320,6 +325,8 @@ pub struct CodeView {
     /// Review notes are on: Add Review Note is offered.
     notes: bool,
     focus: FocusHandle,
+    _keep: Task<()>,
+    _keep_on_exit: [Subscription; 2],
     _change: Subscription,
     _settings: Subscription,
     _caret: Subscription,
@@ -578,7 +585,11 @@ impl CodeView {
                 .default_value(text)
         });
         let wide = Rc::new(std::cell::Cell::new(wide));
-        let core = backend::core(cx);
+        // The file is in this repo, whichever the window shows by the time it's saved.
+        let core = match &source.root {
+            Some(root) => backend::core(cx).at(root),
+            None => backend::core(cx),
+        };
         if let Some(root) = source.root.clone() {
             let provider = Definitions {
                 core: core.clone(),
@@ -633,9 +644,19 @@ impl CodeView {
                     cx.emit(CodeEvent::DirtyChanged);
                 }
                 this.bars_soon(cx);
+                this.keep_soon(cx);
                 cx.notify();
             }
         });
+        // What's typed and not saved outlives the view: a project switch, a quit.
+        let keep_on_exit = [
+            cx.on_release(|this, cx| this.keep(usize::MAX, cx)),
+            cx.on_app_quit(|this, cx| {
+                this.keep(usize::MAX, cx);
+                gitviber_ui::store::flush(cx);
+                async {}
+            }),
+        ];
         // The caret moved or the text changed: the bracket there is found again.
         let caret = cx.observe(&state, |this: &mut Self, _, cx| this.brackets_soon(cx));
         // Word wrap and blame follow the settings as they change.
@@ -668,6 +689,7 @@ impl CodeView {
             base,
             saving: None,
             disk: OnDisk::Same,
+            kept: false,
             brackets: None,
             brackets_at: (usize::MAX, 0),
             goto: None,
@@ -677,6 +699,8 @@ impl CodeView {
             github: false,
             notes: false,
             focus: cx.focus_handle(),
+            _keep: Task::ready(()),
+            _keep_on_exit: keep_on_exit,
             _change: change,
             _settings: settings,
             _caret: caret,
@@ -879,6 +903,58 @@ impl CodeView {
         self.dirty
     }
 
+    /// The text it was made with is typing kept from before, over a file whose text was `base`:
+    /// unsaved as it was then. `disk`: how the file stands now.
+    pub(crate) fn restored(&mut self, base: u64, disk: OnDisk, cx: &mut Context<Self>) {
+        self.base = base;
+        self.dirty = true;
+        self.kept = true;
+        self.disk = disk;
+        self.bars_soon(cx);
+        cx.emit(CodeEvent::DirtyChanged);
+        cx.notify();
+    }
+
+    /// Its typing comes back by itself, whatever happens to the view.
+    pub(crate) fn keeps_edits(&self) -> bool {
+        !self.readonly && self.source.root.is_some()
+    }
+
+    /// Drops the typing for good (Don't Save), the recovery copy too.
+    pub(crate) fn forget(&mut self, cx: &mut Context<Self>) {
+        self.discard_typing(cx);
+        self.keep(usize::MAX, cx);
+    }
+
+    fn keep_soon(&mut self, cx: &mut Context<Self>) {
+        self._keep = cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(KEEP_AFTER).await;
+            _ = this.update(cx, |this, cx| this.keep(edits::MAX_PAUSE_BYTES, cx));
+        });
+    }
+
+    /// Puts what's typed in the recovery copy, unless it's past `max` bytes; or, with nothing
+    /// unsaved, takes out what this view put there. Only that: another view of the file may have
+    /// typing of its own.
+    fn keep(&mut self, max: usize, cx: &mut App) {
+        let Some(root) = self.source.root.as_ref().filter(|_| !self.readonly) else {
+            return;
+        };
+        let root = root.to_string_lossy().into_owned();
+        if !self.dirty {
+            if std::mem::take(&mut self.kept) {
+                edits::set(&root, &self.source.path, None, cx);
+            }
+            return;
+        }
+        if self.state.read(cx).text().len() > max {
+            return;
+        }
+        let (text, base) = (self.content(cx), self.base);
+        self.kept = true;
+        edits::set(&root, &self.source.path, Some(Edit { text, base }), cx);
+    }
+
     /// Each line's commit SHA, once blame has come.
     #[cfg(test)]
     pub(crate) fn blamed_shas(&self) -> Option<Vec<String>> {
@@ -974,6 +1050,7 @@ impl CodeView {
             // What's typed is what's on disk now.
             self.dirty = false;
             self.disk = OnDisk::Same;
+            self.keep(usize::MAX, cx);
             cx.emit(CodeEvent::DirtyChanged);
         }
         // The same as shown can still be another step: 4 spaces a level shown as 2 widened.
@@ -985,6 +1062,7 @@ impl CodeView {
             self.state.update(cx, |s, cx| s.set_value(text, window, cx));
             // set_value's own change event isn't typing.
             self.dirty = false;
+            self._keep = Task::ready(());
             self.load_blame(cx);
             cx.emit(CodeEvent::Reloaded);
         }
@@ -1015,7 +1093,14 @@ impl CodeView {
         };
         self.state
             .update(cx, |s, cx| s.set_highlighter(language, cx));
+        // The copy goes along: under the old name it would come back as a deleted file's.
+        if std::mem::take(&mut self.kept)
+            && let Some(root) = &self.source.root
+        {
+            edits::set(&root.to_string_lossy(), &self.source.path, None, cx);
+        }
         self.source.path = path;
+        self.keep(usize::MAX, cx);
         self.load_blame(cx);
         cx.notify();
     }
@@ -1072,6 +1157,7 @@ impl CodeView {
         }
         let (done, answer) = gitviber_ui::workspace::save_signal(cx);
         let at = self.edits;
+        self.keep(usize::MAX, cx);
         let content = self.content(cx);
         let written = text_hash(&content);
         let (core, path) = (self.core.clone(), self.source.path.clone());
@@ -1114,9 +1200,12 @@ impl CodeView {
             }
             _ = this.update(cx, |this, _| this.saving = Some(written));
             let result = cx
-                .background_spawn(async move { api::files::write_file(&core, path, content) })
+                .background_spawn(async move {
+                    edits::settle();
+                    api::files::write_file(&core, path, content)
+                })
                 .await;
-            _ = this.update(cx, |this, cx| {
+            _ = this.update_in(cx, |this, window, cx| {
                 this.saving = None;
                 match result {
                     Ok(()) => {
@@ -1125,15 +1214,15 @@ impl CodeView {
                         if this.edits == at {
                             this.dirty = false;
                         }
+                        this.keep(usize::MAX, cx);
                         cx.emit(CodeEvent::Saved);
                         cx.emit(CodeEvent::DirtyChanged);
                         cx.notify();
                         done.done(true);
                     }
                     Err(e) => {
-                        _ = this.workspace.update(cx, |ws, cx| {
-                            ws.toast(Toast::error(e).title("Could not save"), cx)
-                        });
+                        let toast = Toast::error(e).title("Could not save");
+                        Workspace::toast_in(&this.workspace, toast, window, cx);
                         done.done(false);
                     }
                 }

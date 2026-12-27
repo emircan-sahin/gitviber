@@ -140,6 +140,8 @@ enum Saved {
 }
 
 pub struct ConflictView {
+    /// On the repo the conflict is in.
+    core: Arc<gitviber_core::Core>,
     path: String,
     /// git's two-letter conflict status: UU, AA, UD, DU, AU, UA or DD.
     code: String,
@@ -188,6 +190,7 @@ fn conflict_blocks(p: &Parsed) -> Vec<&Block> {
 impl ConflictView {
     pub fn new(path: String, code: String, _: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut view = ConflictView {
+            core: crate::core(cx).here(),
             path,
             code,
             state: State::Loading,
@@ -216,6 +219,15 @@ impl ConflictView {
         view
     }
 
+    /// Reads and writes in the repo at `root` from here on, the tab's own.
+    pub fn set_root(&mut self, root: &Path, cx: &mut Context<Self>) {
+        let same = self.core.repo().is_ok_and(|r| r == root);
+        self.core = self.core.at(root);
+        if !same {
+            self.refresh(cx);
+        }
+    }
+
     /// The repo changed on disk: read again, unless the user started resolving.
     pub fn repo_changed(&mut self, cx: &mut Context<Self>) {
         if self.choices.is_empty() && self.editing.is_empty() {
@@ -226,7 +238,7 @@ impl ConflictView {
     /// Reads the file again, with its base, the merge tool and what operation is going on;
     /// then its syntax colors, which it's drawn without until they're in.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        let (core, path) = (crate::core(cx), self.path.clone());
+        let (core, path) = (self.core.clone(), self.path.clone());
         let theme = DiffStyle::get(cx).syntax.clone();
         self._load = cx.spawn(async move |this, cx| {
             let (read, tools, rebase) = cx
@@ -551,7 +563,7 @@ impl ConflictView {
         if ends_with_newline(parsed, last, l.sides) {
             out.push('\n');
         }
-        let (core, path, read) = (crate::core(cx), self.path.clone(), l.text.clone());
+        let (core, path, read) = (self.core.clone(), self.path.clone(), l.text.clone());
         self.busy = true;
         cx.notify();
         self._save = cx.spawn_in(window, async move |this, cx| {
@@ -596,7 +608,7 @@ impl ConflictView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (core, path) = (crate::core(cx), self.path.clone());
+        let (core, path) = (self.core.clone(), self.path.clone());
         let as_is = side.is_none();
         self.whole_pick = None;
         self.busy = true;
@@ -632,7 +644,7 @@ impl ConflictView {
     /// Hands every conflicted file to the agent running in this worktree's terminal; without
     /// one, or while it's busy, the toast offers the prompt to copy.
     fn ask_agent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (core, path) = (crate::core(cx), self.path.clone());
+        let (core, path) = (self.core.clone(), self.path.clone());
         let theirs = self.blocks().first().map(|b| b.theirs_label.clone());
         self._ask = cx.spawn_in(window, async move |this, cx| {
             let status = cx
@@ -704,7 +716,7 @@ impl ConflictView {
         let Some(tool) = self.merge_tool.clone().filter(|_| !self.in_tool) else {
             return;
         };
-        let (core, path) = (crate::core(cx), self.path.clone());
+        let (core, path) = (self.core.clone(), self.path.clone());
         self.in_tool = true;
         cx.notify();
         self._tool = cx.spawn_in(window, async move |this, cx| {

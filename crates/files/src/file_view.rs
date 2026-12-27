@@ -3,7 +3,7 @@
 //! reads the file and HEAD's version in one go off the main thread, and again only when the
 //! file's modification time moved or git's state changed.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -26,13 +26,14 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::{
-    AnyEntity, App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle,
-    InteractiveElement as _, IntoElement, ParentElement as _, PinchEvent, PromptLevel, Render,
-    SharedString, Styled as _, Subscription, Task, WeakEntity, Window, div,
+    AnyElement, AnyEntity, App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity,
+    FocusHandle, InteractiveElement as _, IntoElement, ParentElement as _, PinchEvent, PromptLevel,
+    Render, SharedString, Styled as _, Subscription, Task, WeakEntity, Window, div,
     prelude::FluentBuilder as _, px,
 };
 
-use crate::code::{CodeEvent, CodeSource, CodeView, OnDisk};
+use crate::code::{CodeEvent, CodeSource, CodeView, OnDisk, text_hash};
+use crate::edits::{self, Edit};
 use crate::media::{MediaKind, MediaView, media_kind};
 use crate::svg::SvgPreview;
 use crate::text::{self, Bar};
@@ -127,6 +128,50 @@ struct PreviewFind {
     _sub: Subscription,
 }
 
+/// A read whose text can be written back as the file has it.
+fn text_saves_back(file: &FileText) -> bool {
+    !file.lossy && text::keeps_line_endings(&file.text)
+}
+
+/// What a header says and offers while the file on disk isn't what the unsaved typing began from.
+/// `save`: write it back to a deleted file; `reload`: drop the typing. Nothing while it's the same.
+pub fn on_disk_bar(
+    disk: OnDisk,
+    save: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    reload: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> Option<AnyElement> {
+    let t = cx.app_theme();
+    let (what, color) = match disk {
+        OnDisk::Same => return None,
+        OnDisk::Changed => ("Changed on disk", t.modified),
+        OnDisk::Deleted => ("Deleted on disk", t.removed),
+    };
+    let button = |id: &'static str, label: &'static str, tip: &'static str| {
+        Button::new(id).ghost().xsmall().label(label).tooltip(tip)
+    };
+    let bar = div()
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(div().text_size(px(11.5)).text_color(color).child(what));
+    let bar = match disk {
+        OnDisk::Deleted => bar
+            .child(button("recreate", "Save", "Write your version back to the file").on_click(save))
+            .child(button("discard", "Discard", "Discard your changes").on_click(reload)),
+        _ => bar.child(
+            button(
+                "reload",
+                "Reload",
+                "Discard your changes and show the file as it is on disk",
+            )
+            .on_click(reload),
+        ),
+    };
+    Some(bar.into_any_element())
+}
+
 /// What reading the file found.
 enum Loaded {
     Pair(DiffPair),
@@ -186,23 +231,39 @@ impl FileView {
             .upgrade()
             .and_then(|ws| ws.read(cx).project().cloned());
         if let (Some(project), FileSource::Repo(_)) = (&project, &self.source) {
-            self.root = Some(project.read(cx).root().to_path_buf());
+            self.set_root(project.read(cx).root().to_path_buf());
             self._subs.push(cx.subscribe_in(
                 project,
                 window,
                 |this, project: &Entity<Project>, e: &ProjectEvent, window, cx| match e {
-                    ProjectEvent::RepoChanged(change) => this.repo_changed(change.git, window, cx),
-                    ProjectEvent::Opened | ProjectEvent::Switched { .. } => {
-                        this.root = Some(project.read(cx).root().to_path_buf());
+                    ProjectEvent::RepoChanged(change)
+                        if this.root.as_deref() == Some(Path::new(&change.root)) =>
+                    {
+                        this.repo_changed(change.git, window, cx)
+                    }
+                    // By git's top level now, rather than the folder that was asked for.
+                    ProjectEvent::Opened => {
+                        this.set_root(project.read(cx).root().to_path_buf());
                         this.load_web(cx);
                         this.load(window, cx);
                     }
-                    ProjectEvent::Switching | ProjectEvent::Failed(_) => {}
+                    // Another worktree in its place: this file stays the one it was opened from.
+                    ProjectEvent::Switched { .. }
+                    | ProjectEvent::RepoChanged(_)
+                    | ProjectEvent::Switching
+                    | ProjectEvent::Failed(_) => {}
                 },
             ));
             self.load_web(cx);
         }
         self.load(window, cx);
+    }
+
+    /// The repo its path is in, for good: a popped-out tab outlives its project here, and reads
+    /// and saves in its own.
+    fn set_root(&mut self, root: PathBuf) {
+        self.core = self.core.at(&root);
+        self.root = Some(root);
     }
 
     /// Looks up origin's GitHub page in the background, for Copy GitHub Link / Open on GitHub.
@@ -456,7 +517,7 @@ impl FileView {
                 .await;
             _ = this.update_in(cx, |this, window, cx| {
                 if let Content::Text { code, .. } = &this.content {
-                    code.update(cx, |c, cx| c.discard_typing(cx));
+                    code.update(cx, |c, cx| c.forget(cx));
                 }
                 this.mtime = mtime;
                 this.show(loaded, window, cx);
@@ -598,7 +659,10 @@ impl FileView {
         // is compared as text: nothing changed there.
         let media = media.filter(|_| typed.is_none());
         self.lfs = false;
-        if !file.exists {
+        // Typing from before a switch, a quit or a crash comes back as it was, over whatever the
+        // file holds now.
+        let kept = self.kept_typing(&file, cx);
+        if !file.exists && kept.is_none() {
             return self.notice(
                 "This file is not on disk",
                 "It was deleted or moved since it opened.",
@@ -648,9 +712,7 @@ impl FileView {
         self.changed = matches!(self.source, FileSource::Repo(_))
             && (head.is_none() || rows.iter().any(|r| r.k != 0));
         drop(rows);
-        let readonly = !matches!(self.source, FileSource::Repo(_))
-            || file.lossy
-            || !text::keeps_line_endings(&file.text);
+        let readonly = !matches!(self.source, FileSource::Repo(_)) || !text_saves_back(&file);
         if let Content::Text {
             code, preview, svg, ..
         } = &self.content
@@ -677,8 +739,26 @@ impl FileView {
             root: self.root.clone(),
         };
         let ws = self.workspace.clone();
-        let code =
-            cx.new(|cx| CodeView::new(ws, source, file.text, head, bars, readonly, window, cx));
+        let (text, kept) = match kept {
+            Some(kept) => {
+                let disk = if !file.exists {
+                    OnDisk::Deleted
+                } else if text_hash(&file.text) != kept.base {
+                    OnDisk::Changed
+                } else {
+                    OnDisk::Same
+                };
+                (kept.text, Some((kept.base, disk)))
+            }
+            None => (file.text, None),
+        };
+        let code = cx.new(|cx| {
+            let mut code = CodeView::new(ws, source, text, head, bars, readonly, window, cx);
+            if let Some((base, disk)) = kept {
+                code.restored(base, disk, cx);
+            }
+            code
+        });
         let github = self.web.is_some();
         code.update(cx, |c, _| c.set_github(github));
         let sub = cx.subscribe(&code, |_, _, e: &CodeEvent, cx| {
@@ -705,6 +785,24 @@ impl FileView {
             self.build_preview(window, cx);
         }
         cx.notify();
+    }
+
+    /// The unsaved typing kept for this file, when no code view is up to hold it and it can be
+    /// written back; one the file has come to hold is done with.
+    fn kept_typing(&self, file: &FileText, cx: &mut App) -> Option<Edit> {
+        let (FileSource::Repo(path), Some(root)) = (&self.source, &self.root) else {
+            return None;
+        };
+        if matches!(self.content, Content::Text { .. }) || !text_saves_back(file) {
+            return None;
+        }
+        let root = root.to_string_lossy();
+        let kept = edits::get(&root, path, cx).filter(|e| text::keeps_line_endings(&e.text))?;
+        if file.exists && kept.text == file.text {
+            edits::set(&root, path, None, cx);
+            return None;
+        }
+        Some(kept)
     }
 
     fn build_preview(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -954,52 +1052,16 @@ impl FileView {
                 )
             })
             .child(div().flex_1())
-            .when(on_disk == OnDisk::Changed, |d| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .text_size(px(11.5))
-                        .text_color(t.modified)
-                        .child("Changed on disk"),
-                )
-                .child(
-                    Button::new("reload")
-                        .ghost()
-                        .xsmall()
-                        .label("Reload")
-                        .tooltip("Discard your changes and show the file as it is on disk")
-                        .on_click(cx.listener(|this, _, window, cx| this.reload(window, cx))),
-                )
-            })
-            .when(on_disk == OnDisk::Deleted, |d| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .text_size(px(11.5))
-                        .text_color(t.removed)
-                        .child("Deleted on disk"),
-                )
-                .child(
-                    Button::new("recreate")
-                        .ghost()
-                        .xsmall()
-                        .label("Save")
-                        .tooltip("Write your version back to the file")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            if let Some(code) = this.code() {
-                                code.update(cx, |c, cx| c.save(window, cx));
-                            }
-                        })),
-                )
-                .child(
-                    Button::new("discard")
-                        .ghost()
-                        .xsmall()
-                        .label("Discard")
-                        .tooltip("Discard your changes")
-                        .on_click(cx.listener(|this, _, window, cx| this.reload(window, cx))),
-                )
-            })
+            .children(on_disk_bar(
+                on_disk,
+                cx.listener(|this, _, window, cx| {
+                    if let Some(code) = this.code() {
+                        code.update(cx, |c, cx| c.save(window, cx));
+                    }
+                }),
+                cx.listener(|this, _, window, cx| this.reload(window, cx)),
+                cx,
+            ))
             .when(self.changed, |d| {
                 d.child(
                     Button::new("changes")
@@ -1129,6 +1191,18 @@ impl TabItem for FileView {
             Content::Text { code, .. } => code.clone().update(cx, |c, cx| c.save_task(window, cx)),
             _ => None,
         }
+    }
+
+    /// Don't Save: the typing goes, here and in the copy that would bring it back.
+    fn discard(&mut self, cx: &mut Context<Self>) {
+        if let Content::Text { code, .. } = &self.content {
+            code.update(cx, |c, cx| c.forget(cx));
+        }
+    }
+
+    /// Typing outlives the tab in its recovery copy: only closing the tab asks about it.
+    fn keeps_edits(&self, cx: &App) -> bool {
+        matches!(&self.content, Content::Text { code, .. } if code.read(cx).keeps_edits())
     }
 
     /// An open repo file's text; never one outside the repo, which is read-only.

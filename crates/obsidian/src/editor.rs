@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gitviber_core::{Core, api};
-use gitviber_files::code::indent;
+use gitviber_files::code::{OnDisk, indent};
 use gitviber_files::text;
 use gitviber_ui::ActiveAppTheme as _;
 use gitviber_ui::keymap::{editor, file};
@@ -37,6 +37,8 @@ pub enum EditorEvent {
     DirtyChanged,
     /// Written to disk: the text as it now is there.
     Saved(Arc<str>),
+    /// The note is under this path now, found as it was saved: the tab follows.
+    Moved(String),
 }
 
 pub struct NoteEditor {
@@ -53,8 +55,14 @@ pub struct NoteEditor {
     /// Spaces a level the text is indented with that show 4 wide (`indent::widen`); 0: as it is.
     wide: usize,
     dirty: bool,
-    /// A write is on its way: another ⌘S waits for it rather than racing it.
-    saving: bool,
+    /// How the file on disk stands against the typing (the header says so).
+    disk: OnDisk,
+    /// The edits store has this view's typing.
+    kept: bool,
+    /// A write is on its way, of this text: its change on disk isn't someone else's.
+    saving: Option<Arc<str>>,
+    /// ⌘S came during it: what's typed since is written next, and answers these.
+    again: Option<Vec<SaveDone>>,
     /// What was typed was dropped (Don't Save): it isn't kept as the view goes.
     forgotten: bool,
     focus: FocusHandle,
@@ -67,6 +75,15 @@ pub struct NoteEditor {
 }
 
 impl EventEmitter<EditorEvent> for NoteEditor {}
+
+/// What came of a write.
+enum Written {
+    Done,
+    /// The file has another text than the typing began from.
+    Changed,
+    /// The note was moved here meanwhile; nothing was written.
+    Moved(String),
+}
 
 fn readonly_for(lossy: bool, text: &str) -> bool {
     lossy || !text::keeps_line_endings(text)
@@ -104,9 +121,19 @@ impl NoteEditor {
             .then(|| edits::get(&vault, &path, cx))
             .flatten()
             .filter(|e| text::keeps_line_endings(&e.text));
-        let (shown, base) = match kept {
-            Some(Edit { text: typed, base }) => (typed, base),
-            None => (text.clone(), text),
+        let was_kept = kept.is_some();
+        let (shown, base, disk) = match kept {
+            // The file has come to hold what was typed: nothing is unsaved.
+            Some(Edit { text: typed, .. }) if typed == text => (typed, text, OnDisk::Same),
+            Some(Edit { text: typed, base }) => {
+                let disk = if base == text {
+                    OnDisk::Same
+                } else {
+                    OnDisk::Changed
+                };
+                (typed, base, disk)
+            }
+            None => (text.clone(), text, OnDisk::Same),
         };
         let big = shown.len() > MAX_HIGHLIGHT_BYTES;
         let language = if big {
@@ -167,7 +194,10 @@ impl NoteEditor {
             crlf,
             wide,
             dirty,
-            saving: false,
+            disk,
+            kept: was_kept,
+            saving: None,
+            again: None,
             forgotten: false,
             focus: cx.focus_handle(),
             pinch: PinchZoom::new(),
@@ -181,6 +211,29 @@ impl NoteEditor {
 
     pub fn is_dirty(&self) -> bool {
         self.dirty
+    }
+
+    /// How the file on disk stands against what's typed.
+    pub fn on_disk(&self) -> OnDisk {
+        self.disk
+    }
+
+    pub(crate) fn set_on_disk(&mut self, disk: OnDisk, cx: &mut Context<Self>) {
+        if disk != self.disk {
+            self.disk = disk;
+            cx.emit(EditorEvent::DirtyChanged);
+            cx.notify();
+        }
+    }
+
+    /// The note is under `path` now: a save writes there, and what's kept goes along.
+    pub(crate) fn moved_to(&mut self, path: String, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.kept) {
+            edits::set(&self.vault, &self.path, None, cx);
+        }
+        self.path = path;
+        self.keep(usize::MAX, cx);
+        self.set_on_disk(OnDisk::Same, cx);
     }
 
     pub fn is_readonly(&self) -> bool {
@@ -230,20 +283,29 @@ impl NoteEditor {
         self.typed(cx);
     }
 
-    /// Puts what's typed (or that nothing is) in the edits store, unless it's past `max` bytes.
-    fn keep(&self, max: usize, cx: &mut App) {
+    /// Puts what's typed in the edits store, unless it's past `max` bytes; or, with nothing
+    /// unsaved, takes out what this view put there. Only that: another view of the note may have
+    /// typing of its own.
+    fn keep(&mut self, max: usize, cx: &mut App) {
         if self.readonly || self.forgotten {
             return;
         }
         let text = self.content(cx);
+        if text == *self.base {
+            if std::mem::take(&mut self.kept) {
+                edits::set(&self.vault, &self.path, None, cx);
+            }
+            return;
+        }
         if text.len() + self.base.len() > max {
             return;
         }
-        let edit = (text != *self.base).then(|| Edit {
+        let edit = Edit {
             text,
             base: self.base.to_string(),
-        });
-        edits::set(&self.vault, &self.path, edit, cx);
+        };
+        self.kept = true;
+        edits::set(&self.vault, &self.path, Some(edit), cx);
     }
 
     /// The file was read again (it changed on disk): shown as it is now unless there's typing,
@@ -256,6 +318,23 @@ impl NoteEditor {
         cx: &mut Context<Self>,
     ) {
         self.lossy = lossy;
+        let same = self.dirty && self.content(cx) == text;
+        if same {
+            // What's typed is what's on disk now.
+            self.base = text.into();
+            self.dirty = false;
+            self.keep(usize::MAX, cx);
+        }
+        let ours = self.saving.as_deref() == Some(text);
+        let disk = if self.dirty && *self.base != *text && !ours {
+            OnDisk::Changed
+        } else {
+            OnDisk::Same
+        };
+        if same || disk != self.disk {
+            self.disk = disk;
+            cx.emit(EditorEvent::DirtyChanged);
+        }
         if !self.dirty {
             if self.content(cx) != text {
                 self.crlf = text::uses_crlf(text);
@@ -280,6 +359,8 @@ impl NoteEditor {
     pub fn forget(&mut self, cx: &mut Context<Self>) {
         self.forgotten = true;
         self.dirty = false;
+        self.disk = OnDisk::Same;
+        self.kept = false;
         self._keep = Task::ready(());
         edits::set(&self.vault, &self.path, None, cx);
         cx.emit(EditorEvent::DirtyChanged);
@@ -298,73 +379,109 @@ impl NoteEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.saving || self.readonly || !self.dirty {
+        if self.readonly || (!self.dirty && self.saving.is_none()) {
             if let Some(done) = done {
                 done.done(!self.dirty);
             }
             return;
         }
-        self.write(false, done, window, cx);
+        // Another ⌘S waits for the write on its way rather than racing it.
+        if self.saving.is_some() {
+            self.again.get_or_insert_default().extend(done);
+            return;
+        }
+        self.write(false, done.into_iter().collect(), window, cx);
     }
 
     fn write(
         &mut self,
         force: bool,
-        done: Option<SaveDone>,
+        done: Vec<SaveDone>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.keep(usize::MAX, cx);
         let content = self.content(cx);
         let saved: Arc<str> = content.as_str().into();
         let expected = self.base.clone();
         let (core, vault, path) = (self.core.clone(), self.vault.clone(), self.path.clone());
-        self.saving = true;
+        self.saving = Some(saved.clone());
         self._save = cx.spawn_in(window, async move |this, cx| {
             let written = cx
                 .background_spawn(async move {
-                    // Obsidian or a sync may have written it meanwhile: its change would be lost.
-                    if !force {
-                        let now =
-                            api::obsidian::vault_read_file(&core, vault.clone(), path.clone())?;
-                        if !now.exists || now.lossy || now.text != *expected {
-                            return Ok(false);
+                    // Cut short by a crash, the text is still in the edits store.
+                    edits::settle();
+                    let now = api::obsidian::vault_read_file(&core, vault.clone(), path.clone())?;
+                    if !now.exists {
+                        // Moved by Obsidian or a sync: written there, not as a second note here.
+                        let moved = api::obsidian::vault_moved_file(
+                            &core,
+                            vault.clone(),
+                            path.clone(),
+                            expected.to_string(),
+                            vec![],
+                        );
+                        if let Ok(Some(moved)) = moved {
+                            return Ok(Written::Moved(moved));
                         }
+                        return api::obsidian::vault_restore_file(&core, vault, path, content)
+                            .map(|()| Written::Done);
                     }
-                    api::obsidian::vault_write_file(&core, vault, path, content).map(|_| true)
+                    // Obsidian or a sync may have written it meanwhile: its change would be lost.
+                    if !force && (now.lossy || now.text != *expected) {
+                        return Ok(Written::Changed);
+                    }
+                    api::obsidian::vault_write_file(&core, vault, path, content)
+                        .map(|()| Written::Done)
                 })
                 .await;
             _ = this.update_in(cx, |this, window, cx| {
-                this.saving = false;
+                this.saving = None;
+                let again = this.again.take();
                 match written {
-                    Ok(true) => {
+                    Ok(Written::Done) => {
                         this.base = saved.clone();
+                        this.disk = OnDisk::Same;
                         // Typing during the write stays unsaved.
                         this.dirty = this.content(cx) != *this.base;
                         this.keep(usize::MAX, cx);
                         cx.emit(EditorEvent::Saved(saved));
                         cx.emit(EditorEvent::DirtyChanged);
                         cx.notify();
-                        if let Some(done) = done {
-                            done.done(true);
+                        done.into_iter().for_each(|d| d.done(true));
+                        match again {
+                            Some(waiting) if this.dirty => this.write(false, waiting, window, cx),
+                            Some(waiting) => waiting.into_iter().for_each(|d| d.done(true)),
+                            None => {}
                         }
                     }
-                    Ok(false) => this.ask_overwrite(done, window, cx),
+                    Ok(Written::Moved(path)) => {
+                        this.moved_to(path.clone(), cx);
+                        cx.emit(EditorEvent::Moved(path));
+                        let done = done
+                            .into_iter()
+                            .chain(again.into_iter().flatten())
+                            .collect();
+                        this.write(false, done, window, cx);
+                    }
+                    Ok(Written::Changed) => {
+                        this.set_on_disk(OnDisk::Changed, cx);
+                        let done = done
+                            .into_iter()
+                            .chain(again.into_iter().flatten())
+                            .collect();
+                        this.ask_overwrite(done, window, cx);
+                    }
                     Err(e) => {
-                        _ = this.workspace.update(cx, |ws, cx| {
-                            ws.toast(Toast::error(e).title("Could not save"), cx)
-                        });
+                        let toast = Toast::error(e).title("Could not save");
+                        Workspace::toast_in(&this.workspace, toast, window, cx);
                     }
                 }
             });
         });
     }
 
-    fn ask_overwrite(
-        &mut self,
-        done: Option<SaveDone>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn ask_overwrite(&mut self, done: Vec<SaveDone>, window: &mut Window, cx: &mut Context<Self>) {
         let weak = cx.entity().downgrade();
         let name = self
             .path
@@ -386,14 +503,12 @@ impl NoteEditor {
                 .ok_text("Overwrite")
                 .show_cancel(true)
                 .on_ok(move |_, window, cx| {
-                    let done = done.borrow_mut().take();
+                    let done = done.take();
                     weak.update(cx, |this, cx| this.write(true, done, window, cx)).ok();
                     true
                 })
                 .on_cancel(move |_, _, _| {
-                    if let Some(done) = no.borrow_mut().take() {
-                        done.done(false);
-                    }
+                    no.take().into_iter().for_each(|d| d.done(false));
                     true
                 })
         });

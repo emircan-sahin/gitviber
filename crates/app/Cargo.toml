@@ -46,6 +46,8 @@ miniz_oxide = "=0.8.9"
 # The settings window's NSWindow, kept out of full screen. Both already in the tree (browser).
 raw-window-handle = "=0.6.2"
 objc2 = "=0.6.4"
+# The patched platform's `termination`: Dock → Quit and a log out ask first, as ⌘Q does.
+gpui-pre-macos = "=0.3.9"
 
 [build-dependencies]
 miniz_oxide = "=0.8.9"

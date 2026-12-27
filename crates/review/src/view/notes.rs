@@ -60,8 +60,8 @@ impl GuideView {
     }
 
     /// Reads `source`'s two sides at the commit.
-    fn read(source: &DiffSource, cx: &mut Context<Self>) -> Task<Option<Sides>> {
-        let core = gitviber_ui::core(cx);
+    fn read(&self, source: &DiffSource, cx: &mut Context<Self>) -> Task<Option<Sides>> {
+        let core = self.core(cx);
         let (path, old_path, sha) = (
             source.path.clone(),
             source.old_path.clone(),
@@ -77,7 +77,7 @@ impl GuideView {
 
     /// A noted file's sides, read once; its notes show when they land.
     fn read_sides(&mut self, source: &DiffSource, cx: &mut Context<Self>) {
-        let read = Self::read(source, cx);
+        let read = self.read(source, cx);
         let key = source.path.clone();
         let task = cx.spawn(async move |this, cx| {
             let sides = read.await;
@@ -104,7 +104,7 @@ impl GuideView {
             return;
         }
         if !self.notes.lines.contains_key(&source.path) {
-            let read = Self::read(source, cx);
+            let read = self.read(source, cx);
             let key = source.path.clone();
             let source = source.clone();
             let task = cx.spawn_in(window, async move |this, cx| {

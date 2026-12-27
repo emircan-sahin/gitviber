@@ -48,6 +48,12 @@ pub fn core(cx: &gpui_kit::App) -> std::sync::Arc<gitviber_core::Core> {
         .expect("gitviber_diff::set_core first")
 }
 
+/// The core for a view, kept on the repo open now: the view can outlive it (a popped-out tab), and
+/// its paths mean nothing in the next one.
+pub(crate) fn view_core(cx: &gpui_kit::App) -> std::sync::Arc<gitviber_core::Core> {
+    core(cx).here()
+}
+
 pub fn set_core(core: std::sync::Arc<gitviber_core::Core>, cx: &mut gpui_kit::App) {
     cx.set_global(AppCore(core));
 }

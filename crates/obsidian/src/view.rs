@@ -7,19 +7,22 @@ use std::sync::Arc;
 
 use gitviber_core::git::FileText;
 use gitviber_core::{Core, api, obsidian};
-use gitviber_files::MediaView;
+use gitviber_files::code::OnDisk;
 use gitviber_files::media::{MediaKind, media_kind};
+use gitviber_files::{MediaView, on_disk_bar};
 use gitviber_ui::ActiveAppTheme as _;
 use gitviber_ui::keymap::{editor, file};
 use gitviber_ui::memory::Live;
 use gitviber_ui::widgets::{Toggle as _, segmented};
-use gitviber_ui::workspace::{TabIcon, TabItem, Toast, Workspace, save_signal};
+use gitviber_ui::workspace::{
+    Selection, TabIcon, TabItem, Toast, Workspace, save_signal, selection_key,
+};
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, WeakEntity, Window,
-    div, prelude::FluentBuilder as _, px,
+    ParentElement as _, PromptLevel, Render, SharedString, Styled as _, Subscription, Task,
+    WeakEntity, Window, div, prelude::FluentBuilder as _, px,
 };
 
 use crate::canvas_view::CanvasView;
@@ -81,6 +84,8 @@ enum Content {
 /// What reading the file found.
 enum Loaded {
     Text(FileText),
+    /// The note isn't there any more; it's under this path.
+    Moved(String),
     /// Media is read by its view, from its place on disk.
     Media(PathBuf),
     Failed(String),
@@ -98,6 +103,12 @@ pub struct VaultTab {
     editor: Option<(Entity<NoteEditor>, Subscription)>,
     /// The last read wasn't the file's own bytes: a code view of it is never written back.
     lossy: bool,
+    /// The file isn't in the vault, as last read.
+    gone: bool,
+    /// What changed in the vault along with the file: where it may have moved.
+    seen: Vec<String>,
+    /// The text a note that's gone had, to find it by if it turns up elsewhere.
+    was: Option<String>,
     /// A #heading or #^block to show once the note is drawn.
     pending: Option<String>,
     focus: FocusHandle,
@@ -125,7 +136,13 @@ impl VaultTab {
         hold_for(&vault, cx);
         let model = Vaults::global(cx);
         let sub = cx.subscribe_in(&model, window, |this, _, e: &VaultsEvent, window, cx| {
-            if e.touches(&this.vault, &this.path) {
+            // A note that's gone may turn up in any change that brings files.
+            let brings = matches!(e, VaultsEvent::Changed { vault, files: true, .. }
+                if this.gone && *vault == this.vault);
+            if e.touches(&this.vault, &this.path) || brings {
+                if let VaultsEvent::Changed { paths, .. } = e {
+                    this.seen = paths.clone();
+                }
                 this.load(window, cx);
             }
         });
@@ -139,6 +156,9 @@ impl VaultTab {
             content: Content::Loading,
             editor: None,
             lossy: false,
+            gone: false,
+            seen: Vec::new(),
+            was: None,
             pending: None,
             focus: cx.focus_handle(),
             _load: Task::ready(()),
@@ -169,7 +189,15 @@ impl VaultTab {
         }
     }
 
-    fn read(core: Arc<Core>, vault: String, path: String, kind: Kind) -> Loaded {
+    /// `was`: the text the note had, to find it by if it isn't there any more, among `seen` too.
+    fn read(
+        core: Arc<Core>,
+        vault: String,
+        path: String,
+        kind: Kind,
+        was: Option<String>,
+        seen: Vec<String>,
+    ) -> Loaded {
         if let Kind::Media(_) = kind {
             let abs = obsidian::root(&vault).and_then(|root| obsidian::resolve(&root, &path));
             return match abs {
@@ -178,7 +206,13 @@ impl VaultTab {
                 Err(e) => Loaded::Failed(e),
             };
         }
-        match api::obsidian::vault_read_file(&core, vault, path) {
+        match api::obsidian::vault_read_file(&core, vault.clone(), path.clone()) {
+            Ok(t) if !t.exists => {
+                let moved = was.and_then(|was| {
+                    api::obsidian::vault_moved_file(&core, vault, path, was, seen).ok()?
+                });
+                moved.map_or(Loaded::Text(t), Loaded::Moved)
+            }
             Ok(t) => Loaded::Text(t),
             Err(e) => Loaded::Failed(e),
         }
@@ -192,12 +226,52 @@ impl VaultTab {
             self.path.clone(),
             self.kind,
         );
+        let was = match &self.editor {
+            Some((e, _)) => Some(e.read(cx).base().to_string()),
+            None => self
+                .current_text(cx)
+                .or_else(|| self.was.clone())
+                .or_else(|| edits::get(&self.vault, &self.path, cx).map(|e| e.base)),
+        };
+        let seen = std::mem::take(&mut self.seen);
         self._load = cx.spawn_in(window, async move |this, cx| {
             let loaded = cx
-                .background_spawn(async move { Self::read(core, vault, path, kind) })
+                .background_spawn(async move { Self::read(core, vault, path, kind, was, seen) })
                 .await;
             _ = this.update_in(cx, |this, window, cx| this.show(loaded, window, cx));
         });
+    }
+
+    /// The note is at `path` now (renamed or moved in Obsidian, or by a sync): the tab goes on with
+    /// it, what's typed and all. Not when a tab is open there already.
+    fn follow(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let selection = |path: &str| Selection::Vault {
+            vault: self.vault.clone(),
+            path: path.to_string(),
+        };
+        let (old, new) = (selection_key(&selection(&self.path)), selection(&path));
+        if let Some(ws) = self.workspace.upgrade() {
+            if ws.read(cx).has_tab(&selection_key(&new)) {
+                return false;
+            }
+            ws.update(cx, |ws, cx| ws.rename_tab(&old, new, cx));
+        }
+        if let Some((editor, _)) = &self.editor {
+            editor.update(cx, |e, cx| e.moved_to(path.clone(), cx));
+        } else if let Some(kept) = edits::get(&self.vault, &self.path, cx) {
+            edits::set(&self.vault, &self.path, None, cx);
+            edits::set(&self.vault, &path, Some(kept), cx);
+        }
+        self.kind = Kind::of(&path);
+        self.path = path;
+        self.gone = false;
+        // Built for the old place: its links and images are found from there.
+        if !matches!(self.content, Content::Code) {
+            self.content = Content::Loading;
+        }
+        self.load(window, cx);
+        cx.notify();
+        true
     }
 
     fn notice(&mut self, title: &str, detail: &str, cx: &mut Context<Self>) {
@@ -216,9 +290,41 @@ impl VaultTab {
                 self.content = Content::Media(cx.new(|cx| MediaView::new(abs, kind, window, cx)));
                 return cx.notify();
             }
+            Loaded::Moved(path) => {
+                if self.follow(path, window, cx) {
+                    return;
+                }
+                FileText::default()
+            }
             Loaded::Text(file) => file,
         };
+        self.gone = !file.exists;
         if !file.exists {
+            // Unsaved typing stays on screen, to be saved back or dropped: the header asks.
+            let kept = edits::get(&self.vault, &self.path, cx);
+            if let Some(kept) = kept.filter(|_| self.editor.is_none()) {
+                self.ensure_editor(kept.base, window, cx);
+            }
+            let typed = self
+                .editor
+                .as_ref()
+                .map(|(e, _)| e.clone())
+                .filter(|e| e.read(cx).is_dirty());
+            if let Some(editor) = typed {
+                editor.update(cx, |e, cx| e.set_on_disk(OnDisk::Deleted, cx));
+                if matches!(self.content, Content::Loading | Content::Notice { .. }) {
+                    let text = editor.read(cx).content(cx);
+                    match self.mode {
+                        Mode::Code => self.show_code(text, window, cx),
+                        Mode::Preview => self.show_preview(text, window, cx),
+                    }
+                }
+                return cx.notify();
+            }
+            if let Some(was) = self.current_text(cx) {
+                self.was = Some(was);
+            }
+            self.editor = None;
             return self.notice(
                 "This file is not in the vault",
                 "It was deleted or moved since it opened.",
@@ -236,6 +342,7 @@ impl VaultTab {
             return self.notice("Binary file", "It has no text to show.", cx);
         }
         self.lossy = file.lossy;
+        self.was = None;
         if let Some((editor, _)) = &self.editor {
             editor.update(cx, |e, cx| {
                 e.file_changed(&file.text, file.lossy, window, cx)
@@ -276,11 +383,28 @@ impl VaultTab {
             self.lossy,
         );
         let editor = cx.new(|cx| NoteEditor::new(ws, vault, path, text, lossy, window, cx));
-        let sub = cx.subscribe(&editor, |this, _, e: &EditorEvent, cx| match e {
-            EditorEvent::DirtyChanged => cx.notify(),
-            // A vault no watcher covers wouldn't be read again.
-            EditorEvent::Saved(text) => this.text_saved(text, cx),
-        });
+        let sub = cx.subscribe_in(
+            &editor,
+            window,
+            |this, e, event: &EditorEvent, window, cx| match event {
+                EditorEvent::DirtyChanged => {
+                    let e = e.read(cx);
+                    if !e.is_dirty() && e.on_disk() != OnDisk::Same {
+                        // Typing undone, over a file that isn't what it was: shown as it is now.
+                        this.load(window, cx);
+                    }
+                    cx.notify()
+                }
+                EditorEvent::Moved(path) => {
+                    this.follow(path.clone(), window, cx);
+                }
+                // A vault no watcher covers wouldn't be read again.
+                EditorEvent::Saved(text) => {
+                    this.gone = false;
+                    this.text_saved(text, cx)
+                }
+            },
+        );
         self.editor = Some((editor, sub));
     }
 
@@ -390,6 +514,35 @@ impl VaultTab {
         }
     }
 
+    /// The header's Reload (or Discard): what's typed goes, once the user says so, and the note
+    /// shows as it is in the vault.
+    fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.path.rsplit('/').next().unwrap_or(&self.path);
+        let detail = if self.gone {
+            "It was deleted on disk, so your changes are the only copy."
+        } else {
+            "It changed on disk. It shows as it is there now."
+        };
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &format!("Discard your changes to {name}?"),
+            Some(detail),
+            &["Discard Changes", "Cancel"],
+            cx,
+        );
+        self._load = cx.spawn_in(window, async move |this, cx| {
+            if answer.await != Ok(0) {
+                return;
+            }
+            _ = this.update_in(cx, |this, window, cx| {
+                if let Some((editor, _)) = &this.editor {
+                    editor.update(cx, |e, cx| e.forget(cx));
+                }
+                this.load(window, cx);
+            });
+        });
+    }
+
     fn open_in_obsidian(&self, cx: &mut Context<Self>) {
         let (core, vault, path, ws) = (
             self.core.clone(),
@@ -474,6 +627,18 @@ impl VaultTab {
                 )
             })
             .child(div().flex_1())
+            .children(on_disk_bar(
+                self.editor
+                    .as_ref()
+                    .map_or(OnDisk::Same, |(e, _)| e.read(cx).on_disk()),
+                cx.listener(|this, _, window, cx| {
+                    if let Some((editor, _)) = &this.editor {
+                        editor.clone().update(cx, |e, cx| e.save(window, cx));
+                    }
+                }),
+                cx.listener(|this, _, window, cx| this.reload(window, cx)),
+                cx,
+            ))
             .child(
                 Button::new("open-in-obsidian")
                     .ghost()
