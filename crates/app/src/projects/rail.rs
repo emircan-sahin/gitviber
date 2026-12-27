@@ -4,7 +4,7 @@
 //! list.
 
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gitviber_ui::actions::{project as project_cmds, workbench};
 use gitviber_ui::memory::Live;
@@ -331,12 +331,13 @@ impl ProjectRail {
         cx.notify();
     }
 
-    /// How much of the open list is on screen. Reduce Motion: all of it or none, at once.
-    fn progress(&self, cx: &App) -> f32 {
+    /// How much of the open list is on screen at `now`. Reduce Motion: all of it or none, at
+    /// once.
+    fn progress(&self, now: Instant, cx: &App) -> f32 {
         if cx.reduce_motion() {
             if self.open { 1. } else { 0. }
         } else {
-            self.shown.value(cx.background_executor().now())
+            self.shown.value(now)
         }
     }
 
@@ -381,7 +382,7 @@ impl ProjectRail {
             }
         } else if self.open {
             self.timer = None;
-        } else if self.progress(cx) > 0. {
+        } else if self.progress(cx.background_executor().now(), cx) > 0. {
             // Still on its way out: the pointer on what's left of it turns it round at once.
             self.set_open(window, cx);
         } else {
@@ -1310,8 +1311,11 @@ impl Render for ProjectRail {
             .flex()
             .flex_col()
             .on_key_down(cx.listener(Self::on_key));
-        let shown = self.progress(cx);
-        if !cx.reduce_motion() && self.shown.moving(cx.background_executor().now()) {
+        // One reading of the clock: the list's place and whether it still moves have to agree, or
+        // its last frame is never asked for.
+        let now = cx.background_executor().now();
+        let shown = self.progress(now, cx);
+        if !cx.reduce_motion() && self.shown.moving(now) {
             window.request_animation_frame();
         }
         if self.open || shown > 0. {
