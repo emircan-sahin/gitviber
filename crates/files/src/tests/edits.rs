@@ -160,6 +160,32 @@ fn discard_works_though_the_file_was_read_again_while_it_asked(cx: &mut TestAppC
     _ = std::fs::remove_dir_all(&repo);
 }
 
+/// The explorer's next single click doesn't take a typed-in preview's place.
+#[gpui_kit::test]
+fn a_typed_in_preview_stays_at_the_next_single_click(cx: &mut TestAppContext) {
+    setup(cx);
+    let repo = small_repo("typed-preview");
+    let (ws, cx) = open_repo(cx, &repo);
+    let click = |cx: &mut VisualTestContext, path: &str| {
+        let weak = ws.downgrade();
+        let single = crate::OpenOptions {
+            preview: true,
+            ..Default::default()
+        };
+        cx.update(|window, cx| crate::open_file(&weak, path, single, window, cx));
+        cx.run_until_parked();
+        draw(cx);
+    };
+    click(cx, "src/b.rs");
+    let view = active_file(cx, &ws);
+    let code = code_of(cx, &view).expect("the text shows");
+    type_in(cx, &code, "mine ");
+    click(cx, "a.txt");
+    assert_eq!(tab_keys(cx, &ws), ["file::src/b.rs", "file::a.txt"]);
+    assert_eq!(flags(cx, &code), (true, OnDisk::Same));
+    _ = std::fs::remove_dir_all(&repo);
+}
+
 /// A file turned binary under unsaved typing keeps the typing, as changed on disk.
 #[gpui_kit::test]
 fn typing_stays_when_its_file_turns_binary(cx: &mut TestAppContext) {

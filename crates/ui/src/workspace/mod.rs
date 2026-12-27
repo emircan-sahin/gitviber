@@ -1011,15 +1011,14 @@ impl Workspace {
         cx.defer_weak(move |ws, cx| ws.settle_preview(&old, &new, cx));
     }
 
-    /// A preview worked in stays: replacing it would lose, unasked, edits it keeps nowhere. Else
-    /// `new`, when it's a preview too, takes its place.
+    /// A preview worked in stays, its typing kept on disk or not: replaced, it would go with
+    /// its dot, and nothing else says the file is unsaved. Else `new`, when it's a preview too,
+    /// takes its place.
     fn settle_preview(&mut self, old: &str, new: &str, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get(old).filter(|t| t.preview) else {
             return;
         };
-        let app: &App = cx;
-        let kept = tab.item.handle.as_ref().is_none_or(|h| h.keeps_edits(app));
-        if !kept && tab.item.is_dirty(app) {
+        if tab.item.is_dirty(cx) {
             self.tabs.pin(old);
         } else if self.tabs.get(new).is_some_and(|t| t.preview)
             && self.tabs.active_key().is_none_or(|k| k.as_ref() != old)
@@ -3702,6 +3701,33 @@ mod tests {
         fn keeps_edits(&self, _: &App) -> bool {
             true
         }
+    }
+
+    /// A preview with unsaved typing stays, kept on disk or not: replaced, its dot would go
+    /// with it, and nothing else says the file is unsaved.
+    #[gpui_kit::test]
+    fn a_preview_with_typing_stays_when_the_next_one_opens(cx: &mut TestAppContext) {
+        setup(cx);
+        let (host, cx) = cx.add_window_view(|_, cx| Host(cx.new(Workspace::new)));
+        let ws = host.read_with(cx, |h, _| h.0.clone());
+        cx.update(|window, cx| {
+            ws.update(cx, |ws, cx| {
+                let root = PathBuf::from("/tmp/gitviber-project-kept");
+                ws.open_project(root, window, cx);
+                ws.open_tab("kept", true, |_, cx| cx.new(|_| Kept), window, cx);
+                ws.open_tab("next", true, |_, cx| cx.new(|_| Doc), window, cx);
+            })
+        });
+        cx.update(|_, cx| {
+            let tabs: Vec<(String, bool)> = ws
+                .read(cx)
+                .tabs()
+                .tabs()
+                .iter()
+                .map(|t| (t.key.to_string(), t.preview))
+                .collect();
+            assert_eq!(tabs, [("kept".into(), false), ("next".into(), true)]);
+        });
     }
 
     type Waiting =
