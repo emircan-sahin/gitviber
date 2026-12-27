@@ -1,6 +1,7 @@
 //! Small pieces the feature crates share.
 
 mod badges;
+mod bar_words;
 mod drag;
 mod field_name;
 mod form_enter;
@@ -18,6 +19,7 @@ pub use badges::{
     ChangeKind, CountBadge, LineCounts, Look, PathLabel, StatusDot, StatusLetter, StatusPill,
     single_line, state_mark,
 };
+pub use bar_words::BarWords;
 pub use drag::{
     DragOutsideMode, TEAR_OUT_MARGIN, TabZone, auto_scroll_delta, auto_scroll_strip, drag_chip,
     drag_outside_mode, drop_edge, drop_line, insert_index, is_outside_viewport, pointer_on_right,

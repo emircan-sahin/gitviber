@@ -44,6 +44,7 @@ on GitHub are its section below.
 - **Closing a session** that runs a command asks first, and a sideways swipe switches panes over full-screen programs too.
 - **Arranged projects** no longer fall off the list after twenty others.
 - **Commands that need a Git panel** work while the sidebar shows Sessions.
+- **The top bar** fits a small window and a large interface scale: names shorten, then words give way to icons, so no button is pushed out.
 - **Enter in a dialog** now does what its button does (New branch, New worktree, Clone and the other forms), instead of closing the dialog with nothing done.
 
 ## [0.1.40] - 2026-12-26

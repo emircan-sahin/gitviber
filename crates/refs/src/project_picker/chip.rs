@@ -144,9 +144,12 @@ impl Render for ProjectChip {
                     .items_center()
                     .gap_2()
                     .max_w(px(256.))
-                    .child(project_tile(&main, 18., cx))
+                    .min_w_0()
+                    // Squeezed, only the name gives way.
+                    .child(div().flex_none().child(project_tile(&main, 18., cx)))
                     .child(
                         div()
+                            .min_w_0()
                             .truncate()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_size(rems(0.78125))
@@ -155,13 +158,17 @@ impl Render for ProjectChip {
                     .child(
                         Icon::new(IconName::ChevronsUpDown)
                             .xsmall()
+                            .flex_none()
                             .text_color(t.subtle),
                     ),
             )
         };
         let picker = self.picker.clone();
         let focus = picker.as_ref().map(|p| p.read(cx).query.focus_handle(cx));
+        let floor = t.scaled(48.);
         let mut popover = Popover::new("project-picker")
+            // The last to give way in a narrow window: the others shrink far faster.
+            .trigger_style(StyleRefinement::default().min_w(floor).flex_shrink(1.))
             .anchor(Anchor::TopLeft)
             .open(picker.is_some())
             .on_open_change(cx.listener(|this, open: &bool, window, cx| {

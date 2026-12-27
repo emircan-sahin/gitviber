@@ -9,7 +9,7 @@ use std::time::Duration;
 use gitviber_core::{api, git};
 use gitviber_ui::keymap::file;
 use gitviber_ui::memory::Live;
-use gitviber_ui::widgets::command_kbd;
+use gitviber_ui::widgets::{BarWords, command_kbd};
 use gitviber_ui::workspace::{BarItem, BarSlot, PanelContext, register_bar_item};
 use gitviber_ui::{ActiveAppTheme, Project, Settings};
 use gpui_kit::assets::IconName;
@@ -249,9 +249,10 @@ impl TopPart {
 
 impl Render for TopPart {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let words = BarWords::of(window, cx);
         match self.part {
-            Part::Activity => activity(&self.state, cx),
-            Part::Undo => then_divider(undo_controls(&self.state, window, cx), cx),
+            Part::Activity => activity(&self.state, words, cx),
+            Part::Undo => then_divider(undo_controls(&self.state, window, cx), words, cx),
             Part::Fetch => {
                 let state = self.state.clone();
                 let s = state.read(cx);
@@ -272,28 +273,34 @@ impl Render for TopPart {
                     .on_click(move |_, window, cx| ops::fetch(&state, window, cx))
                     .into_any_element()
             }
-            Part::Pull => pull_button(&self.state, cx),
-            Part::Push => then_divider(push_button(&self.state, cx), cx),
+            Part::Pull => pull_button(&self.state, words, cx),
+            Part::Push => then_divider(push_button(&self.state, words, cx), words, cx),
         }
     }
 }
 
 /// A group's end: undo and redo | fetch, pull and push | what follows. The bar's own divider's
 /// look, with the bar's gap kept between the two.
-fn then_divider(group: AnyElement, cx: &App) -> AnyElement {
+fn then_divider(group: AnyElement, words: BarWords, cx: &App) -> AnyElement {
     div()
         .flex()
         .flex_none()
         .items_center()
-        .gap_1()
+        .gap(words.gap())
         .child(group)
-        .child(div().w(px(1.)).h(px(18.)).mx_1().bg(cx.app_theme().border))
+        .child(
+            div()
+                .w(px(1.))
+                .h(px(18.))
+                .mx(words.divider_margin())
+                .bg(cx.app_theme().border),
+        )
         .into_any_element()
 }
 
 /// What runs now: an action's label, or a network command's with git's progress and Cancel. At
 /// the bar's right end, so starting or ending one never shifts the buttons around it.
-fn activity(state: &Entity<RepoState>, cx: &mut App) -> AnyElement {
+fn activity(state: &Entity<RepoState>, words: BarWords, cx: &mut App) -> AnyElement {
     let t = cx.app_theme().clone();
     let net = NetActivity::global(cx);
     let (label, progress, cancellable, running) = {
@@ -321,13 +328,15 @@ fn activity(state: &Entity<RepoState>, cx: &mut App) -> AnyElement {
         .text_size(rems(0.71875))
         .text_color(t.muted_foreground)
         .child(Icon::new(IconName::LoaderCircle).small())
-        .child(
-            div()
-                .min_w_0()
-                .truncate()
-                .child(format!("{label}…"))
-                .children(progress.map(|p| div().text_color(t.subtle).child(p))),
-        )
+        .when(words.verbs, |d| {
+            d.child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .child(format!("{label}…"))
+                    .children(progress.map(|p| div().text_color(t.subtle).child(p))),
+            )
+        })
         .when(running, |d| {
             let lower = label.to_lowercase();
             d.child(
@@ -515,7 +524,7 @@ fn entry_tip(forward: bool, label: &str, steps: &[(u64, Option<String>)]) -> Str
     what + &ops::switch_note(forward, to.as_deref())
 }
 
-fn pull_button(state: &Entity<RepoState>, cx: &mut App) -> AnyElement {
+fn pull_button(state: &Entity<RepoState>, words: BarWords, cx: &mut App) -> AnyElement {
     let t = cx.app_theme().clone();
     let s = state.read(cx);
     let busy = s.busy().is_some();
@@ -527,22 +536,25 @@ fn pull_button(state: &Entity<RepoState>, cx: &mut App) -> AnyElement {
     let button = Button::new("pull-main")
         .small()
         .icon(IconName::ArrowDownToLine)
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .child("Pull")
-                .when(behind > 0, |d| {
-                    d.child(
-                        div()
-                            .font_family(t.fonts.code.clone())
-                            .text_size(rems(0.65625))
-                            .text_color(t.primary)
-                            .child(behind.to_string()),
-                    )
-                }),
-        )
+        .accessibility_label("Pull")
+        .when(words.verbs || behind > 0, |b| {
+            b.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .when(words.verbs, |d| d.child("Pull"))
+                    .when(behind > 0, |d| {
+                        d.child(
+                            div()
+                                .font_family(t.fonts.code.clone())
+                                .text_size(rems(0.65625))
+                                .text_color(t.primary)
+                                .child(behind.to_string()),
+                        )
+                    }),
+            )
+        })
         .map(|b| match why {
             Some(why) => b.tooltip(why.reason),
             None => b
@@ -580,7 +592,7 @@ fn pull_button(state: &Entity<RepoState>, cx: &mut App) -> AnyElement {
         .into_any_element()
 }
 
-fn push_button(state: &Entity<RepoState>, cx: &mut App) -> AnyElement {
+fn push_button(state: &Entity<RepoState>, words: BarWords, cx: &mut App) -> AnyElement {
     let t = cx.app_theme().clone();
     let s = state.read(cx);
     let busy = s.busy().is_some();
@@ -588,7 +600,8 @@ fn push_button(state: &Entity<RepoState>, cx: &mut App) -> AnyElement {
         return Button::new("push-main")
             .small()
             .icon(IconName::ArrowUpFromLine)
-            .label("Push")
+            .accessibility_label("Push")
+            .when(words.verbs, |b| b.label("Push"))
             .disabled(true)
             .into_any_element();
     };
@@ -611,17 +624,24 @@ fn push_button(state: &Entity<RepoState>, cx: &mut App) -> AnyElement {
         let button = Button::new("push-main")
             .small()
             .icon(IconName::ArrowUpFromLine)
-            .child(div().flex().items_center().gap_1().child("Push").when(
-                ahead.is_some_and(|a| a > 0),
-                |d| {
-                    d.child(
-                        div()
-                            .font_family(t.fonts.code.clone())
-                            .text_size(rems(0.65625))
-                            .child(ahead.unwrap_or(0).to_string()),
-                    )
-                },
-            ))
+            .accessibility_label("Push")
+            .when(words.verbs || ahead.is_some_and(|a| a > 0), |b| {
+                b.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .when(words.verbs, |d| d.child("Push"))
+                        .when(ahead.is_some_and(|a| a > 0), |d| {
+                            d.child(
+                                div()
+                                    .font_family(t.fonts.code.clone())
+                                    .text_size(rems(0.65625))
+                                    .child(ahead.unwrap_or(0).to_string()),
+                            )
+                        }),
+                )
+            })
             .tooltip(label)
             .tooltip_key_binding(command_kbd("git.push", cx))
             .on_click(move |_, window, cx| ops::push(&st1, false, false, window, cx));
@@ -641,12 +661,13 @@ fn push_button(state: &Entity<RepoState>, cx: &mut App) -> AnyElement {
         return Button::new("push-main")
             .small()
             .icon(IconName::ArrowUpFromLine)
-            .label("Push")
+            .accessibility_label("Push")
+            .when(words.verbs, |b| b.label("Push"))
             .tooltip(why.unwrap_or_default())
             .disabled(true)
             .into_any_element();
     }
-    publish_button(state, &status, busy)
+    publish_button(state, &status, words, busy)
 }
 
 /// Push with tags, and the local tags the remote lacks: which those are takes a network call,
@@ -740,13 +761,19 @@ fn push_menu(
 }
 
 /// Publishes to the preferred remote; with several remotes, any can be picked.
-fn publish_button(state: &Entity<RepoState>, status: &git::RepoStatus, busy: bool) -> AnyElement {
+fn publish_button(
+    state: &Entity<RepoState>,
+    status: &git::RepoStatus,
+    words: BarWords,
+    busy: bool,
+) -> AnyElement {
     let remotes = status.remotes.clone();
     if let Some(why) = why_not(Op::Publish, status) {
         return Button::new("publish")
             .small()
             .icon(IconName::CloudUpload)
-            .label("Publish")
+            .accessibility_label("Publish")
+            .when(words.verbs, |b| b.label("Publish"))
             .tooltip(why.reason)
             .disabled(true)
             .into_any_element();
@@ -778,7 +805,8 @@ fn publish_button(state: &Entity<RepoState>, status: &git::RepoStatus, busy: boo
             .small()
             .primary()
             .icon(IconName::CloudUpload)
-            .label("Publish")
+            .accessibility_label("Publish")
+            .when(words.verbs, |b| b.label("Publish"))
             .dropdown_caret(true)
             .tooltip("Choose a remote to push this branch to and track it")
             .disabled(disabled)
@@ -790,7 +818,8 @@ fn publish_button(state: &Entity<RepoState>, status: &git::RepoStatus, busy: boo
             let button = Button::new("publish-main")
                 .small()
                 .icon(IconName::CloudUpload)
-                .label("Publish")
+                .accessibility_label("Publish")
+                .when(words.verbs, |b| b.label("Publish"))
                 .tooltip(format!("Push this branch to {p} and track it"))
                 .on_click(move |_, window, cx| ops::publish(&st, remote.clone(), window, cx));
             if remotes.len() > 1 {
