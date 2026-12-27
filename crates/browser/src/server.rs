@@ -21,9 +21,9 @@ pub fn token() -> &'static str {
 #[cfg(unix)]
 pub fn socket_path() -> PathBuf {
     let uid = unsafe { libc::getuid() };
-    let name = if let Some(cfg) = std::env::var_os("GITVIBER_CONFIG_DIR").filter(|v| !v.is_empty())
-    {
-        format!("browser-{:016x}.sock", fnv1a_64(cfg.as_encoded_bytes()))
+    let name = if let Some(root) = gitviber_core::paths::isolated_root() {
+        let root = root.as_os_str().as_encoded_bytes();
+        format!("browser-{:016x}.sock", fnv1a_64(root))
     } else if cfg!(debug_assertions) {
         let tag = std::env::current_exe()
             .ok()

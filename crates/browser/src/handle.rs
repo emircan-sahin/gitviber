@@ -60,10 +60,6 @@ impl Paths<'_> {
 }
 
 impl Handle {
-    pub fn new(core: Arc<Core>, events: Sink) -> Self {
-        Self::with_dirs(core, events, data_dir(), gitviber_core::paths::cache_dir())
-    }
-
     /// With folders of the caller's: tests and demos keep off the user's.
     pub fn with_dirs(
         core: Arc<Core>,
@@ -114,20 +110,6 @@ pub fn install(handle: Handle) {
 
 pub fn installed() -> Option<&'static Handle> {
     HANDLE.get()
-}
-
-fn data_dir() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME")
-        .filter(|h| !h.is_empty())
-        .map(PathBuf::from)?;
-    #[cfg(target_os = "macos")]
-    let base = home.join("Library/Application Support");
-    #[cfg(not(target_os = "macos"))]
-    let base = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .unwrap_or_else(|| home.join(".local/share"));
-    Some(base.join(gitviber_core::paths::IDENTIFIER))
 }
 
 #[cfg(target_os = "macos")]

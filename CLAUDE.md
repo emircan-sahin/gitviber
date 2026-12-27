@@ -24,7 +24,7 @@ prx wt gc <worktree>                                           # last step of a 
 - **What to run when** (times in `CONTRIBUTING.md`): after an edit, the check; before a commit, that crate's tests by
   name; at the end of a task, tests and clippy of the crates you changed. The full suite, release builds and size
   checks run once per merge batch, by whoever merges.
-- **Concurrent worktrees:** Always work in warm pooled worktrees (`prx wt pool <branch>`, `prx wt park` when done); never build in a raw cold worktree or share `CARGO_TARGET_DIR` across parallel agents. Debug builds and `GITVIBER_CONFIG_DIR` isolate `cache_dir`, `log_dir`, and `browser-*.sock` automatically so parallel worktrees never collide.
+- **Concurrent worktrees:** Always work in warm pooled worktrees (`prx wt pool <branch>`, `prx wt park` when done); never build in a raw cold worktree or share `CARGO_TARGET_DIR` across parallel agents. Tests, examples and snapshots get private config, cache and log folders on their own; an app you run (debug builds too) uses the user's real ones unless `GITVIBER_CONFIG_DIR` is set, and only `browser-*.sock` is separate per build.
 - `--profile fast` and `--release` are for measuring speed, memory and size.
 - Toolchain is pinned to 1.100 (`rust-toolchain.toml`).
 - `.config/nextest.toml` sets `retries = 0`: a flaky test is a bug, not something to rerun.

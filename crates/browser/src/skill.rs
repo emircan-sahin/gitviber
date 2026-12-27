@@ -165,7 +165,8 @@ enum Act {
 /// Each agent's skill written (`Some(true)`) or removed (`Some(false)`), or only looked at (None),
 /// then where it stands.
 pub fn sync(on: Option<bool>, autonomous: bool) -> Skill {
-    let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let Some(home) = gitviber_core::paths::own_home(home) else {
         return Skill {
             targets: Vec::new(),
             why: Some("HOME isn't set, so the agents' folders can't be found.".into()),

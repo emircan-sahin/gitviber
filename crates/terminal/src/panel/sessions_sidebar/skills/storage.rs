@@ -82,7 +82,8 @@ impl Skill {
                 "An agent folder with this name already exists.",
             ));
         }
-        let home = std::env::home_dir().ok_or_else(|| io::Error::other("No home directory"))?;
+        let home = gitviber_core::paths::own_home(std::env::home_dir())
+            .ok_or_else(|| io::Error::other("No home directory"))?;
         if self.global && is_temporary(&path) {
             return Err(io::Error::other(
                 "Global skills need a persistent profile. Use a permanent configuration folder or turn Global off.",
