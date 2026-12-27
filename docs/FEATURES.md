@@ -36,9 +36,10 @@ Give every agent its own worktree and switch between them from the top bar.
 - **Organize.** Rename one along with its folder, give it a color its chip and picker row wear,
   lock it, and remove or prune it when the work is merged.
 - **Clean up.** One action removes every merged worktree with nothing uncommitted, branches too,
-  after showing the ignored files that go with them, like `node_modules`. A locked one, or one with
-  a terminal running, stays, and the toast after it offers Undo. Merging a pull request in the app
-  offers to remove its worktree.
+  after showing the ignored files that go with them, like `node_modules`. A locked one, one with a
+  terminal running, or one with typing you never saved stays, and the toast after it offers Undo.
+  Merging a pull request in the app offers to remove its worktree. Deleting a worktree yourself
+  names those files and drops their typing with the folder.
 - **One branch, one worktree.** Git keeps a branch in one worktree, so picking one that another holds
   says where it is: Enter opens that worktree (with a way back), and the row's menu checks the commit
   out here detached, or starts a new branch from it. When a linked worktree holds the default branch

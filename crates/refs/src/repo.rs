@@ -802,6 +802,65 @@ mod tests {
         assert_eq!(root(cx), Some(other));
     }
 
+    /// Typing the editors keep for a worktree's files would be stranded once its folder is
+    /// gone: it's dropped with the folder, and only then.
+    #[gpui_kit::test]
+    fn removing_a_worktree_drops_the_typing_kept_for_it(cx: &mut TestAppContext) {
+        use gitviber_ui::kept_edits;
+        #[derive(Default)]
+        struct Typed(Vec<(String, String)>);
+        impl gpui_kit::Global for Typed {}
+
+        let repo = scratch("kept-typing");
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        git(&repo, &["worktree", "add", "-q", "-b", "side", "side"]);
+        let (_ws, state, cx) = setup_in(repo.clone(), cx);
+        let side = repo.join("side").to_string_lossy().into_owned();
+        let main = repo.to_string_lossy().into_owned();
+        cx.update(|_, cx| {
+            cx.default_global::<Typed>().0 = vec![
+                (side.clone(), "notes.md".into()),
+                (main.clone(), "kept.md".into()),
+            ];
+            kept_edits::register(
+                cx,
+                kept_edits::Store {
+                    files: |cx| cx.default_global::<Typed>().0.clone(),
+                    forget: |dir, file, cx| {
+                        let typed = &mut cx.default_global::<Typed>().0;
+                        typed.retain(|(d, f)| (d.as_str(), f.as_str()) != (dir, file));
+                    },
+                },
+            );
+        });
+        let worktree = api::worktrees::worktrees(&cx.update(|_, cx| gitviber_ui::core(cx)))
+            .unwrap()
+            .iter()
+            .map(crate::worktrees::Worktree::from)
+            .find(|w| w.path == side)
+            .expect("listed");
+        let answer = |key: &str, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                crate::ops::remove_worktree(&state, worktree.clone(), None, window, cx)
+            });
+            cx.run_until_parked();
+            cx.simulate_keystrokes(key);
+            cx.run_until_parked();
+        };
+        let typed = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let under = kept_edits::under(&side, cx);
+                (under, cx.default_global::<Typed>().0.len())
+            })
+        };
+        answer("escape", cx);
+        assert!(repo.join("side").exists());
+        assert_eq!(typed(cx), (vec!["notes.md".to_string()], 2));
+        answer("enter", cx);
+        assert!(!repo.join("side").exists(), "removed");
+        assert_eq!(typed(cx), (vec![], 1), "the other folder's stays");
+    }
+
     /// The top bar's branch goes as a worktree switch starts, and a read already on its way
     /// doesn't bring it back: the next worktree's comes once it's open.
     #[gpui_kit::test]

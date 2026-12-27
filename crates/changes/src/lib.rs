@@ -34,6 +34,7 @@ use gpui_kit::{App, AppContext as _};
 /// takes over what the old app kept.
 pub fn init(cx: &mut App) {
     store::import_legacy(cx);
+    gitviber_ui::kept_edits::register(cx, store::KEPT);
     gitviber_diff::init_local(cx);
     panel::bind_keys(cx);
     sync::install(cx);

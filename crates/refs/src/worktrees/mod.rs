@@ -62,7 +62,8 @@ pub fn open_new_worktree_dialog(base: Option<String>, window: &mut Window, cx: &
 
 /// After a pull request merged in the app: the worktree that has its branch out at its head is
 /// offered for removal (the head too: a fork's PR may share a branch name with another). Only
-/// where Clean up would offer it: nothing uncommitted, no terminal, no worktree inside it.
+/// where Clean up would offer it: nothing uncommitted or unsaved, no terminal, no worktree
+/// inside it.
 pub fn offer_worktree_removal(
     branch: String,
     number: u64,
@@ -105,11 +106,16 @@ pub fn offer_worktree_removal(
                     head_sha: head.clone(),
                 })
             };
-            let Some(mut offer) =
-                cleanable(&list, &states, pull, |p| crate::hooks::terminals_in(p, cx))
-                    .into_iter()
-                    .find(|c| c.worktree.path == w.path)
-            else {
+            let typed = !gitviber_ui::kept_edits::under(&w.path, cx).is_empty();
+            let Some(mut offer) = cleanable(
+                &list,
+                &states,
+                pull,
+                |p| crate::hooks::terminals_in(p, cx),
+                |p| typed && p == w.path,
+            )
+            .into_iter()
+            .find(|c| c.worktree.path == w.path) else {
                 return;
             };
             offer.why = format!("#{number} merged");
@@ -303,13 +309,15 @@ pub struct Cleanable {
 }
 
 /// The worktrees Clean up offers: merged (by git, or by its pull request), nothing uncommitted,
-/// no terminal in it, not locked, not the main or the open one, and no other worktree inside it.
+/// no terminal in it, no unsaved typing kept for its files, not locked, not the main or the open
+/// one, and no other worktree inside it.
 /// Those whose state isn't read yet aren't offered.
 pub fn cleanable(
     list: &[Worktree],
     states: &HashMap<String, State>,
     pull_of: impl Fn(Option<&str>) -> Option<MergedPull>,
     terminals_in: impl Fn(&str) -> usize,
+    keeps_typing: impl Fn(&str) -> bool,
 ) -> Vec<Cleanable> {
     list.iter()
         .filter_map(|w| {
@@ -325,7 +333,10 @@ pub fn cleanable(
             {
                 return None;
             }
-            if terminals_in(&w.path) > 0 || list.iter().any(|o| is_inside(&o.path, &w.path)) {
+            if terminals_in(&w.path) > 0
+                || keeps_typing(&w.path)
+                || list.iter().any(|o| is_inside(&o.path, &w.path))
+            {
                 return None;
             }
             Some(Cleanable {
@@ -547,6 +558,7 @@ mod tests {
                 })
             },
             |p| usize::from(p.ends_with("/busy")),
+            |_| false,
         );
         let got: Vec<(Option<String>, String, Option<String>)> = found
             .into_iter()
@@ -586,11 +598,31 @@ mod tests {
                 )
             })
             .collect();
-        let found: Vec<String> = cleanable(&list, &states, |_| None, |_| 0)
+        let found: Vec<String> = cleanable(&list, &states, |_| None, |_| 0, |_| false)
             .into_iter()
             .filter_map(|c| c.worktree.branch)
             .collect();
         assert_eq!(found, vec!["fix", "fix-2", "fix 3", "fix.old"]);
+    }
+
+    #[test]
+    fn clean_up_leaves_a_worktree_with_unsaved_typing() {
+        let list = vec![
+            wt("/p/app.worktrees/done", Some("done")),
+            wt("/p/app.worktrees/typed", Some("typed")),
+        ];
+        let merged = State {
+            merged: true,
+            ..Default::default()
+        };
+        let states: HashMap<String, State> =
+            list.iter().map(|w| (w.path.clone(), merged)).collect();
+        let typed = |p: &str| p.ends_with("/typed");
+        let found: Vec<String> = cleanable(&list, &states, |_| None, |_| 0, typed)
+            .into_iter()
+            .filter_map(|c| c.worktree.branch)
+            .collect();
+        assert_eq!(found, vec!["done"]);
     }
 
     #[test]

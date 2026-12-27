@@ -5,6 +5,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use gitviber_ui::kept_edits;
 use gitviber_ui::store::{self, config_dir, write_in_background};
 use gpui_kit::{App, Global};
 use serde::{Deserialize, Serialize};
@@ -51,6 +52,21 @@ fn edits(cx: &mut App) -> &mut Edits {
     cx.global_mut::<Edits>()
 }
 
+/// This store, for who removes a folder.
+pub(crate) const KEPT: kept_edits::Store = kept_edits::Store {
+    files: |cx| {
+        let all = edits(cx).0.iter();
+        all.flat_map(|(root, files)| files.keys().map(|f| (root.clone(), f.clone())))
+            .collect()
+    },
+    forget: |root, file, cx| set(root, file, None, cx),
+};
+
+fn write(cx: &mut App) {
+    let text = serde_json::to_string(cx.global::<Edits>()).unwrap_or_default();
+    write_in_background(cx, path(), text);
+}
+
 pub(crate) fn get(root: &str, file: &str, cx: &mut App) -> Option<Edit> {
     edits(cx).0.get(root)?.get(file).cloned()
 }
@@ -75,12 +91,38 @@ pub(crate) fn set(root: &str, file: &str, edit: Option<Edit>, cx: &mut App) {
             }
         }
     }
-    let text = serde_json::to_string(&*all).unwrap_or_default();
-    write_in_background(cx, path(), text);
+    write(cx);
 }
 
 /// Waits for what was kept to be on the disk; off the UI thread, before a save writes over the
 /// file: cut short there, the text is still here.
 pub(crate) fn settle() {
     store::settle(&path());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::TestAppContext;
+
+    #[gpui_kit::test]
+    fn who_removes_a_folder_finds_and_drops_its_typing(cx: &mut TestAppContext) {
+        gitviber_ui::test_support::config_dir("files-kept-edits");
+        cx.update(|cx| {
+            gitviber_ui::init(cx);
+            crate::init(cx);
+            let edit = |text: &str| {
+                Some(Edit {
+                    text: text.into(),
+                    base: 1,
+                })
+            };
+            set("/w/gone", "a.rs", edit("a"), cx);
+            set("/w/stays", "b.rs", edit("b"), cx);
+            assert_eq!(kept_edits::under("/w/gone", cx), ["a.rs"]);
+            kept_edits::drop_under("/w/gone", cx);
+            assert_eq!(get("/w/gone", "a.rs", cx), None);
+            assert_eq!(get("/w/stays", "b.rs", cx), edit("b"));
+        });
+    }
 }

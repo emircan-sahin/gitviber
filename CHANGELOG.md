@@ -9,6 +9,7 @@ on GitHub are its section below.
 ### Fixed
 
 - **Deleting an issue** from its tab, swapping sides in Compare and following a markdown link to a line of the same file no longer quit GitViber.
+- **Deleting a worktree** now names the files with typing you haven't saved, which would be out of reach without its folder. Clean up leaves such a worktree alone.
 
 ## [0.1.40] - 2026-12-26
 
