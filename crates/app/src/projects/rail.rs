@@ -810,11 +810,10 @@ impl ProjectRail {
                         let shown = cx.entity().downgrade();
                         let _ = weak.update(cx, |this, _| this.menu = Some(shown));
                         let namer = weak.clone();
-                        let new_folder: Rc<dyn Fn(String, &mut Window, &mut App)> =
-                            Rc::new(move |path, window, cx| {
-                                let _ = namer
-                                    .update(cx, |this, cx| this.new_folder(Some(path), window, cx));
-                            });
+                        let new_folder: super::NewFolder = Rc::new(move |path, window, cx| {
+                            let _ = namer
+                                .update(cx, |this, cx| this.new_folder(Some(path), window, cx));
+                        });
                         super::project_menu(
                             menu,
                             &asked,
