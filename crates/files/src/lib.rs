@@ -447,7 +447,7 @@ pub(crate) fn path_moved(
     let keys = tabs_in(ws.read(cx), from);
     let Some(to) = to else {
         for key in &keys {
-            let handle = ws.read(cx).tabs().get(key).and_then(|t| t.item.handle());
+            let handle = ws.read(cx).find_tab(key).and_then(|t| t.item.handle());
             if let Some(handle) = handle.cloned() {
                 handle.discard(cx);
             }

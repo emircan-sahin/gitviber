@@ -462,6 +462,36 @@ fn trashing_a_file_with_unsaved_typing_says_so_and_closes_its_tab(cx: &mut TestA
     _ = std::fs::remove_dir_all(&repo);
 }
 
+/// Trashed from the split, a file's typing goes too: it isn't written back as the tab closes,
+/// to greet the next file of that name.
+#[gpui_kit::test]
+fn trashing_a_file_in_the_split_drops_its_typing(cx: &mut TestAppContext) {
+    setup(cx);
+    let repo = small_repo("trash-split");
+    let (ws, cx) = open_repo(cx, &repo);
+    open(cx, &ws, "a.txt");
+    let view = open(cx, &ws, "src/b.rs");
+    cx.update(|window, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.move_tab_to_secondary("file::src/b.rs", None, window, cx)
+        })
+    });
+    cx.run_until_parked();
+    let code = code_of(cx, &view).expect("the text shows");
+    type_in(cx, &code, "mine ");
+    drop((view, code));
+
+    let weak = ws.downgrade();
+    cx.update(|window, cx| crate::path_moved(&weak, "src", None, window, cx));
+    cx.run_until_parked();
+    assert_eq!(tab_keys(cx, &ws), ["file::a.txt"]);
+    // A file of that name later starts from itself.
+    let again = open(cx, &ws, "src/b.rs");
+    let code = code_of(cx, &again).expect("the text shows");
+    assert_eq!(flags(cx, &code), (false, OnDisk::Same));
+    _ = std::fs::remove_dir_all(&repo);
+}
+
 /// An empty repo says so in the explorer.
 #[gpui_kit::test]
 fn an_empty_folder_says_so_in_the_explorer(cx: &mut TestAppContext) {
