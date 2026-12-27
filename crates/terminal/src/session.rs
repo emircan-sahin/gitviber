@@ -1121,6 +1121,58 @@ mod tests {
     }
 
     #[test]
+    fn placeholders_move_with_their_text_and_read_as_nothing() {
+        use alacritty_terminal::grid::Dimensions as _;
+        use alacritty_terminal::index::{Column, Line, Point};
+        let found = |emu: &Emu| -> Vec<(i32, usize, usize, u32, u32)> {
+            let term = &emu.term;
+            (term.topmost_line().0..=term.bottommost_line().0)
+                .flat_map(|l| {
+                    crate::placeholder::runs(&term.grid()[Line(l)], term.columns())
+                        .into_iter()
+                        .map(move |r| (l, r.col, r.len, r.image_row, r.image_col))
+                })
+                .collect()
+        };
+        // Two rows of four cells beside text, each cell saying its row and column.
+        let marks = ['\u{305}', '\u{30d}', '\u{30e}', '\u{310}'];
+        let row = |r: usize| -> String {
+            let cells: String = (0..4)
+                .map(|c| format!("\u{10eeee}{}{}", marks[r], marks[c]))
+                .collect();
+            format!("| \x1b[38;5;9m{cells}\x1b[39m name\r\n")
+        };
+        let mut emu = at_shell(40, &format!("{}{}", row(0), row(1)));
+        assert_eq!(found(&emu), [(0, 2, 4, 0, 0), (1, 2, 4, 1, 0)]);
+        assert_eq!(text(&emu), ["|  name", "|  name"]);
+        let term = &emu.term;
+        let all = term.bounds_to_string(
+            Point::new(Line(0), Column(0)),
+            Point::new(Line(1), term.last_column()),
+        );
+        assert!(!marks::strip_marks(all).contains(['\u{10eeee}', '\u{305}']));
+
+        // Scrolled into the history, they're where their text went.
+        emu.feed("x\r\n".repeat(8).as_bytes());
+        assert_eq!(found(&emu), [(-3, 2, 4, 0, 0), (-2, 2, 4, 1, 0)]);
+        // Reflowed narrower, each row wraps and keeps showing its own part.
+        emu.resize(4, 8);
+        let parts: Vec<_> = found(&emu)
+            .into_iter()
+            .map(|(_, col, len, r, c)| (col, len, r, c))
+            .collect();
+        assert_eq!(
+            parts,
+            [(2, 2, 0, 0), (0, 2, 0, 2), (2, 2, 1, 0), (0, 2, 1, 2)]
+        );
+        // Written over, they're gone.
+        let mut emu = at_shell(40, &format!("{}\x1b[1;4Hxy", row(0)));
+        assert_eq!(found(&emu), [(0, 2, 1, 0, 0), (0, 5, 1, 0, 3)]);
+        emu.feed(b"\x1b[2J");
+        assert!(found(&emu).iter().all(|r| r.0 < 0));
+    }
+
+    #[test]
     fn a_prompt_keeps_its_rows_so_the_shell_redraws_over_it_and_nothing_else() {
         let prompt = format!("{}$", "p".repeat(50));
         let mut emu = at_shell(40, &format!("echo two\r\ntwo\r\n\x1b]133;A\x07{prompt} "));

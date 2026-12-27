@@ -23,6 +23,7 @@ use crate::links::{
     split_position,
 };
 use crate::marks::is_mark_char;
+use crate::placeholder::PLACEHOLDER;
 
 /// What links resolve against, the panel's for all its panes.
 pub(crate) struct LinkCtx {
@@ -139,13 +140,18 @@ fn cell_row<T>(term: &Term<T>, line: i32) -> Option<CellRow> {
             1
         };
         let mut text = String::new();
-        text.push(if cell.c == '\t' { ' ' } else { cell.c });
-        text.extend(
-            cell.zerowidth()
-                .unwrap_or_default()
-                .iter()
-                .filter(|c| !is_mark_char(**c)),
-        );
+        // A picture's cells are no text to find a link in.
+        if cell.c == PLACEHOLDER {
+            text.push(' ');
+        } else {
+            text.push(if cell.c == '\t' { ' ' } else { cell.c });
+            text.extend(
+                cell.zerowidth()
+                    .unwrap_or_default()
+                    .iter()
+                    .filter(|c| !is_mark_char(**c)),
+            );
+        }
         cells.push((text, width));
     }
     let wraps = cols > 0 && row[Column(cols - 1)].flags.contains(Flags::WRAPLINE);

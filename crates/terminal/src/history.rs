@@ -11,6 +11,7 @@ use alacritty_terminal::term::cell::{Cell, Flags};
 use alacritty_terminal::vte::ansi::{Color, NamedColor};
 
 use crate::marks::is_mark_char;
+use crate::placeholder::PLACEHOLDER;
 
 /// Lines of scrollback kept, as the old app's save did: ~100 KB a pane with colors.
 pub const HISTORY_LINES: usize = 1000;
@@ -151,6 +152,11 @@ pub fn serialize<T>(term: &Term<T>, max: usize) -> Option<String> {
                 out.push_str(wanted.as_deref().unwrap_or("\x1b[0m"));
                 look = wanted;
             }
+            // A restored terminal has no pictures: their cells come back empty.
+            if cell.c == PLACEHOLDER {
+                out.push(' ');
+                continue;
+            }
             out.push(if cell.c == '\t' { ' ' } else { cell.c });
             out.extend(
                 cell.zerowidth()
@@ -206,6 +212,14 @@ mod tests {
             .into_iter()
             .skip_while(String::is_empty)
             .collect()
+    }
+
+    #[test]
+    fn a_picture_is_saved_as_empty_cells() {
+        let a = term(12, "a\x1b[38;5;9m\u{10eeee}\u{305}\u{305}\x1b[39mb");
+        let saved = serialize(&a, HISTORY_LINES).unwrap();
+        assert!(!saved.contains(['\u{10eeee}', '\u{305}']), "{saved:?}");
+        assert_eq!(rows(&term(12, &saved))[0], "a b");
     }
 
     #[test]

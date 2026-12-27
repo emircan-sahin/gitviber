@@ -15,6 +15,8 @@ use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::{Term, TermMode};
 
+use crate::placeholder::{PLACEHOLDER, diacritic};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MarkKind {
     A,
@@ -301,13 +303,26 @@ fn mark_char(id: u32) -> char {
     char::from_u32(MARK_BASE + id % MARK_IDS).unwrap_or('\u{10_0000}')
 }
 
-/// `text` without the row marks, for anything copied out of the grid.
+/// `text` without the row marks and picture placeholders, for anything copied out of the grid.
 pub fn strip_marks(text: String) -> String {
-    if text.chars().any(is_mark_char) {
-        text.chars().filter(|&c| !is_mark_char(c)).collect()
-    } else {
-        text
+    // The placeholder is in the marks' plane, so this finds it too.
+    if !text.chars().any(is_mark_char) {
+        return text;
     }
+    let mut placeholder = false;
+    text.chars()
+        .filter(|&c| {
+            if c == PLACEHOLDER {
+                placeholder = true;
+            }
+            if is_mark_char(c) {
+                return false;
+            }
+            // Its own combining marks go with it.
+            placeholder &= diacritic(c).is_some();
+            !placeholder
+        })
+        .collect()
 }
 
 /// The command id marking `line`'s row, if any.
