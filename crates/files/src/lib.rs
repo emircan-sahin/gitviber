@@ -69,6 +69,10 @@ pub fn init(cx: &mut App) {
     language::register_aliases();
     code::bind_keys(cx);
     gitviber_ui::kept_edits::register(cx, edits::KEPT);
+    gitviber_ui::kept_edits::register_holds(
+        cx,
+        |root, selection, cx| matches!(selection, Selection::File { path } if edits::get(root, path, cx).is_some()),
+    );
     register_panel(
         cx,
         PanelSpec::new(

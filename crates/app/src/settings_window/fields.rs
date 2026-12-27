@@ -30,8 +30,8 @@ pub fn with_keys(hint: &str, commands: &'static [&'static str]) -> Hint {
     }
 }
 
-/// A switch. Disabled, it's drawn as an outline: gpui-component's fades the track by half,
-/// which left an off switch nearly invisible on a light theme.
+/// A switch. Disabled, it's the same switch drawn fainter, by hand: gpui-component's fades the
+/// track alone, which leaves the thumb and ring at full strength.
 pub fn toggle(
     title: SharedString,
     checked: bool,
@@ -47,7 +47,14 @@ pub fn toggle(
             .on_click(move |v: &bool, _, cx: &mut App| on(*v, cx))
             .into_any_element();
     }
+    // The live switch's sizes and colors: its track, the ring of an unchecked one, the thumb.
     let t = cx.app_theme();
+    let (track, ring) = if checked {
+        (t.primary.opacity(0.45), transparent_black())
+    } else {
+        (t.border_strong.opacity(0.6), t.subtle.opacity(0.45))
+    };
+    let thumb = gpui_kit::white().opacity(if t.dark { 0.4 } else { 1. });
     div()
         .w(px(28.))
         .h(px(16.))
@@ -57,17 +64,9 @@ pub fn toggle(
         .when(checked, |d| d.justify_end())
         .rounded_full()
         .border_1()
-        .border_color(t.border_strong)
-        .bg(if checked {
-            t.primary.opacity(0.35)
-        } else {
-            transparent_black()
-        })
-        .child(div().size(px(10.)).rounded_full().bg(if checked {
-            t.primary_foreground
-        } else {
-            t.subtle
-        }))
+        .border_color(ring)
+        .bg(track)
+        .child(div().size(px(12.)).rounded_full().bg(thumb))
         .into_any_element()
 }
 

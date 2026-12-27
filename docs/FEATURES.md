@@ -33,7 +33,7 @@ Give every agent its own worktree and switch between them from the top bar.
 - **Setup.** A new worktree can run a command such as `claude` in its terminal right away, and gets
   copies of the ignored files `.worktreeinclude` lists, like your `.env`. The submodules you have set
   up come along, copied from your clone rather than downloaded again.
-- **Organize.** Rename one along with its folder (typing you never saved moves too), give it a color its chip and picker row wear,
+- **Organize.** Rename one along with its folder (typing you never saved and the commit message you were writing move too), give it a color its chip and picker row wear,
   lock it, and remove or prune it when the work is merged. Deleting one names what goes with it,
   typing you never saved included, and
   keeps commits that are on no branch.
@@ -232,6 +232,8 @@ reading.
   to dock it). Hover the dots for a count ("2 agents working, 1 waiting for you"), and past six
   panes they turn into a count per state. Zoomed to one pane (`⇧⌘↵`), going to another session keeps
   it zoomed.
+- Closing an idle terminal asks nothing, and its notice offers **Undo** for a few seconds: the
+  same shell comes back in its place, with its name and history. Only the last one is kept.
 - Toggling the left or right sidebar (`⌘B` / `⌥⌘B`) while the terminal is maximized opens the
   sidebar beside the full-height terminal; focusing the code view or opening a file or diff tab
   exits maximize.

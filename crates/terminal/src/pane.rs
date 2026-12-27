@@ -475,7 +475,7 @@ impl TerminalPane {
         self.focused && self.window_active
     }
 
-    fn mark_dirty(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn mark_dirty(&mut self, cx: &mut Context<Self>) {
         self.last_output = Instant::now();
         if !self.dirty {
             self.dirty = true;

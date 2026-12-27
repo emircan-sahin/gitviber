@@ -840,6 +840,18 @@ fn publish_button(
 #[cfg(test)]
 mod tests {
     use super::entry_tip;
+    use gpui_kit::component::{Disableable as _, Selectable as _, button::Button};
+
+    /// Popovers and menus open on the mouse down, so their buttons hear no click: a screen
+    /// reader was only offered to focus them.
+    #[test]
+    fn a_button_that_opens_something_can_be_pressed() {
+        let button = || Button::new("trigger").label("Project");
+        assert!(!button().pressable(), "nothing to press");
+        // What every popover and menu does to the button it opens from.
+        assert!(button().open(false).pressable());
+        assert!(!button().open(false).disabled(true).pressable());
+    }
 
     #[test]
     fn a_history_entry_says_how_far_it_goes_and_where_it_lands() {

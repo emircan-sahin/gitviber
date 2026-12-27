@@ -127,6 +127,7 @@ impl Render for BranchChip {
             .small()
             // Read in full when the chip cuts it.
             .tooltip(label.clone())
+            .accessibility_label(format!("Branch {label}"))
             .child(
                 div()
                     .flex()

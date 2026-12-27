@@ -14,6 +14,7 @@ on GitHub are its section below.
 - **Settings backups.** GitViber copies its settings before a new version first runs. Settings → Updates restores them, with Undo.
 - **Restore Last Terminals**, in the terminal's **+** menu and the command palette.
 - **Cancel a dictation** with a tap of right Option. A long one can be undone for a few seconds.
+- **Undo for a closed terminal.** Closing an idle one shows a notice whose Undo brings the same shell back, in its place and with its history.
 
 ### Changed
 
@@ -74,6 +75,15 @@ on GitHub are its section below.
 - **A preview tab you typed in** now stays when you click another file, instead of being replaced.
 - **A dictation waiting to be copied** can be brought back with Undo after Escape or ✕ dismissed it.
 - **A setting that couldn't be written**, on a full disk say, is written by the next save instead of being forgotten.
+- **Notices** end above the status bar instead of covering it.
+- **The restore offer** asks "Restore 9 terminals?" and lists their folders a few to a line, without breaking a name.
+- **Dictating while a notice is up** no longer lays the words over it: the pill keeps to its left.
+- **A switch that is off and unavailable** looks like any off switch, only fainter, instead of a dark dot with no track.
+- **Settings → Notifications** says once that desktop notifications are off, not under five rows.
+- **Voice settings** no longer say Ready after Gemini refused the key: the banner says so until a key works.
+- **A restored tab not opened yet** shows the unsaved dot when typing is kept for it.
+- **Renaming a worktree** with its folder keeps the commit message you were writing in it.
+- **VoiceOver and the top bar.** The branch and worktrees buttons have names, and buttons that open a popover or menu can be pressed, not only focused.
 
 ## [0.1.40] - 2026-12-26
 

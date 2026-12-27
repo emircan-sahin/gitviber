@@ -43,6 +43,7 @@ use gitviber_ui::{ActiveAppTheme as _, AppTheme, Settings};
 
 mod agents_menu;
 mod attention;
+mod closed;
 mod popout;
 mod reorder;
 mod resume;
@@ -104,6 +105,7 @@ struct StripLook {
 }
 
 /// A tab: one or more panes, split right and down.
+#[derive(Clone)]
 struct Group {
     id: u64,
     /// The user's name for the tab, over the folder's.
@@ -257,6 +259,8 @@ pub struct TerminalPanel {
     /// a newly split pane's header under the pointer doesn't rename it.
     last_header_click: Option<PaneId>,
     killing: bool,
+    /// The idle terminal closed last, while its notice offers it back.
+    closed: Option<closed::Closed>,
     focus: FocusHandle,
     /// The tab strip, reached by keyboard only (a click goes into the terminal).
     strip_focus: FocusHandle,
@@ -866,6 +870,7 @@ impl TerminalPanel {
             active_drag: None,
             last_header_click: None,
             killing: false,
+            closed: None,
             focus: cx.focus_handle(),
             strip_focus: cx.focus_handle().tab_stop(true),
             strip_scroll: ScrollHandle::new(),
@@ -2092,16 +2097,31 @@ impl TerminalPanel {
 
     /// Closes `id`: its shell goes, and the memory with it.
     fn close_pane(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(slot) = self.panes.remove(&id) else {
-            return;
-        };
+        match self.take_pane(id, window, cx) {
+            Some(slot) => Self::end_pane(slot, cx),
+            // Its shell ended while it was kept for Undo: nothing to bring back.
+            None => self.end_closed_if(id, cx),
+        }
+    }
+
+    fn end_pane(slot: PaneSlot, cx: &mut Context<Self>) {
+        slot.view.update(cx, |p, _| p.session.close());
+        drop(slot);
+        Self::release_memory_soon(cx);
+    }
+
+    /// Takes `id` out of its tab, its shell still running: what's shown moves on as for a close.
+    fn take_pane(
+        &mut self,
+        id: PaneId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<PaneSlot> {
+        let slot = self.panes.remove(&id)?;
         self.swipe.reset();
         let had_focus = window.focused(cx).is_some();
         // What goes with the pane: keys in any of it move on once the close is done.
         let mut going = vec![slot.view.read(cx).focus_handle(cx)];
-        slot.view.update(cx, |p, _| p.session.close());
-        drop(slot);
-        Self::release_memory_soon(cx);
         if let Some(f) = self.find.as_ref().filter(|f| f.pane == Some(id)) {
             going.push(f.input.focus_handle(cx));
             self.close_find_bar(cx);
@@ -2190,6 +2210,7 @@ impl TerminalPanel {
             }
         });
         cx.notify();
+        Some(slot)
     }
 
     /// Once the closed terminal's reader thread has let go of it (its next read at the latest).
@@ -2224,8 +2245,13 @@ impl TerminalPanel {
             })
             .count();
         if busy == 0 {
-            for id in ids {
-                self.close_pane(id, window, cx);
+            // One terminal can be taken back; several at once were meant.
+            if let [id] = ids[..] {
+                self.close_keeping(id, window, cx);
+            } else {
+                for id in ids {
+                    self.close_pane(id, window, cx);
+                }
             }
             return;
         }
@@ -2324,6 +2350,7 @@ impl TerminalPanel {
 
     /// Ends every terminal: the workspace closed.
     pub fn close_all(&mut self, cx: &mut Context<Self>) {
+        self.end_closed(cx);
         for (_, slot) in self.panes.drain() {
             slot.view.update(cx, |p, _| p.session.close());
         }

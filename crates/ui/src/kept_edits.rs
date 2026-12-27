@@ -7,6 +7,8 @@
 
 use gpui_kit::{App, Global};
 
+use crate::workspace::Selection;
+
 /// One editor's store.
 #[derive(Clone, Copy)]
 pub struct Store {
@@ -22,6 +24,40 @@ pub struct Store {
 struct Stores(Vec<Store>);
 
 impl Global for Stores {}
+
+/// Takes what else is kept by folder, like a commit message's draft, from a folder to where it
+/// is now.
+pub type Mover = fn(from: &str, to: &str, cx: &mut App);
+
+#[derive(Default)]
+struct Movers(Vec<Mover>);
+
+impl Global for Movers {}
+
+pub fn register_mover(cx: &mut App, mover: Mover) {
+    cx.default_global::<Movers>().0.push(mover);
+}
+
+/// Whether an editor keeps typing for a tab of the project at `root` that shows `selection`.
+pub type Holds = fn(root: &str, selection: &Selection, cx: &mut App) -> bool;
+
+#[derive(Default)]
+struct Holders(Vec<Holds>);
+
+impl Global for Holders {}
+
+pub fn register_holds(cx: &mut App, holds: Holds) {
+    cx.default_global::<Holders>().0.push(holds);
+}
+
+/// Whether a tab not built yet (restored, or let go) has typing kept for it, which its view
+/// will start from.
+pub fn holds(root: &str, selection: &Selection, cx: &mut App) -> bool {
+    let all = cx
+        .try_global::<Holders>()
+        .map_or_else(Vec::new, |h| h.0.clone());
+    all.iter().any(|holds| holds(root, selection, cx))
+}
 
 /// The folders removed or moved away this run, in the order they went.
 #[derive(Default)]
@@ -92,6 +128,12 @@ pub fn move_under(from: &str, to: &str, cx: &mut App) {
                 (store.rename)((&folder, &file), (&new_folder, &new_file), cx);
             }
         }
+    }
+    let movers = cx
+        .try_global::<Movers>()
+        .map_or_else(Vec::new, |m| m.0.clone());
+    for mover in movers {
+        mover(from, to, cx);
     }
     cx.default_global::<Gone>().0.push(from.to_string());
 }

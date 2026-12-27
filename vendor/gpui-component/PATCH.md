@@ -44,7 +44,10 @@ size table once beats setting a size at ~360 call sites.
   icon-only button is named by its tooltip's text and its tooltip keys (upstream: no name,
   VoiceOver said "button");
   `menu/menu_item.rs` + `menu/popup_menu.rs`, an item with a check mark is a
-  `MenuItemCheckBox`, toggled on (upstream: a plain item, the check mark unsaid).
+  `MenuItemCheckBox`, toggled on (upstream: a plain item, the check mark unsaid);
+  `button/button.rs`, a button a popover or menu opens from (`Selectable::open` was called on
+  it) takes a click that does nothing, so it offers a press, which GPUI makes of a mouse down
+  and up that the popover hears (`pressable`; upstream: it could only be focused).
 
 - The old app's overlay look. `menu/menu_item.rs` + `menu/popup_menu.rs`: a highlighted menu
   row is solid primary with primary-foreground ink, its icons, check mark and shortcut too;

@@ -486,8 +486,13 @@ fn shell_dirs(core: &Core, shells: Vec<(PaneId, u32)>) -> Vec<(PaneId, u32, Path
         .collect()
 }
 
-/// The offer's wording: "Restore 3 terminals from last session and resume 1 agent?", and the
-/// folders they were in.
+/// The folders the offer names; the rest are counted.
+const OFFER_NAMES: usize = 4;
+/// The characters a line of them holds, so the notice never breaks a name in two.
+const OFFER_LINE: usize = 30;
+
+/// The offer's wording: "Restore 3 terminals?", then "Resumes 1 agent" and the folders they were
+/// in.
 fn offer_text(saved: &SavedSet, mode: ResumeMode) -> (String, String) {
     let panes: Vec<&SavedPane> = saved.groups.iter().flat_map(|g| &g.panes).collect();
     let agents = panes
@@ -506,11 +511,6 @@ fn offer_text(saved: &SavedSet, mode: ResumeMode) -> (String, String) {
             format!("{n} {w}s")
         }
     };
-    let resume = if agents > 0 && mode != ResumeMode::Off {
-        format!(" and resume {}", plural(agents, "agent"))
-    } else {
-        String::new()
-    };
     let mut folders: Vec<String> = vec![];
     for p in &panes {
         let name = folder_name(Path::new(&p.cwd));
@@ -519,13 +519,50 @@ fn offer_text(saved: &SavedSet, mode: ResumeMode) -> (String, String) {
             folders.push(name);
         }
     }
+    let mut about = name_lines(&folders);
+    if agents > 0 && mode != ResumeMode::Off {
+        about = format!("Resumes {}\n{about}", plural(agents, "agent"));
+    }
     (
-        format!(
-            "Restore {} from last session{resume}?",
-            plural(panes.len(), "terminal")
-        ),
-        folders.join(", "),
+        format!("Restore {}?", plural(panes.len(), "terminal")),
+        about,
     )
+}
+
+/// `names` a few to a line, a name never split (one too long for a line ends in "…"), and
+/// past `OFFER_NAMES` of them "and 2 more".
+fn name_lines(names: &[String]) -> String {
+    let mut lines: Vec<String> = vec![];
+    let mut add = |word: String, between: &str| match lines.last_mut() {
+        Some(line) if line.chars().count() + between.len() + word.chars().count() <= OFFER_LINE => {
+            line.push_str(between);
+            line.push_str(&word);
+        }
+        Some(line) => {
+            line.push_str(between.trim_end());
+            lines.push(word);
+        }
+        None => lines.push(word),
+    };
+    // One more name takes no more room than "and 1 more".
+    let shown = if names.len() > OFFER_NAMES + 1 {
+        OFFER_NAMES
+    } else {
+        names.len()
+    };
+    for name in &names[..shown] {
+        let name = if name.chars().count() > OFFER_LINE {
+            let kept: String = name.chars().take(OFFER_LINE - 1).collect();
+            format!("{kept}…")
+        } else {
+            name.clone()
+        };
+        add(name, ", ");
+    }
+    if shown < names.len() {
+        add(format!("and {} more", names.len() - shown), " ");
+    }
+    lines.join("\n")
 }
 
 fn resume_mode(cx: &App) -> ResumeMode {
@@ -783,6 +820,8 @@ impl TerminalPanel {
     }
 
     pub(super) fn save_at_quit(&mut self, cx: &mut Context<Self>) {
+        // Never kept past a quit: what was closed stays closed.
+        self.end_closed(cx);
         let ids: Vec<(PaneId, u32)> = self
             .panes
             .iter()
@@ -1415,13 +1454,31 @@ mod tests {
         assert_eq!(
             offer_text(&set, ResumeMode::Type),
             (
-                "Restore 3 terminals from last session and resume 1 agent?".into(),
-                format!("{here}, api")
+                "Restore 3 terminals?".into(),
+                format!("Resumes 1 agent\n{here}, api")
             )
         );
+        assert_eq!(offer_text(&set, ResumeMode::Off).1, format!("{here}, api"));
+    }
+
+    #[test]
+    fn the_offer_never_breaks_a_name_and_counts_the_rest() {
+        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         assert_eq!(
-            offer_text(&set, ResumeMode::Off).0,
-            "Restore 3 terminals from last session?"
+            name_lines(&names(&[
+                "a-very-long-project-name-that-should-be-cut",
+                "data-tools",
+                "rust-engine",
+                "project-03",
+                "web-shop",
+                "docs-site",
+            ])),
+            "a-very-long-project-name-that…,\ndata-tools, rust-engine,\nproject-03 and 2 more"
+        );
+        assert_eq!(name_lines(&names(&["web-shop"])), "web-shop");
+        assert_eq!(
+            name_lines(&names(&["a", "b", "c", "d", "e"])),
+            "a, b, c, d, e"
         );
     }
 

@@ -2,7 +2,10 @@
 //! button closes, a drag reorders, the right button has the tab's menu. A tablist for the keys:
 //! one tab stop, the active tab its focused one.
 
+use std::collections::HashSet;
+
 use gitviber_ui::actions::{browser, file, tab};
+use gitviber_ui::kept_edits;
 use gitviber_ui::state::SplitAxis;
 use gitviber_ui::widgets::{
     DragOutsideMode, FileIcon, auto_scroll_strip, drag_chip, insert_index, pointer_on_right,
@@ -295,6 +298,27 @@ fn tab_menu(
         )
 }
 
+/// The tabs not built yet (restored, or let go) that have typing kept, dotted as any unsaved
+/// one is: their views start from it.
+fn kept_unbuilt(workspace: &Entity<Workspace>, cx: &mut App) -> HashSet<SharedString> {
+    let ws = workspace.read(cx);
+    let Some(project) = ws.project() else {
+        return HashSet::new();
+    };
+    let root = project.read(cx).root().to_string_lossy().into_owned();
+    let unbuilt: Vec<(SharedString, Selection)> = [ws.tabs(), ws.secondary_tabs()]
+        .iter()
+        .flat_map(|tabs| tabs.tabs())
+        .filter(|e| e.item.handle().is_none())
+        .filter_map(|e| Some((e.key.clone(), e.item.selection()?.clone())))
+        .collect();
+    unbuilt
+        .into_iter()
+        .filter(|(_, selection)| kept_edits::holds(&root, selection, cx))
+        .map(|(key, _)| key)
+        .collect()
+}
+
 pub fn tab_strip(
     workspace: &Entity<Workspace>,
     keys: &mut StripKeys,
@@ -302,6 +326,7 @@ pub fn tab_strip(
     cx: &mut App,
 ) -> AnyElement {
     let t = cx.app_theme().clone();
+    let kept = kept_unbuilt(workspace, cx);
     let ws = workspace.read(cx);
     let active = ws.tabs().active_index();
     let shown = visible_tabs(ws, cx);
@@ -329,7 +354,7 @@ pub fn tab_strip(
                 e.item.icon(cx),
                 e.item.tooltip(cx),
                 e.item.closable(cx),
-                e.item.is_dirty(cx),
+                e.item.is_dirty(cx) || kept.contains(&e.key),
                 e.item.selection().cloned(),
             )
         })
@@ -463,6 +488,7 @@ pub fn tab_strip(
                             .text_color(close_color)
                             .child(if dirty {
                                 div()
+                                    .debug_selector(|| "tab-unsaved-dot".into())
                                     .size(px(7.))
                                     .rounded_full()
                                     .bg(t.muted_foreground)
@@ -721,6 +747,7 @@ pub fn secondary_tab_strip(
     cx: &mut App,
 ) -> AnyElement {
     let t = cx.app_theme().clone();
+    let kept = kept_unbuilt(workspace, cx);
     let ws = workspace.read(cx);
     let active = ws.secondary_tabs().active_index();
     let axis = ws.split_axis();
@@ -738,7 +765,7 @@ pub fn secondary_tab_strip(
                 e.item.icon(cx),
                 e.item.tooltip(cx),
                 e.item.closable(cx),
-                e.item.is_dirty(cx),
+                e.item.is_dirty(cx) || kept.contains(&e.key),
                 e.item.selection().cloned(),
             )
         })
@@ -826,6 +853,7 @@ pub fn secondary_tab_strip(
                             .text_color(close_color)
                             .child(if dirty {
                                 div()
+                                    .debug_selector(|| "tab-unsaved-dot".into())
                                     .size(px(7.))
                                     .rounded_full()
                                     .bg(t.muted_foreground)

@@ -1305,7 +1305,6 @@ pub fn notifications(w: &SettingsWindow, cx: &App) -> Page {
     }
     // These only post notifications; a long command also marks its tab, so it stays on.
     let off = !s.notify;
-    const OFF: &str = "Desktop notifications are off.";
     top.push(
         switch(
             "Play sound",
@@ -1314,7 +1313,7 @@ pub fn notifications(w: &SettingsWindow, cx: &App) -> Page {
             |s| s.notify_sound,
             |s, v| s.notify_sound = v,
         )
-        .disabled_because(off, OFF),
+        .disabled(off),
     );
     if IS_MAC && s.notify && s.notify_sound {
         top.push(
@@ -1371,14 +1370,14 @@ pub fn notifications(w: &SettingsWindow, cx: &App) -> Page {
             |s| s.notify_agent_done,
             |s, v| s.notify_agent_done = v,
         )
-        .disabled_because(off, OFF),
+        .disabled(off),
         switch(
             "An agent asks for you",
             "It waits for an answer or a permission before it goes on.",
             |s| s.notify_agent_waiting,
             |s, v| s.notify_agent_waiting = v,
         )
-        .disabled_because(off, OFF),
+        .disabled(off),
         switch(
             "A terminal rings or notifies",
             "Any other program ringing the bell or sending a notification (OSC 9, 777 or 99). An \
@@ -1386,7 +1385,7 @@ pub fn notifications(w: &SettingsWindow, cx: &App) -> Page {
             |s| s.notify_terminal,
             |s, v| s.notify_terminal = v,
         )
-        .disabled_because(off, OFF),
+        .disabled(off),
         switch(
             "A long command finishes",
             format!(
@@ -1416,11 +1415,14 @@ pub fn notifications(w: &SettingsWindow, cx: &App) -> Page {
             |s| s.notify_git,
             |s, v| s.notify_git = v,
         )
-        .disabled_because(off, OFF),
+        .disabled(off),
     );
     Page::new().groups([
         Group::new().items(top),
-        Group::new().title("Notify when").items(when),
+        Group::new()
+            .title("Notify when")
+            .note(off.then_some("Desktop notifications are off."))
+            .items(when),
     ])
 }
 

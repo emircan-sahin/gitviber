@@ -10,8 +10,8 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::{
-    Entity, IntoElement, ParentElement as _, Styled as _, Window, div, prelude::FluentBuilder as _,
-    px, rems,
+    Entity, Global, IntoElement, ParentElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px, rems,
 };
 
 use super::SettingsWindow;
@@ -108,6 +108,66 @@ const LANGUAGES: &[(&str, &str)] = &[
     ("vi-VN", "Vietnamese"),
 ];
 
+/// Whether Gemini refused the key tried last, until one works: kept for the app's run, so the
+/// banner doesn't call the key ready again in a window opened later.
+#[derive(Default)]
+struct KeyRefused(bool);
+
+impl Global for KeyRefused {}
+
+/// What a test of the key said. A request that didn't reach Gemini says nothing about the key.
+pub(super) fn note_key_check(res: &Result<String, String>, cx: &mut gpui_kit::App) {
+    match res {
+        Ok(_) => cx.set_global(KeyRefused(false)),
+        Err(e) if e == gitviber_voice::KEY_REFUSED => cx.set_global(KeyRefused(true)),
+        Err(_) => {}
+    }
+}
+
+fn key_refused(cx: &gpui_kit::App) -> bool {
+    cx.try_global::<KeyRefused>().is_some_and(|k| k.0)
+}
+
+/// What the banner says of dictation: its badge, title and what to do.
+fn banner_words(
+    enabled: bool,
+    has_key: bool,
+    refused: bool,
+    tap: bool,
+) -> (&'static str, &'static str, &'static str) {
+    if !enabled {
+        (
+            "Off",
+            "Voice dictation is off",
+            "Turn it on below to dictate into the text field you're in, or your terminal.",
+        )
+    } else if !has_key {
+        (
+            "Key needed",
+            "Add a Gemini API key to start",
+            "Paste your key below and save it.",
+        )
+    } else if refused {
+        (
+            "Key refused",
+            "Gemini refused your API key",
+            "Paste a working key below and save it.",
+        )
+    } else if tap {
+        (
+            "Ready",
+            "Ready to dictate",
+            "Tap once to start, tap again to insert.",
+        )
+    } else {
+        (
+            "Ready",
+            "Ready to dictate",
+            "Hold your shortcut while speaking, release to insert.",
+        )
+    }
+}
+
 pub fn page(win: &SettingsWindow, cx: &gpui_kit::App) -> Page {
     let has_saved = win.data.voice_has_saved_key;
     let has_env = gitviber_voice::has_env_key();
@@ -119,31 +179,17 @@ pub fn page(win: &SettingsWindow, cx: &gpui_kit::App) -> Page {
     let s = Settings::get(cx).clone();
     let banner = Row::custom(move |_, cx| {
         let t = cx.app_theme().clone();
-        let (dot_color, badge_label, title, subtitle) = if !s.voice_enabled {
-            (
-                t.muted_foreground,
-                "Off",
-                "Voice dictation is off",
-                "Turn it on below to dictate into the text field you're in, or your terminal.",
-            )
+        let refused = key_refused(cx);
+        let tap = s.voice_trigger == VoiceTriggerSetting::TapToToggle;
+        let (badge_label, title, subtitle) = banner_words(s.voice_enabled, has_key, refused, tap);
+        let dot_color = if !s.voice_enabled {
+            t.muted_foreground
         } else if !has_key {
-            (
-                t.modified,
-                "Key needed",
-                "Add a Gemini API key to start",
-                "Paste your key below and save it.",
-            )
+            t.modified
+        } else if refused {
+            t.destructive
         } else {
-            (
-                t.added,
-                "Ready",
-                "Ready to dictate",
-                if s.voice_trigger == VoiceTriggerSetting::TapToToggle {
-                    "Tap once to start, tap again to insert."
-                } else {
-                    "Hold your shortcut while speaking, release to insert."
-                },
-            )
+            t.added
         };
         let key_chip = match (IS_MAC, s.voice_modifier) {
             (true, key) => modifier_label(key).unwrap_or("Manual"),
@@ -327,6 +373,8 @@ pub fn page(win: &SettingsWindow, cx: &gpui_kit::App) -> Page {
                                 .on_click(move |_, w, cx| {
                                     match gitviber_voice::clear_api_key(&store::config_dir()) {
                                         Ok(()) => {
+                                            // No key, so none refused.
+                                            cx.set_global(KeyRefused(false));
                                             input_clear.update(cx, |i, cx| {
                                                 i.set_value("", w, cx);
                                                 i.set_placeholder(key_placeholder(false), w, cx);
@@ -551,5 +599,25 @@ fn save_key_and_clear(
                 cx.notify();
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui_kit::test]
+    fn a_refused_key_is_said_until_one_works(cx: &mut gpui_kit::TestAppContext) {
+        cx.update(|cx| {
+            let said = |cx: &gpui_kit::App| banner_words(true, true, key_refused(cx), true).0;
+            assert_eq!(said(cx), "Ready");
+            note_key_check(&Err(gitviber_voice::KEY_REFUSED.into()), cx);
+            assert_eq!(said(cx), "Key refused");
+            // Not reaching Gemini says nothing about the key.
+            note_key_check(&Err("Could not reach Gemini API: timed out".into()), cx);
+            assert_eq!(said(cx), "Key refused");
+            note_key_check(&Ok("Gemini API key verified.".into()), cx);
+            assert_eq!(said(cx), "Ready");
+        });
     }
 }
