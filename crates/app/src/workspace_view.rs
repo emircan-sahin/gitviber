@@ -29,7 +29,7 @@ use gpui_kit::component::{Sizable as _, WindowExt as _};
 use gpui_kit::{
     AnyElement, AnyView, AnyWindowHandle, App, AppContext as _, Axis, Context, DispatchPhase,
     DragMoveEvent, Empty, Entity, ExternalPaths, FocusHandle, Global, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ModifiersChangedEvent, MouseButton, MouseMoveEvent, MouseUpEvent,
+    IntoElement, KeyDownEvent, ModifiersChangedEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement as _, PathPromptOptions, PinchEvent, Render, ScrollHandle,
     StatefulInteractiveElement as _, StyleRefinement, Styled as _, Subscription, Task, WeakEntity,
     Window, canvas, div, prelude::*, px, size,
@@ -50,8 +50,9 @@ use crate::welcome;
 
 pub const DEFAULT_SIZE: (f32, f32) = (1480., 920.);
 pub const MIN_SIZE: (f32, f32) = (900., 560.);
-/// A sidebar, for what shows while the pointer is over it.
-const SIDE_GROUP: &str = "side-panel";
+/// The right sidebar, at scale 1, from which its header has room for Collapse folders beside its
+/// tabs, neither cut short.
+const COLLAPSE_FROM: f32 = 224.;
 
 /// The drags of the panels' edges, drawn as nothing: the panel itself follows the pointer. A
 /// sidebar's keeps the width it had when the drag began, which it reopens at after a drag closed it.
@@ -748,6 +749,7 @@ impl WorkspaceView {
     fn side_header(
         &mut self,
         slot: Slot,
+        width: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -818,9 +820,11 @@ impl WorkspaceView {
             } else {
                 div()
                     .id(spec.id)
+                    .debug_selector(move || format!("header-tab-{id}"))
                     .pressable(cx)
                     .flex()
-                    .flex_none()
+                    // Cut short with an ellipsis before the header's buttons are.
+                    .min_w_0()
                     .items_center()
                     .gap(px(6.))
                     .h(t.scaled(24.))
@@ -834,7 +838,7 @@ impl WorkspaceView {
                     .when(!is_active, |d| {
                         d.hover(|s| s.bg(t.hover).text_color(t.foreground))
                     })
-                    .child(spec.title.clone())
+                    .child(div().min_w_0().truncate().child(spec.title.clone()))
                     .when_some(badge, |d, badge| {
                         d.child(CountBadge::new(badge).active(is_active))
                     })
@@ -868,7 +872,7 @@ impl WorkspaceView {
             .justify_between()
             .h(t.scaled(if is_left { 30. } else { 40. }))
             .overflow_hidden()
-            .px(px(if is_left { 5. } else { 8. }))
+            .px(px(if is_left { 5. } else { 6. }))
             .border_b_1()
             .border_color(t.border)
             .child(
@@ -885,11 +889,13 @@ impl WorkspaceView {
                     .children(tabs),
             )
             .when(active == Some(gitviber_files::explorer::PANEL_ID), |d| {
-                d.children(self.filter_button(cx))
+                d.children(self.collapse_button(width, cx))
+                    .children(self.filter_button(cx))
             })
             .when(!is_left, |d| {
                 d.child(
                     gpui_kit::component::button::Button::new(("hide-slot", slot as usize))
+                        .debug_selector(|| "hide-slot".into())
                         .ghost()
                         .xsmall()
                         .icon(close_icon)
@@ -902,17 +908,23 @@ impl WorkspaceView {
             .into_any_element()
     }
 
+    /// The explorer's panel, once built.
+    fn explorer(&self, cx: &App) -> Option<Entity<gitviber_files::explorer::ExplorerPanel>> {
+        let ws = self.workspace.read(cx);
+        let panel = ws.built_panel(gitviber_files::explorer::PANEL_ID)?;
+        panel.view().downcast().ok()
+    }
+
     /// The explorer's Filter (⌘F in the tree), in the header so it's always in sight, marked
     /// while the tree is filtered.
     fn filter_button(&self, cx: &App) -> Option<AnyElement> {
-        use gitviber_files::explorer::{ExplorerPanel, PANEL_ID};
         use gitviber_ui::widgets::Toggle as _;
         use gpui_kit::component::button::Button;
-        let explorer = self.workspace.read(cx).built_panel(PANEL_ID)?;
-        let explorer = explorer.view().downcast::<ExplorerPanel>().ok()?;
+        let explorer = self.explorer(cx)?;
         let on = explorer.read(cx).filtering();
         let find = gitviber_ui::widgets::command_kbd("editor.find", cx);
         let button = Button::new("explorer-filter")
+            .debug_selector(|| "explorer-filter".into())
             .ghost()
             .xsmall()
             .icon(gpui_kit::assets::IconName::ListFilter)
@@ -925,51 +937,24 @@ impl WorkspaceView {
         Some(button.into_any_element())
     }
 
-    /// The explorer's Collapse folders, over the tree's top right while the pointer is over the
-    /// panel: in the header it squeezed the tabs.
-    fn explorer_buttons(&self, cx: &App) -> AnyElement {
-        use gitviber_files::explorer::{ExplorerPanel, PANEL_ID};
+    /// The explorer's Collapse folders, while a folder is open: left of Filter, and the first to
+    /// go in a header too narrow for it.
+    fn collapse_button(&self, width: f32, cx: &App) -> Option<AnyElement> {
         use gpui_kit::component::button::Button;
-        let collapse_ws = self.workspace.downgrade();
-        let panel = |ws: &WeakEntity<Workspace>, cx: &App| {
-            ws.upgrade()
-                .and_then(|ws| ws.read(cx).built_panel(PANEL_ID).cloned())
-        };
-        let t = cx.app_theme();
-        div()
-            .absolute()
-            .top_1()
-            .right_2()
-            .flex()
-            .items_center()
-            .gap_px()
-            .p_px()
-            .rounded(px(4.))
-            .border_1()
-            .border_color(t.border)
-            .bg(t.chrome(t.panel))
-            .invisible()
-            .group_hover(SIDE_GROUP, |s| s.visible())
-            // Over the tree's rows: a click here is the buttons' alone. Not occluded, which would
-            // end the panel's hover and hide them.
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-            .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                Button::new("explorer-collapse")
-                    .ghost()
-                    .xsmall()
-                    .icon(gpui_kit::assets::IconName::ChevronsDownUp)
-                    .tooltip("Collapse folders")
-                    .on_click(move |_, _, cx| {
-                        let explorer = panel(&collapse_ws, cx)
-                            .and_then(|p| p.view().downcast::<ExplorerPanel>().ok());
-                        if let Some(e) = explorer {
-                            e.update(cx, |e, cx| e.collapse_all(cx));
-                        }
-                    }),
-            )
-            .into_any_element()
+        let explorer = self.explorer(cx)?;
+        if width < f32::from(cx.app_theme().scaled(COLLAPSE_FROM))
+            || !explorer.read(cx).can_collapse()
+        {
+            return None;
+        }
+        let button = Button::new("explorer-collapse")
+            .debug_selector(|| "explorer-collapse".into())
+            .ghost()
+            .xsmall()
+            .icon(gpui_kit::assets::IconName::ChevronsDownUp)
+            .tooltip("Collapse folders")
+            .on_click(move |_, _, cx| explorer.update(cx, |e, cx| e.collapse_all(cx)));
+        Some(button.into_any_element())
     }
 
     fn side(
@@ -982,9 +967,8 @@ impl WorkspaceView {
         let sessions_mode = slot == Slot::Left
             && self.effective_left_mode(cx) == gitviber_ui::state::LeftSidebarMode::Sessions;
         let switcher = (slot == Slot::Left).then(|| self.left_mode_switcher(cx));
-        let header = (!sessions_mode).then(|| self.side_header(slot, window, cx));
+        let header = (!sessions_mode).then(|| self.side_header(slot, width, window, cx));
         let active = self.workspace.read(cx).active_panel(slot, cx);
-        let explorer = active == Some(gitviber_files::explorer::PANEL_ID);
         let project = self.workspace.read(cx).project().cloned();
         // The left side is git's when in Git mode: a plain folder gets `git init` there.
         let folder = project
@@ -1052,7 +1036,6 @@ impl WorkspaceView {
             })
             .debug_selector(move || format!("{slot:?}-panel"))
             .track_focus(&focus)
-            .group(SIDE_GROUP)
             .relative()
             .flex()
             .flex_col()
@@ -1079,7 +1062,6 @@ impl WorkspaceView {
                             .when(waiting, |d| d.child(PanelSkeleton::new()))
                             .children(folder.map(|p| gitviber_refs::folder::empty_state(&p, cx)))
                             .children(failed)
-                            .when(explorer, |d| d.child(self.explorer_buttons(cx)))
                     }),
             )
             .child(handle)
@@ -1822,6 +1804,8 @@ impl Render for WorkspaceView {
                 .id("body")
                 .flex()
                 .flex_1()
+                // Beside the rail it would else grow to what's in it, past the window's edge.
+                .min_w_0()
                 .min_h_0()
                 .on_drag_move(cx.listener(|this, e: &DragMoveEvent<ResizeLeft>, _, cx| {
                     let want = f32::from(e.event.position.x - e.bounds.left());
@@ -2923,7 +2907,8 @@ mod tests {
         use super::super::*;
         use super::Tab;
         use crate::layout::{LEFT, RIGHT};
-        use gitviber_ui::workspace::Part;
+        use gitviber_ui::workspace::{Part, TabItem};
+        use gpui_kit::SharedString;
 
         const START: (f32, f32) = DEFAULT_SIZE;
         const L: usize = 0;
@@ -3530,6 +3515,141 @@ mod tests {
             }
             assert!(super::wheel(&tabs, 600., cx) > 0.);
             assert!(shown(0));
+        }
+
+        /// A tab whose content can't get narrower, drawn every frame as an edited file is.
+        struct Wide(FocusHandle);
+
+        impl Render for Wide {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .flex()
+                    .track_focus(&self.0)
+                    .child(div().flex_none().w(px(700.)).h(px(10.)))
+            }
+        }
+
+        impl TabItem for Wide {
+            fn tab_title(&self, _: &App) -> SharedString {
+                "wide".into()
+            }
+            fn cacheable(&self, _: &App) -> bool {
+                false
+            }
+        }
+
+        /// Beside the rail, what's in the center squeezes there: it never pushes the Explorer
+        /// past the window's edge.
+        #[gpui_kit::test]
+        fn a_wide_tab_never_pushes_the_explorer_past_the_window(cx: &mut TestAppContext) {
+            let project = setup("wide-tab", cx);
+            cx.update(|cx| Settings::update(cx, |s| s.sidebar_projects = true));
+            let cx = &mut launch(Some(project), MIN_SIZE, cx);
+            let ws = workspace(cx);
+            cx.update(|window, cx| {
+                ws.update(cx, |ws, cx| {
+                    ws.open_tab(
+                        "wide",
+                        false,
+                        |_, cx| cx.new(|cx| Wide(cx.focus_handle())),
+                        window,
+                        cx,
+                    )
+                });
+            });
+            draw(cx);
+            let right = bounds(cx, R).expect("shown").right();
+            assert!(right <= px(MIN_SIZE.0), "ends at {right}");
+        }
+
+        /// The Explorer's header keeps every button whole and clear of its tabs at any width it's
+        /// drawn at; Collapse folders is there only while a folder is open.
+        #[gpui_kit::test]
+        fn the_explorer_header_keeps_its_buttons_whole(cx: &mut TestAppContext) {
+            let project = setup("explorer-header", cx);
+            std::fs::create_dir_all(project.join("src")).unwrap();
+            std::fs::write(project.join("src/a.rs"), "a\n").unwrap();
+            let init = std::process::Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(&project)
+                .output()
+                .unwrap();
+            assert!(init.status.success());
+            cx.update(|cx| {
+                gitviber_ui::install_core(cx);
+                gitviber_files::init(cx);
+                Settings::update(cx, |s| s.sidebar_projects = true);
+            });
+            let cx = &mut launch(Some(project), START, cx);
+            draw(cx);
+            assert!(cx.debug_bounds("explorer-filter").is_some());
+            assert!(cx.debug_bounds("explorer-collapse").is_none(), "all closed");
+            let ws = workspace(cx);
+            let explorer = ws
+                .read_with(cx, |ws, _| {
+                    ws.built_panel(gitviber_files::explorer::PANEL_ID).cloned()
+                })
+                .unwrap()
+                .view()
+                .downcast::<gitviber_files::explorer::ExplorerPanel>()
+                .unwrap();
+            cx.update(|window, cx| {
+                explorer.update(cx, |e, cx| e.reveal("src/a.rs", false, window, cx))
+            });
+            draw(cx);
+            // The tabs' own widths, at scale 1: what they're drawn at wherever nothing cuts them.
+            let mut whole = None;
+            for (size, scale, narrowest) in [
+                (START, 1., false),
+                (START, 1.5, false),
+                (START, 1., true),
+                (MIN_SIZE, 1., true),
+                (START, 1.5, true),
+                (MIN_SIZE, 1.5, true),
+            ] {
+                resize(cx, size);
+                cx.update(|window, cx| {
+                    Settings::update(cx, |s| s.ui_scale = scale);
+                    gitviber_ui::theme::refresh(cx);
+                    window.set_rem_size(px(16. * scale));
+                    window.refresh();
+                });
+                draw(cx);
+                if narrowest {
+                    // Past its narrowest, short of closing it.
+                    let x = size.0 - RIGHT.min * scale * 0.7;
+                    drag(cx, R, &[(x - 1., 300.), (x, 300.)]);
+                }
+                let at = format!("{size:?} {scale}: {:?}", drawn(cx)[R]);
+                let panel = bounds(cx, R).expect("shown");
+                assert!(panel.right() <= px(size.0), "{at}");
+                let collapses = !narrowest;
+                assert_eq!(
+                    cx.debug_bounds("explorer-collapse").is_some(),
+                    collapses,
+                    "{at}"
+                );
+                let mut ids = vec!["header-tab-explorer", "header-tab-search"];
+                ids.extend(collapses.then_some("explorer-collapse"));
+                ids.extend(["explorer-filter", "hide-slot"]);
+                let mut from = panel.left();
+                for id in ids {
+                    let b = cx.debug_bounds(id).expect(id);
+                    assert!(b.left() >= from, "{id} over the one before, {at}");
+                    assert!(b.size.width >= px(16.), "{id}, {at}");
+                    from = b.right();
+                }
+                assert!(from <= panel.right(), "{at}");
+                let tabs = ["header-tab-explorer", "header-tab-search"]
+                    .map(|id| cx.debug_bounds(id).expect(id).size.width);
+                if scale == 1. {
+                    assert_eq!(tabs, *whole.get_or_insert(tabs), "cut short, {at}");
+                }
+            }
+            cx.update(|_, cx| explorer.update(cx, |e, cx| e.collapse_all(cx)));
+            resize(cx, START);
+            draw(cx);
+            assert!(cx.debug_bounds("explorer-collapse").is_none());
         }
 
         /// A restored tab that wasn't opened yet shows its dot: typing is kept for it.

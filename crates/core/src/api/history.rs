@@ -1,4 +1,5 @@
 use crate::journal::{Action, Mode};
+use crate::order::sort_files;
 use crate::state::{short, Core, Res};
 use crate::{fs, git, network, rewrite};
 use std::path::Path;
@@ -61,16 +62,28 @@ pub fn reflog(core: &Core, limit: u32) -> Res<Vec<git::ReflogEntry>> {
 
 /// The working tree against commit `sha` itself, no merge base: History's Compare with Working Tree.
 pub fn compare_worktree(core: &Core, sha: String) -> Res<git::BranchReview> {
-    core.in_repo(move |r| git::worktree_review(r, &sha))
+    core.in_repo(move |r| {
+        let mut review = git::worktree_review(r, &sha)?;
+        sort_files(&mut review.files);
+        Ok(review)
+    })
 }
 
 pub fn compare_files(core: &Core, with: String) -> Res<git::CompareFiles> {
-    core.in_repo(move |r| git::compare_files(r, &with))
+    core.in_repo(move |r| {
+        let mut compared = git::compare_files(r, &with)?;
+        sort_files(&mut compared.files);
+        Ok(compared)
+    })
 }
 
 /// Two points of history compared (Compare screen): `merge_base` for what a pull request shows.
 pub fn compare(core: &Core, base: String, head: String, merge_base: bool) -> Res<git::Comparison> {
-    core.read_repo(move |r| git::compare(r, &base, &head, merge_base))
+    core.read_repo(move |r| {
+        let mut compared = git::compare(r, &base, &head, merge_base)?;
+        sort_files(&mut compared.files);
+        Ok(compared)
+    })
 }
 
 /// The commits `head` has that `base` doesn't, newest first (both commit ids).
@@ -103,12 +116,20 @@ pub fn known_commits(core: &Core, shas: Vec<String>) -> Res<Vec<Option<String>>>
 }
 
 pub fn commit_files(core: &Core, sha: String) -> Res<Vec<git::FileChange>> {
-    core.in_repo(move |r| git::commit_files(r, &sha))
+    core.in_repo(move |r| {
+        let mut files = git::commit_files(r, &sha)?;
+        sort_files(&mut files);
+        Ok(files)
+    })
 }
 
 /// What a run of a PR's commits changed together: from the first one's parent to the last.
 pub fn range_files(core: &Core, from: String, to: String) -> Res<Vec<git::FileChange>> {
-    core.in_repo(move |r| git::range_files(r, &from, &to))
+    core.in_repo(move |r| {
+        let mut files = git::range_files(r, &from, &to)?;
+        sort_files(&mut files);
+        Ok(files)
+    })
 }
 
 pub fn blame(core: &Core, path: String) -> Res<git::Blame> {
@@ -249,4 +270,76 @@ pub fn create_branch_at(core: &Core, name: String, sha: String) -> Res<()> {
     core.journaled(Action::new(label, Mode::Keep), move |r| {
         git::create_branch_at(r, &name, &sha)
     })
+}
+
+#[cfg(test)]
+mod order_tests {
+    use super::*;
+    use crate::api::{changes, repo, stash};
+    use crate::watch;
+    use std::sync::Arc;
+
+    /// Changed files reach the app as its Explorer lists them, not by git's bytes: folders before
+    /// the files beside them, "file-2" before "file-10". The working tree, a commit, a comparison,
+    /// a branch review and a stash all agree.
+    #[test]
+    fn changed_files_go_in_the_explorers_order() {
+        let dir = std::env::temp_dir().join(format!("gitviber-order-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("big")).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let run = |args: &[&str]| {
+            let done = git::run_text(&dir, args).unwrap();
+            done.trim().to_string()
+        };
+        git::init(&dir).unwrap();
+        run(&["config", "user.name", "t"]);
+        run(&["config", "user.email", "t@example.com"]);
+        run(&["config", "commit.gpgsign", "false"]);
+        run(&["commit", "-q", "--allow-empty", "-m", "base"]);
+        run(&["branch", "start"]);
+        let core = Core::new(Arc::new(|_| {}));
+        let _held = watch::held::hold(&dir);
+        repo::open_repo(&core, dir.to_string_lossy().into_owned()).unwrap();
+
+        let names = [
+            "README.md",
+            "big/file-1.txt",
+            "big/file-10.txt",
+            "big/file-2.txt",
+        ];
+        let want = [
+            "big/file-1.txt",
+            "big/file-2.txt",
+            "big/file-10.txt",
+            "README.md",
+        ];
+        let write = |text: &str| {
+            for name in names {
+                std::fs::write(dir.join(name), text).unwrap();
+            }
+        };
+        let paths =
+            |l: &[git::FileChange]| l.iter().map(|f| f.path.clone()).collect::<Vec<String>>();
+
+        write("one\n");
+        run(&["add", "-A"]);
+        assert_eq!(paths(&changes::status(&core).unwrap().staged), want);
+        run(&["commit", "-q", "-m", "files"]);
+        let (base, head) = (run(&["rev-parse", "start"]), run(&["rev-parse", "HEAD"]));
+        assert_eq!(paths(&commit_files(&core, head.clone()).unwrap()), want);
+        let ranged = range_files(&core, base.clone(), head.clone()).unwrap();
+        assert_eq!(paths(&ranged), want);
+        let compared = compare(&core, base.clone(), head, false).unwrap();
+        assert_eq!(paths(&compared.files), want);
+        write("two\n");
+        assert_eq!(paths(&changes::status(&core).unwrap().unstaged), want);
+        let review = changes::branch_review(&core, "refs/heads/start".into()).unwrap();
+        assert_eq!(paths(&review.files), want);
+        assert_eq!(paths(&compare_worktree(&core, base).unwrap().files), want);
+        run(&["stash", "push", "-q"]);
+        let stashed = stash::stash_files(&core, run(&["rev-parse", "stash@{0}"])).unwrap();
+        assert_eq!(paths(&stashed.files), want);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

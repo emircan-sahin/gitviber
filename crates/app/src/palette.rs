@@ -27,7 +27,7 @@ use gitviber_ui::{ActiveAppTheme, UiState, actions::workbench, store};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
-use gpui_kit::component::dialog::DialogEntrance;
+use gpui_kit::component::dialog::{Cancel, DialogEntrance};
 use gpui_kit::component::{Icon, IndexPath, Sizable as _};
 use gpui_kit::{
     Action, App, AppContext as _, Context, Entity, FocusHandle, FontWeight, Global, HighlightStyle,
@@ -209,7 +209,8 @@ pub struct Palette {
 
 /// A command as the palette lists it: its title alone, as the menus and shortcut lists name it
 /// (the titles are unique and say their area: "Toggle Terminal", "Reload Page"). `search` puts
-/// the category first ("Git Push"), so typing an area still finds its commands.
+/// the category first ("Git Push"), so typing an area still finds its commands; a theme's also
+/// the name of its Settings page.
 struct Listed {
     command: &'static keymap::Command,
     label: SharedString,
@@ -219,11 +220,14 @@ struct Listed {
 impl Listed {
     fn new(command: &'static keymap::Command, workspace: Option<&Workspace>) -> Self {
         let label = command_label(command, workspace);
-        let search = if command.category == Category::General {
+        let mut search = if command.category == Category::General {
             label.to_string()
         } else {
             format!("{} {label}", command.category.label())
         };
+        if command.id.starts_with("view.theme") {
+            search = format!("Appearance {search}");
+        }
         Self {
             command,
             label,
@@ -586,6 +590,11 @@ impl Palette {
         }
         self.rows = match self.mode {
             Mode::Commands | Mode::Files => {
+                // Opened as commands, the ">" since taken out: quick open's list, as ⌘P asks
+                // for it.
+                if self.quick.is_none() {
+                    self.list_files(cx);
+                }
                 self.set_file_rows(&query, false, cx);
                 return;
             }
@@ -1022,6 +1031,12 @@ impl Render for Palette {
             // The palette's own keys switch it over, and the app's other keys stay out.
             .key_context(ROOT_CONTEXT)
             .on_key_down(cx.listener(Self::page))
+            // One Escape closes it, whatever is typed: the list's own would first clear the
+            // box, taking a command search's ">" with it.
+            .capture_action(cx.listener(|_, _: &Cancel, window, cx| {
+                cx.stop_propagation();
+                window.close_dialog(cx);
+            }))
             .map(|mut d| {
                 for c in PANEL_KEYS.iter().filter_map(|id| keymap::command(id)) {
                     d = d.on_boxed_action(&*c.action(), cx.listener(Self::pass_on));
@@ -1571,6 +1586,22 @@ mod tests {
         _ = std::fs::remove_dir_all(&repo);
     }
 
+    /// Opened as commands and the ">" deleted by hand: the files come, as after ⌘P.
+    #[gpui_kit::test]
+    fn deleting_the_prefix_of_a_command_search_lists_the_files(cx: &mut TestAppContext) {
+        let (host, cx) = window("unprefixed", cx);
+        let repo = open_repo("unprefixed", &host, cx);
+        let ws = cx.update(|_, cx| host.read(cx).ws.clone());
+        let palette = cx
+            .update(|window, cx| Palette::show(Mode::Commands, &ws, window, cx))
+            .unwrap();
+        settle(cx);
+        cx.simulate_keystrokes("backspace");
+        settle(cx);
+        assert_eq!(labels(&palette, cx), ["a.rs", "b.md"]);
+        _ = std::fs::remove_dir_all(&repo);
+    }
+
     /// Quick open finding no files in an open repository says why, in git's words (an index
     /// git can't read here; an old git, the launch check's).
     #[gpui_kit::test]
@@ -1587,6 +1618,74 @@ mod tests {
         assert!(shown.starts_with("Could not list files: "), "{shown}");
         assert!(shown.contains("index"), "{shown}");
         _ = std::fs::remove_dir_all(&repo);
+    }
+
+    /// Found by what one would type for it, and picked, it sets what Settings → Appearance does.
+    #[gpui_kit::test]
+    fn the_theme_is_switched_from_the_palette(cx: &mut TestAppContext) {
+        use gitviber_ui::Settings;
+        use gitviber_ui::settings::Appearance;
+        let (host, cx) = window("theme", cx);
+        cx.update(|_, cx| crate::settings_window::install(cx));
+        let ws = cx.update(|_, cx| host.read(cx).ws.clone());
+        let all = ["System", "Light", "Dark"].map(|t| format!("Switch Theme: {t}"));
+        for (query, found) in [
+            ("theme", &all[..]),
+            ("appearance", &all[..]),
+            ("light", &all[1..2]),
+            ("dark", &all[2..]),
+        ] {
+            let palette = cx
+                .update(|window, cx| Palette::show(Mode::Commands, &ws, window, cx))
+                .unwrap();
+            settle(cx);
+            cx.simulate_input(query);
+            settle(cx);
+            let labels = labels(&palette, cx);
+            for label in found {
+                assert!(labels.contains(label), "{query}: {labels:?}");
+            }
+            cx.simulate_keystrokes("escape");
+            settle(cx);
+        }
+        for (query, set) in [
+            ("theme dark", Appearance::Dark),
+            ("theme light", Appearance::Light),
+            ("theme system", Appearance::System),
+        ] {
+            cx.update(|window, cx| Palette::show(Mode::Commands, &ws, window, cx))
+                .unwrap();
+            settle(cx);
+            cx.simulate_input(query);
+            settle(cx);
+            cx.simulate_keystrokes("enter");
+            settle(cx);
+            assert_eq!(cx.update(|_, cx| Settings::get(cx).appearance), set);
+        }
+    }
+
+    /// The footer says "Esc close": one press, whatever is typed, in every mode.
+    #[gpui_kit::test]
+    fn one_escape_closes_it_whatever_is_typed(cx: &mut TestAppContext) {
+        let (host, cx) = window("escape", cx);
+        let ws = cx.update(|_, cx| host.read(cx).ws.clone());
+        for mode in [Mode::Commands, Mode::Files, Mode::Changes, Mode::Projects] {
+            for typed in ["", "set"] {
+                cx.update(|window, cx| Palette::show(mode, &ws, window, cx))
+                    .unwrap();
+                settle(cx);
+                cx.simulate_input(typed);
+                settle(cx);
+                cx.simulate_keystrokes("escape");
+                settle(cx);
+                let (open, back) = cx.update(|window, cx| {
+                    let back = host.read(cx).focus.is_focused(window);
+                    (window.has_active_dialog(cx), back)
+                });
+                assert!(!open, "{mode:?} with {typed:?}");
+                assert!(back, "focus back where it was, {mode:?} with {typed:?}");
+            }
+        }
     }
 
     /// A query only commands that don't apply here match names one, and what it needs: an open
@@ -1847,7 +1946,7 @@ mod tests {
                 keys.push(t.elapsed());
             }
             eprintln!("keys: {keys:?}");
-            cx.simulate_keystrokes("escape escape");
+            cx.simulate_keystrokes("escape");
             settle(cx);
         }
         eprintln!("open: {open:?}");

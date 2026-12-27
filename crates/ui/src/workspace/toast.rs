@@ -1,8 +1,9 @@
 //! A short message in the window's corner: a title, what happened, git's own words folded under
 //! Details, and buttons (Undo, Open Settings).
 //!
-//! When one goes by itself: Info, Success and Warning after a few seconds, the countdown paused
-//! while the pointer is on it or the window is in the background. An error stays until closed,
+//! When one goes by itself: Info, Success and Warning after a few seconds (one with an Undo a
+//! little longer, `UNDO_FOR`), the countdown paused while the pointer is on it or the window is
+//! in the background. An error stays until closed,
 //! and so does a toast whose button is the only way forward (Sign in, Locate…, Retry). One whose
 //! buttons are all optional goes like any success: Undo (`Toast::undo`) is a second chance, Show
 //! Logs (`Toast::extra`) a way to learn more. Every one has a close button in sight.
@@ -22,6 +23,9 @@ use gpui_kit::{
 };
 
 use crate::ActiveAppTheme;
+
+/// How long a notice with an Undo stays: time to see what happened and take it back.
+pub const UNDO_FOR: Duration = Duration::from_secs(8);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ToastKind {
@@ -219,6 +223,7 @@ impl Toast {
             Some(ToastClosed(run)) => note.on_close(move |window, cx| run(window, cx)),
             None => note,
         };
+        let undo = self.action.as_ref().is_some_and(|a| a.label == "Undo");
         let note = match self.action {
             Some(a) => note.action(move |_, _, cx| {
                 let run = a.run.clone();
@@ -233,7 +238,7 @@ impl Toast {
         };
         // After `action`, which keeps any toast with a button up.
         let note = note.autohide(autohide);
-        let note = match self.lasting {
+        let note = match self.lasting.or((autohide && undo).then_some(UNDO_FOR)) {
             Some(time) => note.hide_after(time),
             None => note,
         };
@@ -521,6 +526,29 @@ mod tests {
             .advance_clock(Duration::from_secs(60));
         cx.run_until_parked();
         assert_eq!(shown(cx), 1);
+    }
+
+    #[gpui_kit::test]
+    fn a_notice_with_undo_stays_eight_seconds(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::AppContext as _;
+        use std::time::Duration;
+        crate::test_support::config_dir("toast-undo-time");
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let host = cx.new(|_| Host);
+            gpui_kit::base::Root::new(gpui_kit::AnyView::from(host), window, cx)
+        });
+        cx.update(|window, _| window.activate_window());
+        cx.update(|window, cx| Toast::success("Committed").undo(|_, _| {}).show(window, cx));
+        cx.run_until_parked();
+        let after = |seconds: u64, cx: &mut gpui_kit::VisualTestContext| {
+            cx.background_executor
+                .advance_clock(Duration::from_secs(seconds));
+            cx.run_until_parked();
+            cx.update(|window, cx| window.notifications(cx).len())
+        };
+        assert_eq!(after(7, cx), 1, "still up at 7 s");
+        assert_eq!(after(3, cx), 0);
     }
 
     #[test]

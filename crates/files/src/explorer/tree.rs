@@ -5,6 +5,7 @@
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
+use gitviber_core::order::natural_cmp;
 use gpui_kit::SharedString;
 
 /// A file or folder.
@@ -24,48 +25,6 @@ impl From<gitviber_core::fs::Entry> for Node {
             path: e.path.into(),
             is_dir: e.is_dir,
             ignored: e.ignored,
-        }
-    }
-}
-
-/// Names as a person sorts them: case aside, numbers by value ("file2" before "file10").
-pub fn natural_cmp(mut a: &str, mut b: &str) -> Ordering {
-    loop {
-        match (a.as_bytes().first().copied(), b.as_bytes().first().copied()) {
-            (None, None) => return Ordering::Equal,
-            (None, Some(_)) => return Ordering::Less,
-            (Some(_), None) => return Ordering::Greater,
-            (Some(x), Some(y)) if x.is_ascii_digit() && y.is_ascii_digit() => {
-                let la = a.bytes().take_while(u8::is_ascii_digit).count();
-                let lb = b.bytes().take_while(u8::is_ascii_digit).count();
-                let (na, ra) = a.split_at(la);
-                let (nb, rb) = b.split_at(lb);
-                let (ta, tb) = (na.trim_start_matches('0'), nb.trim_start_matches('0'));
-                let ord = ta.len().cmp(&tb.len()).then_with(|| ta.cmp(tb));
-                if ord != Ordering::Equal {
-                    return ord;
-                }
-                a = ra;
-                b = rb;
-            }
-            (Some(x), Some(y)) if x.is_ascii() && y.is_ascii() => {
-                let ord = x.to_ascii_lowercase().cmp(&y.to_ascii_lowercase());
-                if ord != Ordering::Equal {
-                    return ord;
-                }
-                a = &a[1..];
-                b = &b[1..];
-            }
-            _ => {
-                let x = a.chars().next().unwrap();
-                let y = b.chars().next().unwrap();
-                let ord = x.to_lowercase().cmp(y.to_lowercase());
-                if ord != Ordering::Equal {
-                    return ord;
-                }
-                a = &a[x.len_utf8()..];
-                b = &b[y.len_utf8()..];
-            }
         }
     }
 }

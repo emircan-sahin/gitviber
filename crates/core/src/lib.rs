@@ -33,6 +33,7 @@ mod objc;
 pub mod obsidian;
 pub mod open_in;
 pub mod opened;
+pub mod order;
 pub mod patch;
 pub mod paths;
 pub mod process;

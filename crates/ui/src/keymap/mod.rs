@@ -645,6 +645,10 @@ mod tests {
             "markdown.zoomReset",
             // Reader mode is new here.
             "browser.toggleReader",
+            // Settings → Appearance → Theme from the palette.
+            "view.themeSystem",
+            "view.themeLight",
+            "view.themeDark",
             // ⌃` from Toggle Terminal (TAKEN_BY_FOCUS): a panel's focus key is its own command.
             "terminal.focus",
             // The merge and rebase steps, stashing and the commit options from the keyboard.

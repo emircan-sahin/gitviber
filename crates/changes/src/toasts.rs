@@ -28,7 +28,7 @@ pub(crate) fn with_undo(
     let (Some(id), Some(root)) = (id, root) else {
         return toast;
     };
-    toast.of_project().action("Undo", move |window, cx| {
+    toast.of_project().undo(move |window, cx| {
         if crate::core(cx).repo().ok().as_ref() != Some(&root) {
             let note =
                 Toast::info("It was for the worktree open before this one.").title("Undo not run");

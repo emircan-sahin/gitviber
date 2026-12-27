@@ -821,6 +821,16 @@ impl ExplorerPanel {
         !self.types.is_empty() || self.filter.as_ref().is_some_and(|f| !f.needle.is_empty())
     }
 
+    /// A folder on screen is open: what Collapse folders would close. A filtered tree holds
+    /// its folders open, so there's nothing for it then.
+    pub fn can_collapse(&self) -> bool {
+        !self.filtering()
+            && self
+                .rows
+                .iter()
+                .any(|r| r.node.is_dir && self.tree.is_open(&r.node.path))
+    }
+
     /// The repo's root listed with nothing in it, and no new entry being named there.
     fn shows_empty(&self) -> bool {
         self.root_failed.is_none()
@@ -1516,7 +1526,7 @@ impl ExplorerPanel {
                     let mut toast = discarded(&what, paths.len() > 1);
                     if let Some(id) = entry {
                         let ws = this.workspace.clone();
-                        toast = toast.of_project().action("Undo", move |_, cx| {
+                        toast = toast.of_project().undo(move |_, cx| {
                             let (core, ws, what) = (undo_core.clone(), ws.clone(), what.clone());
                             cx.spawn(async move |cx| {
                                 let undone = cx

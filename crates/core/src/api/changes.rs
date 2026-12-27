@@ -1,4 +1,5 @@
 use crate::journal::{files_label, Action, Mode};
+use crate::order::sort_files;
 use crate::state::{with_index_lock, Core, Res};
 use crate::{git, github, handoff, lines, network, suggest};
 use std::path::Path;
@@ -11,12 +12,19 @@ pub fn status(core: &Core) -> Res<git::RepoStatus> {
                 .and_then(github::github_remote)
                 .map(|g| format!("https://github.com/{}/{}", g.owner, g.name))
         });
+        for list in [&mut st.staged, &mut st.unstaged, &mut st.conflicted] {
+            sort_files(list);
+        }
         Ok(st)
     })
 }
 
 pub fn branch_review(core: &Core, base: String) -> Res<git::BranchReview> {
-    core.in_repo(move |r| git::branch_review(r, &base))
+    core.in_repo(move |r| {
+        let mut review = git::branch_review(r, &base)?;
+        sort_files(&mut review.files);
+        Ok(review)
+    })
 }
 
 pub fn stage(core: &Core, paths: Vec<String>, allow_nested: bool) -> Res<()> {

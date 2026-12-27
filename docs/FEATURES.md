@@ -702,7 +702,8 @@ worktree.
 ## Looks and settings
 
 - **Themes.** Eleven color themes for the whole app, from Nord and Catppuccin to Solarized, a dark
-  and a light one to follow the system, and 24 syntax themes.
+  and a light one to follow the system, and 24 syntax themes. The command palette switches between
+  System, Light and Dark: type "theme".
 - **Type, zoom and scale.** Trackpad pinch-to-zoom works smoothly across GitHub pull request and
   issue views, code/diff views, the terminal, Markdown previews and the workspace. Settings →
   Appearance → Zoom & Text Size puts App zoom, Code & diff size, Terminal size, Reading & Markdown

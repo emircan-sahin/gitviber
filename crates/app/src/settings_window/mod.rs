@@ -184,6 +184,12 @@ impl Global for Open {}
 pub fn install(cx: &mut App) {
     cx.on_action(|_: &workbench::OpenSettings, cx| open(None, cx));
     cx.on_action(|_: &help::Shortcuts, cx| open(Some(Section::Shortcuts), cx));
+    // The palette's theme commands, from any window.
+    let theme =
+        |appearance: Appearance, cx: &mut App| Settings::update(cx, |s| s.appearance = appearance);
+    cx.on_action(move |_: &view::ThemeSystem, cx| theme(Appearance::System, cx));
+    cx.on_action(move |_: &view::ThemeLight, cx| theme(Appearance::Light, cx));
+    cx.on_action(move |_: &view::ThemeDark, cx| theme(Appearance::Dark, cx));
     to_main::install(cx);
 }
 

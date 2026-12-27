@@ -159,7 +159,13 @@ pub fn file_mtimes(core: &Core, paths: Vec<String>) -> Res<Vec<Option<f64>>> {
 
 /// Search in files; a newer search stops this one, which then fails with grep::CANCELLED.
 pub fn search_files(core: &Core, query: grep::Query) -> Res<grep::Found> {
-    core.in_repo(move |r| grep::search(r, &query))
+    core.in_repo(move |r| {
+        let mut found = grep::search(r, &query)?;
+        found
+            .files
+            .sort_by(|a, b| crate::order::path_cmp(&a.path, &b.path));
+        Ok(found)
+    })
 }
 
 /// Stops the running search: its query was cleared, or the view went.

@@ -11,6 +11,7 @@ on GitHub are its section below.
 - **Sessions by project.** The Sessions sidebar groups terminals and agents under their project. Start one in any saved project with **+**, and split, zoom or move a pane from its row.
 - **Status bar.** Your recent projects are a click away on the left. On the right are your computer's CPU and memory and the free space on the project's disk: grey while fine, amber and then red as it gets serious. Hover to see which apps and terminal sessions use the most, and how much CPU goes to the system and other users. Thin lines set the groups apart.
 - **Project rail.** Point at it to see names; the list slides open and shut, and waits while a menu, popover or dialog is up. An open folder is a card round its projects, the open list heads the pinned projects and the rest, and each project's icon is found by itself. A project keeps its place; only a drag, a pin or a folder moves it. Choose Always, On hover or Off in Settings → Appearance.
+- **Switch the theme from the command palette:** System, Light or Dark, found by "theme" or "appearance".
 - **Settings backups.** GitViber copies its settings before a new version first runs. Settings → Updates restores them, with Undo.
 - **Restore Last Terminals**, in the terminal's **+** menu and the command palette.
 - **Cancel a dictation** with a tap of right Option. A long one can be undone for a few seconds.
@@ -77,6 +78,14 @@ on GitHub are its section below.
 - **A dictation waiting to be copied** can be brought back with Undo after Escape or ✕ dismissed it.
 - **A setting that couldn't be written**, on a full disk say, is written by the next save instead of being forgotten.
 - **Notices** end above the status bar instead of covering it.
+- **The Changes heading** is no longer cut off by its buttons: when their words don't fit beside it, they become icons with their words on hover.
+- **One order for files.** Changes, a commit's and a comparison's files, a pull request's, a stash's, the all-files diff and Find in Files list them as the Explorer does: folders first, and `file-2` before `file-10`.
+- **A split terminal's unfocused panes** keep the background's color, in light themes no longer a heavy grey: only their text fades.
+- **"Committed · Undo" no longer stays until you close it.** Every notice with an Undo goes after 8 seconds, waiting while you point at it or the window is in the background; `⌘Z` and the top bar still undo.
+- **Deleting the `>` of a command search** lists your files, instead of staying on "Listing files…".
+- **One `Esc` closes the command palette and quick open,** whatever is typed, instead of first emptying the box.
+- **Collapse all** in the Explorer is a button in its header, shown while a folder is open, instead of floating over the tree. In a narrow Explorer it gives way first, and the tabs shorten before any button is lost.
+- **The Explorer no longer runs off a small window's edge** with the project rail on: what doesn't fit in the middle stays there.
 - **The restore offer** asks "Restore 9 terminals?" and lists their folders a few to a line, without breaking a name.
 - **Dictating while a notice is up** no longer lays the words over it: the pill keeps to its left.
 - **A switch that is off and unavailable** looks like any off switch, only fainter, instead of a dark dot with no track.

@@ -45,7 +45,7 @@ pub use selection::{
 };
 pub use tabs::{ClosedTab, Opened, TabEntry, TabGroup, Tabs};
 pub use toast::{
-    Toast, ToastAction, ToastClosed, ToastKind, ToastRun, bound_to_project, escape_html,
+    Toast, ToastAction, ToastClosed, ToastKind, ToastRun, UNDO_FOR, bound_to_project, escape_html,
     selectable_text,
 };
 pub use viewed::ViewedMarks;
