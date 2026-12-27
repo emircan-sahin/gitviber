@@ -310,26 +310,26 @@ mod tests {
     /// The exit used to be polled every 10 ms, so no git call came back sooner, however quick.
     #[test]
     fn a_short_git_call_returns_as_git_does() {
-        let fastest = |f: &dyn Fn()| {
-            (0..5)
-                .map(|_| {
-                    let t = std::time::Instant::now();
-                    f();
-                    t.elapsed()
-                })
-                .min()
-                .unwrap()
+        let time = |f: &dyn Fn()| {
+            let t = std::time::Instant::now();
+            f();
+            t.elapsed()
         };
-        let alone = fastest(&|| {
-            Command::new(git()).arg("--version").output().unwrap();
-        });
-        // A refresh's read, with a timeout: the path every git call of a refresh takes.
-        let called = fastest(&|| {
-            reading(|| run(Path::new("."), &["--version"])).unwrap();
-        });
+        // `true` stands for a git call quicker than any poll: git itself can take as long as
+        // one on a busy machine. Timed in turns, so load falls on both alike.
+        let (mut alone, mut called) = (Duration::MAX, Duration::MAX);
+        for _ in 0..30 {
+            alone = alone.min(time(&|| {
+                Command::new("true").output().unwrap();
+            }));
+            // With a timeout, as every git call of a refresh has.
+            called = called.min(time(&|| {
+                exec(Command::new("true"), "true", &[], None, Some(READ_TIMEOUT)).unwrap();
+            }));
+        }
         assert!(
-            called < alone + Duration::from_millis(4),
-            "{called:?} through run, {alone:?} for git alone"
+            called < alone * 3,
+            "{called:?} through exec, {alone:?} for the program alone"
         );
     }
 
