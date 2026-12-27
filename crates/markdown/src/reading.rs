@@ -295,18 +295,6 @@ mod tests {
         }
     }
 
-    #[gpui_kit::test]
-    fn the_body_reads_at_the_regular_weight(cx: &mut TestAppContext) {
-        gitviber_ui::test_support::config_dir("markdown-reading-test");
-        cx.update(gitviber_ui::init);
-        let weight = cx.update(|cx| typography(div(), cx).style().text.font_weight);
-        assert_eq!(weight, Some(FontWeight::NORMAL));
-        assert_ne!(
-            cx.update(|cx| cx.app_theme().fonts.ui_weight),
-            FontWeight::NORMAL
-        );
-    }
-
     /// `doc`'s lines as drawn in a workspace, each with its runs' weights.
     fn drawn(doc: &'static str, dir: &str) -> Vec<(String, Vec<FontWeight>)> {
         let shaped = Arc::new(Shaped::default());
@@ -314,6 +302,8 @@ mod tests {
             TestAppContext::build_with_text_system(TestDispatcher::new(0), None, shaped.clone());
         gitviber_ui::test_support::config_dir(dir);
         cx.update(gitviber_ui::init);
+        // Else a body left at the interface's weight would pass for the regular one.
+        cx.update(|cx| assert_ne!(cx.app_theme().fonts.ui_weight, FontWeight::NORMAL));
         let (_, cx) = cx.add_window_view(|window, cx| {
             Workspace(cx.new(|cx| MarkdownView::new(doc, MarkdownBase::default(), window, cx)))
         });

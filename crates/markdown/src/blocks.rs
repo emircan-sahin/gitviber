@@ -327,6 +327,9 @@ mod tests {
         assert!(parse_callout("> [!NOTE] Title\n> x", Callouts::GitHub).is_none());
         assert!(parse_callout("> [!BUG]\n> x", Callouts::GitHub).is_none());
         assert!(parse_callout("> Just a quote", Callouts::GitHub).is_none());
+        // A quote inside keeps its own marker.
+        let c = parse_callout("> [!TIP]\n> > inner\n> text", Callouts::GitHub).unwrap();
+        assert_eq!(c.body, "> inner\ntext");
     }
 
     #[test]
@@ -369,12 +372,6 @@ mod tests {
         );
         assert!(parse_details("<detailsx>no</detailsx>").is_none());
         assert_eq!(html_text("<p>a <b>b</b>\n c</p>"), "a b c");
-    }
-
-    #[test]
-    fn nested_quote_lines_keep_their_inner_marker() {
-        let c = parse_callout("> [!TIP]\n> > inner\n> text", Callouts::GitHub).unwrap();
-        assert_eq!(c.body, "> inner\ntext");
     }
 }
 
