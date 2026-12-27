@@ -857,7 +857,7 @@ mod tests {
         cx.update(|window, cx| crate::worktrees::open_rename(worktree.clone(), window, cx));
         cx.run_until_parked();
         cx.update(|window, cx| window.draw(cx).clear(cx));
-        cx.simulate_keystrokes("cmd-a backspace");
+        cx.simulate_keystrokes("secondary-a backspace");
         cx.simulate_input("moved");
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();

@@ -3581,12 +3581,19 @@ mod tests {
             let project = setup("explorer-header", cx);
             std::fs::create_dir_all(project.join("src")).unwrap();
             std::fs::write(project.join("src/a.rs"), "a\n").unwrap();
-            let init = std::process::Command::new("git")
-                .args(["init", "-q"])
-                .current_dir(&project)
-                .output()
-                .unwrap();
-            assert!(init.status.success());
+            // With an identity of its own: without one a dialog asks for it over the panels.
+            for args in [
+                &["init", "-q"][..],
+                &["config", "user.name", "t"],
+                &["config", "user.email", "t@example.com"],
+            ] {
+                let git = std::process::Command::new("git")
+                    .args(args)
+                    .current_dir(&project)
+                    .output()
+                    .unwrap();
+                assert!(git.status.success());
+            }
             cx.update(|cx| {
                 gitviber_ui::install_core(cx);
                 gitviber_files::init(cx);

@@ -96,7 +96,7 @@ fn enter_creates_the_new_branch(cx: &mut TestAppContext) {
     // Taken: it stays too.
     enter(cx, "main");
     assert!(open(cx), "a taken name keeps the form");
-    cx.simulate_keystrokes("cmd-a");
+    cx.simulate_keystrokes("secondary-a");
     enter(cx, "typed-and-entered");
     assert_eq!(
         git(&repo, &["branch", "--show-current"]),
