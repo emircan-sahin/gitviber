@@ -3307,6 +3307,27 @@ impl TerminalPanel {
                     .border_color(t.border)
                     .gap_0p5()
                     .px_1p5()
+                    // Leftmost: the buttons are right-aligned, so it moves none of them as it comes
+                    // and goes with a split (a second click on "Split down" mustn't hit the trash).
+                    .when(split, |d| {
+                        d.child(
+                            Self::icon_button(
+                                "zoom",
+                                if zoomed {
+                                    IconName::ZoomOut
+                                } else {
+                                    IconName::ZoomIn
+                                },
+                                if zoomed {
+                                    "Show all panes"
+                                } else {
+                                    "Zoom pane"
+                                },
+                            )
+                            .debug_selector(|| "toolbar-zoom".into())
+                            .on_click(cx.listener(|this, _, w, cx| this.toggle_zoom(w, cx))),
+                        )
+                    })
                     .child(
                         div()
                             .id("new-terminal-drop")
@@ -3344,6 +3365,7 @@ impl TerminalPanel {
                     .child(
                         Self::icon_button("split-right", IconName::Columns2, "Split right")
                             .disabled(!has)
+                            .debug_selector(|| "toolbar-split-right".into())
                             .on_click(
                                 cx.listener(|this, _, w, cx| this.split(Dir::Row, None, w, cx)),
                             ),
@@ -3351,6 +3373,7 @@ impl TerminalPanel {
                     .child(
                         Self::icon_button("split-down", IconName::Rows2, "Split down")
                             .disabled(!has)
+                            .debug_selector(|| "toolbar-split-down".into())
                             .on_click(
                                 cx.listener(|this, _, w, cx| this.split(Dir::Col, None, w, cx)),
                             ),
@@ -3358,6 +3381,7 @@ impl TerminalPanel {
                     .child(
                         Self::icon_button("kill", IconName::Trash, "Kill terminal")
                             .disabled(!has)
+                            .debug_selector(|| "toolbar-close".into())
                             .on_click(cx.listener(|this, _, w, cx| this.close_focused(w, cx))),
                     )
                     .child(
@@ -3367,24 +3391,6 @@ impl TerminalPanel {
                             .w(px(1.))
                             .bg(t.border_strong),
                     )
-                    .when(split, |d| {
-                        d.child(
-                            Self::icon_button(
-                                "zoom",
-                                if zoomed {
-                                    IconName::ZoomOut
-                                } else {
-                                    IconName::ZoomIn
-                                },
-                                if zoomed {
-                                    "Show all panes"
-                                } else {
-                                    "Zoom pane"
-                                },
-                            )
-                            .on_click(cx.listener(|this, _, w, cx| this.toggle_zoom(w, cx))),
-                        )
-                    })
                     .when(docked, |d| {
                         d.when_some(self.workspace(), |d, ws| {
                             let dock = ws.read(cx).terminal_dock();
@@ -6272,6 +6278,26 @@ mod tests {
         assert!(has_keys(&elsewhere, cx));
         cx.update(|window, _| window.remove_window());
         cx.run_until_parked();
+    }
+
+    /// A split adds Zoom to the toolbar: the buttons under the pointer stay where they are.
+    #[gpui::test]
+    fn a_split_leaves_the_toolbar_buttons_where_they_were(cx: &mut TestAppContext) {
+        let (panel, _, cx) = beside(cx);
+        panel.update_in(cx, |p, window, cx| {
+            p.open_terminal(std::env::temp_dir(), None, window, cx);
+        });
+        let buttons = |cx: &mut VisualTestContext| {
+            draw(cx);
+            ["toolbar-split-right", "toolbar-split-down", "toolbar-close"]
+                .map(|button| cx.debug_bounds(button).expect("on screen"))
+        };
+        let alone = buttons(cx);
+        assert!(cx.debug_bounds("toolbar-zoom").is_none());
+        panel.update_in(cx, |p, window, cx| p.split(Dir::Col, None, window, cx));
+        assert_eq!(buttons(cx), alone);
+        let zoom = cx.debug_bounds("toolbar-zoom").expect("a split zooms");
+        assert!(zoom.right() <= alone[0].left(), "left of every button");
     }
 
     /// A pane header's buttons are theirs alone: Split right splits once and leaves the keys in

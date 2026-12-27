@@ -9,6 +9,7 @@ on GitHub are its section below.
 ### Fixed
 
 - **Splitting, zooming or resizing a terminal** no longer eats the lines above the prompt or leaves pieces of the prompt behind. It works with zsh, fish and bash 4.4 or later, while the shell waits at its prompt.
+- **The terminal toolbar** stays put when you split: the Zoom button appears at its left, so a second click on Split down no longer closes the new pane.
 
 ## [0.1.40] - 2026-12-26
 
