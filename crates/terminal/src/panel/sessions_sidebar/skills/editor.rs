@@ -1082,9 +1082,9 @@ impl AgentEditor {
                 h_flex()
                     .gap_2()
                     .items_end()
-                    .child(cell(5., "Provider", t, provider))
-                    .child(cell(5., "Model", t, model))
-                    .child(cell(4.5, "Effort", t, effort)),
+                    .child(cell(5.5, "Provider", t, provider))
+                    .child(cell(4.5, "Model", t, model))
+                    .child(cell(4., "Effort", t, effort)),
             )
             .children(self.error_for(Field::Model).map(|why| problem_line(why, t)))
     }
