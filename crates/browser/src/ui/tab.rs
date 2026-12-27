@@ -252,6 +252,8 @@ pub struct BrowserTab {
     page_had_keys: bool,
     find: Option<Find>,
     console_open: bool,
+    /// How wide the address row was last drawn, for the buttons that fold.
+    bar_width: Pixels,
     console: Vec<Entry>,
     picking: bool,
     gathered: Vec<Pick>,
@@ -409,6 +411,7 @@ impl BrowserTab {
             page_had_keys,
             find: None,
             console_open: false,
+            bar_width: px(0.),
             console: Vec::new(),
             picking: false,
             gathered: Vec::new(),
