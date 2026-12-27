@@ -621,9 +621,10 @@ impl TabItem for ChangeTab {
     }
 
     /// Typing in a diff is kept in the store as the tab goes and comes back with it; a conflict's
-    /// choices aren't.
+    /// choices aren't, nor is a secret file's text.
     fn keeps_edits(&self, _: &App) -> bool {
         !matches!(self.body, Body::Conflict(_))
+            && !self.sel.edit_path().is_some_and(|p| store::is_secret(&p))
     }
 
     fn tab_focus(&self, cx: &App) -> Option<FocusHandle> {

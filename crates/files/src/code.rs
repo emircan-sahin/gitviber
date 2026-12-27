@@ -915,9 +915,12 @@ impl CodeView {
         cx.notify();
     }
 
-    /// Its typing comes back by itself, whatever happens to the view.
+    /// Its typing comes back by itself, whatever happens to the view. A secret's doesn't: the
+    /// recovery copy is plain text, so leaving asks instead.
     pub(crate) fn keeps_edits(&self) -> bool {
-        !self.readonly && self.source.root.is_some()
+        !self.readonly
+            && self.source.root.is_some()
+            && !gitviber_core::fs::is_secret_file(&self.source.path)
     }
 
     /// Drops the typing for good (Don't Save), the recovery copy too.
@@ -947,7 +950,7 @@ impl CodeView {
             }
             return;
         }
-        if self.state.read(cx).text().len() > max {
+        if self.state.read(cx).text().len() > max || !self.keeps_edits() {
             return;
         }
         let (text, base) = (self.content(cx), self.base);

@@ -254,6 +254,49 @@ pub fn kinds(root: &Path, rels: &[String]) -> Vec<Option<Kind>> {
         .collect()
 }
 
+/// Whether a file's name says it holds a secret (`.env` and its kin, a private key, a login), so
+/// that what's typed in it is never kept anywhere but in it. A template (`.env.example`) isn't one.
+pub fn is_secret_file(path: &str) -> bool {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let name = name.to_ascii_lowercase();
+    if let Some(rest) = name.strip_prefix(".env") {
+        let template = ["example", "sample", "template", "dist", "defaults"];
+        return matches!(rest, "" | "rc")
+            || (rest.starts_with(['.', '-', '_'])
+                && !rest
+                    .split(['.', '-', '_'])
+                    .any(|part| template.contains(&part)));
+    }
+    let endings = [
+        ".env",
+        ".pem",
+        ".key",
+        ".p8",
+        ".p12",
+        ".pfx",
+        ".jks",
+        ".keystore",
+    ];
+    let names = [
+        ".netrc",
+        ".npmrc",
+        ".pypirc",
+        ".pgpass",
+        ".htpasswd",
+        ".git-credentials",
+        "credentials",
+        "credentials.json",
+        "id_rsa",
+        "id_dsa",
+        "id_ecdsa",
+        "id_ed25519",
+    ];
+    let secrets = name
+        .strip_prefix("secrets.")
+        .is_some_and(|ext| matches!(ext, "json" | "toml" | "yaml" | "yml"));
+    secrets || names.contains(&name.as_str()) || endings.iter().any(|e| name.ends_with(e))
+}
+
 /// Writes a file inside the repo (a resolved conflict, a file tab's save). A file tab saved
 /// after its folder went (a branch switch, an agent's `rm -r`) brings the folder back.
 pub fn write_file(root: &Path, rel: &str, content: &str) -> Result<(), String> {
@@ -742,6 +785,37 @@ mod tests {
     impl Drop for Sandbox {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn a_secret_file_is_told_by_its_name() {
+        for path in [
+            ".env",
+            "app/.env.local",
+            ".env.production",
+            ".envrc",
+            "prod.env",
+            "deploy/server.PEM",
+            "id_ed25519",
+            ".npmrc",
+            "config/secrets.yml",
+            "win\\.env",
+        ] {
+            assert!(is_secret_file(path), "{path}");
+        }
+        for path in [
+            ".env.example",
+            "app/.env.local.sample",
+            ".environment",
+            "env.rs",
+            "src/key.rs",
+            "id_ed25519.pub",
+            "secrets.rs",
+            "docs/credentials.md",
+            ".env/readme.md",
+        ] {
+            assert!(!is_secret_file(path), "{path}");
         }
     }
 

@@ -167,10 +167,15 @@ pub fn edit(root: &str, path: &str, cx: &mut App) -> Option<Edit> {
     edits(cx).0.get(root)?.get(path).cloned()
 }
 
+/// Whether typing in `path` is never kept: it's a secret, and the copy is plain text.
+pub fn is_secret(path: &str) -> bool {
+    gitviber_core::fs::is_secret_file(path)
+}
+
 /// Keeps (or with None forgets) the typing in `root`'s `path`. One too large to write on each
 /// pause isn't kept on disk: an older one of the file goes rather than come back stale.
 pub fn set_edit(root: &str, path: &str, edit: Option<Edit>, cx: &mut App) {
-    let edit = edit.filter(|e| e.text.len() + e.base.len() <= MAX_EDIT_BYTES);
+    let edit = edit.filter(|e| e.text.len() + e.base.len() <= MAX_EDIT_BYTES && !is_secret(path));
     let all = edits(cx);
     if all.0.get(root).and_then(|files| files.get(path)) == edit.as_ref() {
         return;

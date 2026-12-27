@@ -594,6 +594,31 @@ fn unsaved_typing_comes_back_after_its_project_was_left(cx: &mut TestAppContext)
     _ = std::fs::remove_dir_all(&b);
 }
 
+/// What's typed in a secret file goes nowhere but into it: no recovery copy, so leaving asks.
+#[gpui_kit::test]
+fn a_secret_files_typing_is_asked_about_and_never_kept(cx: &mut TestAppContext) {
+    setup(cx);
+    let repo = small_repo("kept-secret");
+    std::fs::write(repo.join(".env"), "TOKEN=\n").unwrap();
+    let (ws, cx) = open_repo(cx, &repo);
+    let view = open(cx, &ws, ".env");
+    let code = code_of(cx, &view).expect("the text shows");
+    type_in(cx, &code, "hunter2 ");
+    assert!(!kept_file(cx).contains("hunter2"));
+    let unkept = cx.update(|_, cx| ws.read(cx).unkept_dirty_tabs(cx));
+    assert_eq!(unkept, [SharedString::from("file::.env")]);
+    let task = cx.update(|window, cx| code.update(cx, |c, cx| c.save_task(window, cx)));
+    let saved = outcome(cx, task.unwrap());
+    cx.run_until_parked();
+    assert_eq!(saved.get(), Some(true));
+    assert!(!kept_file(cx).contains("hunter2"));
+    assert_eq!(
+        std::fs::read_to_string(repo.join(".env")).unwrap(),
+        "hunter2 TOKEN=\n"
+    );
+    _ = std::fs::remove_dir_all(&repo);
+}
+
 /// Kept typing this build can't read is set aside, not written over by the next key.
 #[gpui_kit::test]
 fn an_unreadable_copy_of_typing_is_kept(cx: &mut TestAppContext) {
