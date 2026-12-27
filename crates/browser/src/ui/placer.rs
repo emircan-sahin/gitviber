@@ -120,9 +120,10 @@ fn covered(p: &Painted, window: &Window) -> bool {
     if cfg!(target_os = "linux") {
         return false;
     }
-    // Any menu, popover, dialog, or tooltip covering the page is at least ~64 px wide; checking
-    // the center and four corners first short-circuits dialogs/dropdowns in 1-5 probes.
-    const STEP: f32 = 64.;
+    // The center and the corners first, which answers for a dialog in a probe or two. Then a grid:
+    // what covers the page is at least ~64 px wide, but a menu of one row or a toast of one line
+    // is well under that in height, and between two rows it would end up behind the page.
+    const STEP: (f32, f32) = (64., 24.);
     let b = p.bounds;
     let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
     let fast_pts = [
@@ -138,8 +139,8 @@ fn covered(p: &Painted, window: &Window) -> bool {
             return true;
         }
     }
-    let cols = ((w / STEP).ceil() as usize).max(1);
-    let rows = ((h / STEP).ceil() as usize).max(1);
+    let cols = ((w / STEP.0).ceil() as usize).max(1);
+    let rows = ((h / STEP.1).ceil() as usize).max(1);
     for r in 0..=rows {
         for c in 0..=cols {
             let x = (c as f32 * w / cols as f32).clamp(1., (w - 1.).max(1.));

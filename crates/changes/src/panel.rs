@@ -1486,22 +1486,23 @@ impl ChangesPanel {
         });
     }
 
+    /// Takes one side of each file whole. Undo brings back what was there, and the conflict.
     fn resolve(&mut self, rows: Vec<Arc<FileChange>>, side: GitSide, cx: &mut Context<Self>) {
         let paths: Vec<String> = rows.iter().map(|f| f.path.clone()).collect();
-        let ours = matches!(side, GitSide::Ours);
+        let what = match paths.as_slice() {
+            [one] => one.rsplit('/').next().unwrap_or(one).to_string(),
+            many => files(many.len()),
+        };
+        let side_name = match side {
+            GitSide::Ours => "current",
+            GitSide::Theirs => "incoming",
+        };
+        let done = Toast::success("What was there before is in the Trash.")
+            .title(format!("Took the {side_name} version of {what}"));
         self.run(
             "Resolve failed",
-            None,
-            move |core| {
-                for p in paths {
-                    api::changes::resolve_side(
-                        core,
-                        p,
-                        if ours { GitSide::Ours } else { GitSide::Theirs },
-                    )?;
-                }
-                Ok(())
-            },
+            Some(done),
+            move |core| api::changes::resolve_sides(core, paths, side).map(|_| ()),
             cx,
         );
     }
@@ -5606,6 +5607,7 @@ mod tests {
             then: Some(crate::commit::Then::Push),
             skipped: 0,
             amended: false,
+            amend_of: None,
             staged: vec![],
         };
         cx.update(|window, cx| {
@@ -6214,6 +6216,320 @@ mod tests {
             active_tab(&ws, cx).as_deref(),
             Some("conflict::b.txt"),
             "the tab moved on to the next conflict"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A conflict being resolved is unsaved work: its preview tab isn't replaced, a quit or a
+    /// switch asks, Save writes the blocks decided and leaves the rest in conflict.
+    #[gpui_kit::test]
+    fn a_conflict_half_resolved_is_unsaved(cx: &mut TestAppContext) {
+        use crate::conflict::TestAct;
+        let dir = two_conflicted("conflict-dirty");
+        setup(cx);
+        let (ws, host, cx) = open(cx, &dir);
+        let p = project_panel(&dir, &ws, &host, cx);
+        let rows = p.read_with(cx, |p, _| p.lists.conflicted.clone());
+        let show = |ix: usize, cx: &mut VisualTestContext| {
+            let sel = selection_of(Kind::Conflict, rows[ix].clone());
+            cx.update(|window, cx| p.update(cx, |p, cx| p.open(sel, true, window, cx)));
+            cx.run_until_parked();
+        };
+        let unsaved = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| ws.read(cx).unkept_dirty_tabs(cx))
+                .iter()
+                .map(|k| k.to_string())
+                .collect::<Vec<_>>()
+        };
+        show(0, cx);
+        let tab = cx.update(|_, cx| ws.read(cx).tabs().active().unwrap().item.clone());
+        let view = cx.update(|_, cx| {
+            let tab = tab.view().unwrap().downcast::<crate::tabs::ChangeTab>();
+            tab.unwrap().read(cx).conflict_for_test().unwrap()
+        });
+        assert!(unsaved(cx).is_empty());
+        let act = |a: TestAct, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| view.update(cx, |v, cx| v.act_for_test(a, window, cx)));
+        };
+        // Typed in a box still open: that counts too.
+        act(TestAct::Open(1, "mine".into()), cx);
+        assert_eq!(unsaved(cx), ["conflict::a.txt"]);
+        show(1, cx);
+        assert_eq!(unsaved(cx), ["conflict::a.txt"], "not replaced by the next");
+
+        let answer = Rc::new(Cell::new(None));
+        let slot = answer.clone();
+        cx.update(|window, cx| {
+            let save = tab.handle().unwrap().save(window, cx).unwrap();
+            cx.spawn(async move |_| slot.set(Some(save.await))).detach();
+        });
+        cx.run_until_parked();
+        assert_eq!(answer.get(), Some(true));
+        let text = std::fs::read_to_string(dir.join("a.txt")).unwrap();
+        assert!(
+            text.contains("<<<<<<<") && text.contains("h\nmine\nj\n"),
+            "{text}"
+        );
+        assert!(git(&dir, &["status", "--porcelain"]).contains("UU a.txt"));
+        assert!(unsaved(cx).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A conflict tab that outlives its project in the window (popped out) writes, stages and
+    /// takes a side in its own repository; the one open now has the same conflicts and keeps them.
+    #[gpui_kit::test]
+    fn a_conflict_resolves_in_its_own_repo_after_a_switch(cx: &mut TestAppContext) {
+        use crate::conflict::TestAct;
+        use crate::model::conflicts::Pick;
+        let (a, b) = (
+            two_conflicted("own-conflict-a"),
+            two_conflicted("own-conflict-b"),
+        );
+        setup(cx);
+        let (ws, host, cx) = open(cx, &a);
+        let p = project_panel(&a, &ws, &host, cx);
+        let rows = p.read_with(cx, |p, _| p.lists.conflicted.clone());
+        let tabs: Vec<Entity<crate::tabs::ChangeTab>> = rows
+            .iter()
+            .map(|f| {
+                let sel = selection_of(Kind::Conflict, f.clone());
+                cx.update(|window, cx| {
+                    ws.update(cx, |ws, cx| {
+                        assert!(ws.open(sel.clone(), false, window, cx));
+                        let view = ws.tab_for(&sel).unwrap().item.view().unwrap();
+                        view.downcast().unwrap()
+                    })
+                })
+            })
+            .collect();
+        cx.run_until_parked();
+        let views: Vec<_> = tabs
+            .iter()
+            .map(|t| t.read_with(cx, |t, _| t.conflict_for_test().unwrap()))
+            .collect();
+        let act = |ix: usize, a: TestAct, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| views[ix].update(cx, |v, cx| v.act_for_test(a, window, cx)));
+            cx.run_until_parked();
+        };
+        // Begun in its own project, ended after the switch.
+        act(0, TestAct::Open(1, "mine".into()), cx);
+        let state = |dir: &Path| {
+            let read = |f: &str| std::fs::read_to_string(dir.join(f)).unwrap();
+            let status = git(dir, &["status", "--porcelain"]);
+            (read("a.txt"), read("b.txt"), status)
+        };
+        let other = state(&b);
+        cx.update(|window, cx| {
+            ws.update(cx, |ws, cx| ws.open_project(b.clone(), window, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(crate::core(cx).repo().unwrap(), b));
+
+        let saved = Rc::new(Cell::new(None));
+        let slot = saved.clone();
+        cx.update(|window, cx| {
+            let save = views[0].update(cx, |v, cx| v.save_progress(window, cx));
+            cx.spawn(async move |_| slot.set(Some(save.await))).detach();
+        });
+        cx.run_until_parked();
+        assert_eq!(saved.get(), Some(true));
+        let (text, _, status) = state(&a);
+        assert!(text.contains("<<<<<<<") && text.contains("h\nmine\nj\n"));
+        assert!(status.contains("UU a.txt"), "{status}");
+        assert_eq!(state(&b), other);
+
+        act(0, TestAct::Choose(0, Pick::Theirs), cx);
+        act(0, TestAct::Save, cx);
+        assert_eq!(state(&a).0, "a\nB2\nc\nd\ne\nf\ng\nh\nmine\nj\n");
+        assert!(state(&a).2.contains("M  a.txt"));
+        assert_eq!(state(&b), other);
+
+        act(1, TestAct::Whole(Some(GitSide::Theirs)), cx);
+        assert_eq!(state(&a).1, THEIRS);
+        assert!(!state(&a).2.contains("UU"));
+        assert_eq!(state(&b), other);
+        for dir in [a, b] {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// "All incoming" leaves what was written by hand, and a save over an outside edit keeps it:
+    /// on its block when that's the same, else to copy.
+    #[gpui_kit::test]
+    fn text_written_by_hand_outlives_all_incoming_and_an_outside_edit(cx: &mut TestAppContext) {
+        use crate::conflict::TestAct;
+        use crate::model::conflicts::Pick;
+        let dir = conflicted("hand-kept", OURS, THEIRS);
+        setup(cx);
+        let (ws, host, cx) = open(cx, &dir);
+        let view = conflict_view(&host, "UU", cx);
+        let act = |a: TestAct, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| view.update(cx, |v, cx| v.act_for_test(a, window, cx)));
+            cx.run_until_parked();
+        };
+        let file = dir.join("a.txt");
+        act(TestAct::Edit(1, "I by hand".into()), cx);
+        act(TestAct::All(Pick::Theirs), cx);
+        assert_eq!(last_toast(&ws, cx).as_deref(), Some("Conflict 2 kept"));
+
+        // Another line changes first: nothing is overwritten, both choices stay.
+        let edited = std::fs::read_to_string(&file)
+            .unwrap()
+            .replace("d\n", "D\n");
+        std::fs::write(&file, &edited).unwrap();
+        act(TestAct::Save, cx);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), edited);
+        assert_eq!(last_toast(&ws, cx).as_deref(), Some("File changed on disk"));
+        act(TestAct::Save, cx);
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "a\nB2\nc\nD\ne\nf\ng\nh\nI by hand\nj\n"
+        );
+        assert!(cx.update(|_, cx| !view.read(cx).is_dirty(cx)));
+
+        // The conflict itself gone: the text is still there to copy.
+        std::fs::write(&file, &edited).unwrap();
+        cx.update(|_, cx| view.update(cx, |v, cx| v.repo_changed(cx)));
+        cx.run_until_parked();
+        act(TestAct::Edit(0, "typed".into()), cx);
+        act(TestAct::Choose(1, Pick::Ours), cx);
+        std::fs::write(&file, "agent\n").unwrap();
+        act(TestAct::Save, cx);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "agent\n");
+        view.read_with(cx, |v, cx| {
+            assert_eq!(v.leftover_for_test(), ["typed"]);
+            assert!(v.is_dirty(cx));
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A save that fails partway changes nothing here: the text is there to try again.
+    #[gpui_kit::test]
+    fn a_resolution_that_cant_be_staged_stays(cx: &mut TestAppContext) {
+        use crate::conflict::TestAct;
+        let dir = conflicted("write-fails", OURS, THEIRS);
+        setup(cx);
+        let (_ws, host, cx) = open(cx, &dir);
+        let view = conflict_view(&host, "UU", cx);
+        let act = |a: TestAct, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| view.update(cx, |v, cx| v.act_for_test(a, window, cx)));
+            cx.run_until_parked();
+        };
+        act(TestAct::Edit(0, "one".into()), cx);
+        act(TestAct::Edit(1, "two".into()), cx);
+        // Staging fails after the write: another git holds the index.
+        std::fs::write(dir.join(".git/index.lock"), "").unwrap();
+        act(TestAct::Save, cx);
+        assert!(cx.update(|_, cx| view.read(cx).is_dirty(cx)));
+        std::fs::remove_file(dir.join(".git/index.lock")).unwrap();
+        act(TestAct::Save, cx);
+        assert_eq!(git(&dir, &["status", "--porcelain"]).trim(), "M  a.txt");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            "a\none\nc\nd\ne\nf\ng\nh\ntwo\nj\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Take Current Version over a file half resolved: its toast's Undo brings that back.
+    #[gpui_kit::test]
+    fn taking_a_side_offers_undo(cx: &mut TestAppContext) {
+        let dir = two_conflicted("conflict-take");
+        setup(cx);
+        let (ws, host, cx) = open(cx, &dir);
+        let p = project_panel(&dir, &ws, &host, cx);
+        std::fs::write(dir.join("a.txt"), "by an agent\n").unwrap();
+        let rows = p.read_with(cx, |p, _| p.lists.conflicted.clone());
+        p.update(cx, |p, cx| p.resolve(rows, GitSide::Ours, cx));
+        cx.run_until_parked();
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), OURS);
+        let toast = cx
+            .update(|_, cx| ws.update(cx, |ws, _| ws.take_toasts()))
+            .pop()
+            .unwrap();
+        assert_eq!(
+            toast.title.as_deref(),
+            Some("Took the current version of 2 files")
+        );
+        let undo = toast.action.expect("Undo");
+        cx.update(|window, cx| (undo.run)(window, cx));
+        cx.run_until_parked();
+        assert_eq!(
+            std::fs::read_to_string(dir.join("a.txt")).unwrap(),
+            "by an agent\n"
+        );
+        assert!(git(&dir, &["status", "--porcelain"]).contains("UU a.txt"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A diff in the split follows its file into Staged, and closes once it's committed, as one
+    /// in the first pane does.
+    #[gpui_kit::test]
+    fn a_tab_in_the_split_follows_its_file(cx: &mut TestAppContext) {
+        let dir = repo("split-follow");
+        setup(cx);
+        let (ws, host, cx) = open(cx, &dir);
+        let p = project_panel(&dir, &ws, &host, cx);
+        let rows = p.read_with(cx, |p, _| p.lists.unstaged.clone());
+        for f in &rows[..2] {
+            let sel = selection_of(Kind::Unstaged, f.clone());
+            cx.update(|window, cx| p.update(cx, |p, cx| p.open(sel, false, window, cx)));
+        }
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            ws.update(cx, |ws, cx| {
+                assert!(ws.move_tab_to_secondary("unstaged::a.txt", None, window, cx))
+            })
+        });
+        let split = |cx: &mut VisualTestContext| {
+            ws.read_with(cx, |ws, _| {
+                let tabs = ws.secondary_tabs().tabs();
+                tabs.iter().map(|t| t.key.to_string()).collect::<Vec<_>>()
+            })
+        };
+        git(&dir, &["add", "a.txt"]);
+        p.update(cx, |p, cx| p.read(cx));
+        cx.run_until_parked();
+        assert_eq!(split(cx), ["staged::a.txt"]);
+        git(&dir, &["commit", "-qm", "a"]);
+        p.update(cx, |p, cx| p.read(cx));
+        cx.run_until_parked();
+        assert!(split(cx).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An agent commits while HEAD's message is being edited to amend it: its commit isn't
+    /// amended, and nothing typed is lost.
+    #[gpui_kit::test]
+    fn an_amend_goes_off_when_another_commit_lands(cx: &mut TestAppContext) {
+        let dir = repo("amend-moved");
+        setup(cx);
+        let (ws, host, cx) = open(cx, &dir);
+        let p = project_panel(&dir, &ws, &host, cx);
+        let commit = p.read_with(cx, |p, _| p.commit.clone());
+        cx.update(|window, cx| {
+            commit.update(cx, |b, cx| {
+                b.write_message("my draft", "", window, cx);
+                b.toggle_amend(true, window, cx);
+                b.write_message("a better subject", "and body", window, cx);
+            })
+        });
+        git(&dir, &["commit", "-q", "-m", "the agent's", "a.txt"]);
+        let head = git(&dir, &["rev-parse", "HEAD"]);
+        // Pressed before the panel has read that: core refuses.
+        cx.update(|window, cx| commit.update(cx, |b, cx| b.commit(None, window, cx)));
+        cx.run_until_parked();
+        assert_eq!(git(&dir, &["rev-parse", "HEAD"]), head);
+        p.update(cx, |p, cx| p.read(cx));
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert!(!commit.read_with(cx, |b, _| b.amending()));
+        assert_eq!(last_toast(&ws, cx).as_deref(), Some("Amend turned off"));
+        let message = commit.read_with(cx, |b, cx| b.message_for_test(cx));
+        assert_eq!(
+            message,
+            ("a better subject".into(), "and body\n\nmy draft".into())
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

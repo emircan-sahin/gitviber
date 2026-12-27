@@ -85,10 +85,13 @@ pub fn change_lines(core: &Core, request: lines::Request) -> Res<Option<u64>> {
     })
 }
 
+/// `amend_of`: the commit an amend was written for. HEAD having moved on to another, an agent's
+/// say, it's refused: that one would lose its message to it.
 pub fn commit(
     core: &Core,
     message: String,
     options: git::CommitOptions,
+    amend_of: Option<String>,
     op: String,
     progress: impl Fn(network::Progress) + Send + Sync + 'static,
 ) -> Res<()> {
@@ -101,7 +104,10 @@ pub fn commit(
     let lock = core.index.clone();
     let net = core.watch_network(op, progress);
     core.journaled(Action::new(label, Mode::Soft).ok_only(), move |r| {
-        with_index_lock(&lock, r, |r| git::commit(r, &message, &options, &net))
+        with_index_lock(&lock, r, |r| match &amend_of {
+            Some(seen) => git::amend(r, seen, &message, &options, &net),
+            None => git::commit(r, &message, &options, &net),
+        })
     })
 }
 
@@ -213,8 +219,16 @@ pub fn suggest_cancel(core: &Core, kind: suggest::Kind) {
     core.suggest.cancel(kind)
 }
 
-pub fn resolve_side(core: &Core, path: String, side: git::Side) -> Res<()> {
-    core.indexed(move |r| git::resolve_side(r, &path, side))
+/// Takes one side of each conflicted file whole. What was there goes to the Trash and the undo
+/// history: a file half resolved by hand, or by an agent, looks like any other. The entry's id.
+pub fn resolve_sides(core: &Core, paths: Vec<String>, side: git::Side) -> Res<Option<u64>> {
+    let (journal, index) = (core.journal.clone(), core.index.clone());
+    core.in_repo(move |r| {
+        let label = files_label("Resolve", &paths);
+        let list = paths.clone();
+        let write = move |r: &Path| git::resolve_sides(r, &list, side);
+        journal.resolve(r, label, &paths, &index, write)
+    })
 }
 
 /// A conflicted file's sides: merged again in diff3 style for each conflict's base, and how

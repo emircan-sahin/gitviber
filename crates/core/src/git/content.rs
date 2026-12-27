@@ -102,20 +102,41 @@ fn utf16_with_bom(bytes: &[u8]) -> Option<String> {
     (!text.contains('\0')).then_some(text)
 }
 
-/// Reads `<rev>:<path>` (rev "" means the index). A missing blob is not an error. Output is
+/// Reads `<rev>:<path>` (rev "" means the index). A path that isn't there is not an error; one
+/// that is and can't be read (a timeout, an object missing from a damaged or partial clone) is:
+/// shown as absent, the diff would say the whole file was added or deleted. Output is
 /// capped at `MAX_TEXT_BYTES` while streaming so a huge file is stopped immediately without a
 /// separate `cat-file -s` subprocess.
-pub(super) fn blob(repo: &Path, rev: &str, path: &str) -> FileText {
+pub(super) fn blob(repo: &Path, rev: &str, path: &str) -> Result<FileText, String> {
     let spec = format!("{rev}:{path}");
     match smudged_capped(repo, &spec, MAX_TEXT_BYTES) {
-        Ok(Some(bytes)) => to_file_text(bytes),
-        Ok(None) => FileText {
+        Ok(Some(bytes)) => Ok(to_file_text(bytes)),
+        Ok(None) => Ok(FileText {
             too_large: true,
             exists: true,
             ..Default::default()
-        },
-        Err(_) => FileText::default(),
+        }),
+        Err(e) if e.contains("does not exist") || e.contains("exists on disk, but not in") => {
+            Ok(FileText::default())
+        }
+        Err(e) if has_blob(repo, rev, path)? => Err(e),
+        Err(_) => Ok(FileText::default()),
     }
+}
+
+/// Whether `rev` ("" the index) lists `path` as a file: no for a submodule, a folder, or a `rev`
+/// that isn't there (a root commit's parent, HEAD before the first commit).
+fn has_blob(repo: &Path, rev: &str, path: &str) -> Result<bool, String> {
+    if rev.is_empty() {
+        let out = run_text(repo, &["ls-files", "-s", "--", path])?;
+        return Ok(out.starts_with("100") || out.starts_with("120"));
+    }
+    let commit = format!("{rev}^{{tree}}");
+    if run(repo, &["rev-parse", "-q", "--verify", &commit]).is_err() {
+        return Ok(false);
+    }
+    let out = run_text(repo, &["ls-tree", rev, "--", path])?;
+    Ok(out.split(' ').nth(1) == Some("blob"))
 }
 
 /// `<rev>:<path>` the way a checkout writes it (line endings, smudge filters), capped at

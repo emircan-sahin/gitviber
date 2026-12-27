@@ -4,7 +4,7 @@ use super::{
     has_head, is_untracked_folder, new_gitlink, run_text, run_with, untracked_nested_root,
     validate_rev,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -23,7 +23,38 @@ fn run_on(repo: &Path, args: &[&str], paths: &[String]) -> Result<(), String> {
     }
     let mut args = args.to_vec();
     args.extend(["--pathspec-from-file=-", "--pathspec-file-nul"]);
-    run_with(repo, &args, &[], Some(paths.join("\0").as_bytes())).map(|_| ())
+    let on = |paths: &[String]| run_with(repo, &args, &[], Some(paths.join("\0").as_bytes()));
+    match on(paths) {
+        Ok(_) => Ok(()),
+        // git takes all of them or none: an agent's temp file, deleted since the list was read,
+        // mustn't keep the rest from being staged.
+        Err(e) if e.contains("did not match any file") => {
+            let left = still_there(repo, paths)?;
+            if left.len() == paths.len() {
+                return Err(e);
+            }
+            if left.is_empty() {
+                return Ok(());
+            }
+            on(&left).map(|_| ())
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// `paths` without those that are neither on disk nor known to git, in the index or HEAD.
+fn still_there(repo: &Path, paths: &[String]) -> Result<Vec<String>, String> {
+    let index = run_text(repo, &["ls-files", "-z"])?;
+    // Deleted in the index, but in HEAD: Unstage brings those back.
+    let staged = run_text(
+        repo,
+        &["diff", "--cached", "--name-only", "--no-renames", "-z"],
+    )?;
+    let known: HashSet<&str> = index.split('\0').chain(staged.split('\0')).collect();
+    let there = |p: &&String| {
+        known.contains(p.as_str()) || repo.join(p.as_str()).symlink_metadata().is_ok()
+    };
+    Ok(paths.iter().filter(there).cloned().collect())
 }
 
 pub fn stage(repo: &Path, paths: &[String]) -> Result<(), String> {

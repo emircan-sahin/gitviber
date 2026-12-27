@@ -3,9 +3,11 @@
 use super::{
     branch_tip, default_branch, delete_branch_at, include_source, is_nested_repo, landed,
     refresh_stat_cache, run, run_text, validate_base, validate_branch, worktree_includes,
+    LEFT_BEHIND_MAX,
 };
 use crate::network::Net;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 #[derive(Serialize)]
@@ -500,22 +502,214 @@ fn path_after(rec: &[u8], n: usize) -> Option<&[u8]> {
     rec.splitn(n + 1, |b| *b == b' ').nth(n)
 }
 
-/// Deletes a linked worktree's folder and entry; its branch stays. `force` also drops
-/// uncommitted files and overrides a lock (git wants `-f` twice for that).
+/// The worktrees whose folder is inside `w`'s, by path. Agents make theirs inside the one they
+/// work in, ignored: git deletes them with it, uncommitted work and all, forced or not.
+fn worktrees_inside(all: &[Worktree], w: &Worktree) -> Vec<String> {
+    // None once the folder is gone: there's no work in it to lose.
+    let real = |p: &str| match Path::new(p).canonicalize() {
+        Ok(p) => Some(p),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(_) => Some(PathBuf::from(p)),
+    };
+    let Some(outer) = real(&w.path) else {
+        return vec![];
+    };
+    all.iter()
+        .filter(|o| o.path != w.path && real(&o.path).is_some_and(|p| p.starts_with(&outer)))
+        .map(|o| o.path.clone())
+        .collect()
+}
+
+/// Each worktree's HEAD in full, by path; `Worktree::head` is shortened to show. Unborn ones,
+/// all zeros, are left out.
+fn heads(repo: &Path) -> Result<HashMap<String, String>, String> {
+    let raw = run_text(repo, &["worktree", "list", "--porcelain", "-z"])?;
+    let mut out = HashMap::new();
+    let mut path = "";
+    for field in raw.split('\0') {
+        if let Some(p) = field.strip_prefix("worktree ") {
+            path = p;
+        } else if let Some(sha) = field.strip_prefix("HEAD ") {
+            if sha.bytes().any(|b| b != b'0') {
+                out.insert(path.to_string(), sha.to_string());
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// How many commits only `w`'s detached HEAD holds, counted to LEFT_BEHIND_MAX: no branch, tag,
+/// remote branch or other worktree has them, and its HEAD's history goes with its folder.
+fn only_here(repo: &Path, heads: &HashMap<String, String>, w: &Worktree) -> Result<usize, String> {
+    let Some(head) = heads.get(&w.path).filter(|_| w.branch.is_none()) else {
+        return Ok(0);
+    };
+    let max = LEFT_BEHIND_MAX.to_string();
+    let mut args = vec!["rev-list", "-n", &max, head, "--not"];
+    args.extend(["--branches", "--tags", "--remotes"]);
+    let others = heads.iter().filter(|(p, _)| **p != w.path);
+    args.extend(others.map(|(_, sha)| sha.as_str()));
+    Ok(run_text(repo, &args)?.lines().count())
+}
+
+/// The branch a removed worktree's commits on no branch are kept on: named as its folder, with a
+/// number when that's taken.
+fn keeping_branch(repo: &Path, w: &Worktree) -> Result<String, String> {
+    let folder = Path::new(&w.path).file_name().unwrap_or_default();
+    let name: String = folder
+        .to_string_lossy()
+        .chars()
+        .map(|c| match c {
+            c if c.is_alphanumeric() || matches!(c, '-' | '_') => c,
+            _ => '-',
+        })
+        .collect();
+    let name = name.trim_matches('-');
+    let name = match validate_branch(repo, name) {
+        Ok(()) => name,
+        Err(_) => "kept-commits",
+    };
+    // Compared without case, as macOS stores them; "x" is also taken by a branch "x/y".
+    let list = run_text(
+        repo,
+        &["for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads"],
+    )?;
+    let taken: Vec<String> = list.lines().map(str::to_lowercase).collect();
+    let free = |n: &String| {
+        let n = n.to_lowercase();
+        !taken
+            .iter()
+            .any(|t| *t == n || t.strip_prefix(&n).is_some_and(|r| r.starts_with('/')))
+    };
+    std::iter::once(name.to_string())
+        .chain((2..).map(|i| format!("{name}-{i}")))
+        .find(free)
+        .ok_or_else(|| "no free branch name".into())
+}
+
+/// What removing a worktree would delete, read for the question asked first. The two reads that
+/// can fail on their own keep their error: "couldn't check" must never look like "nothing".
+#[derive(Serialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct RemovalCheck {
+    /// Worktrees inside it; `remove_worktree` refuses while there is one.
+    pub inside: Vec<String>,
+    /// Commits on no branch, and the new branch removing it keeps them on.
+    pub commits: usize,
+    pub kept_on: Option<String>,
+    pub uncommitted: Result<u32, String>,
+    /// Ignored files and folders (`.env`, `node_modules/`), files first.
+    pub ignored: Result<Vec<String>, String>,
+}
+
+pub fn removal_check(repo: &Path, path: &str) -> Result<RemovalCheck, String> {
+    let all = worktrees(repo)?;
+    let w = all
+        .iter()
+        .find(|w| w.path == path)
+        .ok_or_else(|| format!("not a worktree of this repository: {path}"))?;
+    let (uncommitted, ignored) = if w.prunable || w.bare {
+        (Ok(0), Ok(vec![]))
+    } else {
+        std::thread::scope(|s| {
+            let ignored = s.spawn(|| ignored_paths(Path::new(&w.path)));
+            let uncommitted = worktree_state(repo, path, false).map(|s| s.uncommitted);
+            let ignored = ignored.join().unwrap_or_else(|_| Err("git status".into()));
+            (uncommitted, ignored)
+        })
+    };
+    let heads = heads(repo)?;
+    let ignored = ignored.map(|list| {
+        let mut names: Vec<String> = list
+            .iter()
+            .map(|p| String::from_utf8_lossy(p).into_owned())
+            .collect();
+        names.sort_by_key(|n| n.ends_with('/'));
+        names
+    });
+    let commits = only_here(repo, &heads, w)?;
+    Ok(RemovalCheck {
+        inside: worktrees_inside(&all, w),
+        commits,
+        kept_on: (commits > 0).then(|| keeping_branch(repo, w)).transpose()?,
+        uncommitted,
+        ignored,
+    })
+}
+
+/// What the user agreed to lose with a worktree; anything more found when it's removed stops it.
+#[derive(Default, Clone, Debug)]
+pub struct Agreed {
+    /// The uncommitted files they were told of; None leaves the check to git, which refuses any.
+    pub uncommitted: Option<u32>,
+    /// Override a lock, or submodules, which git removes only by force.
+    pub force: bool,
+}
+
+/// Deletes a linked worktree's folder and entry; its branch stays, and commits on no branch are
+/// kept on a new one. `force` also drops uncommitted files and overrides a lock.
 pub fn remove_worktree(repo: &Path, path: &str, force: bool) -> Result<(), String> {
-    let w = listed_worktree(repo, path)?;
+    let agreed = Agreed {
+        force,
+        ..Agreed::default()
+    };
+    remove_worktree_agreed(repo, path, &agreed)
+}
+
+/// `remove_worktree` for a question already answered. Checked again here: the dialog may have
+/// been open for minutes while an agent worked in it.
+pub fn remove_worktree_agreed(repo: &Path, path: &str, agreed: &Agreed) -> Result<(), String> {
+    let all = worktrees(repo)?;
+    let w = all
+        .iter()
+        .find(|w| w.path == path)
+        .ok_or_else(|| format!("not a worktree of this repository: {path}"))?;
     if w.main {
         return Err("the main worktree can't be removed".into());
     }
     if w.current {
         return Err("this window has that worktree open; switch to another one first".into());
     }
+    let inside = worktrees_inside(&all, w);
+    if !inside.is_empty() {
+        return Err(format!(
+            "another worktree is inside it, and would be deleted with it: {}",
+            inside.join(", ")
+        ));
+    }
+    let mut force = agreed.force;
+    if let Some(known) = agreed.uncommitted.filter(|_| !w.prunable) {
+        let now = worktree_state(repo, path, false)?.uncommitted;
+        if now > known {
+            return Err(format!(
+                "it has {} now, more than when you were asked",
+                uncommitted_changes(now)
+            ));
+        }
+        force |= now > 0;
+    }
     let mut args = vec!["worktree", "remove"];
     if force {
+        // Twice overrides a lock too.
         args.extend(["--force", "--force"]);
     }
     args.push(path);
-    run(repo, &args)?;
+    let heads = heads(repo)?;
+    let kept = match heads.get(path).filter(|_| w.branch.is_none()) {
+        Some(head) if only_here(repo, &heads, w)? > 0 => {
+            let name = keeping_branch(repo, w)?;
+            run(repo, &["branch", "--no-track", &name, head])?;
+            Some((name, head))
+        }
+        _ => None,
+    };
+    if let Err(e) = run(repo, &args) {
+        // Still there, unless git deleted part of it: its HEAD holds the commits as before.
+        if let Some((name, head)) = kept.filter(|_| Path::new(path).join(".git").exists()) {
+            let _ = delete_branch_at(repo, &name, head);
+        }
+        return Err(e);
+    }
     // The last one out takes the .worktrees folder GitViber made; remove_dir leaves it
     // while anything is still inside.
     if let Ok(dir) = worktrees_dir(repo) {
@@ -524,6 +718,32 @@ pub fn remove_worktree(repo: &Path, path: &str, force: bool) -> Result<(), Strin
         }
     }
     Ok(())
+}
+
+fn uncommitted_changes(n: u32) -> String {
+    format!(
+        "{n} uncommitted {}",
+        if n == 1 { "change" } else { "changes" }
+    )
+}
+
+/// What git ignores in the worktree at `dir`; a folder ignored whole is one entry, ending in "/".
+fn ignored_paths(dir: &Path) -> Result<Vec<Vec<u8>>, String> {
+    let raw = run(
+        dir,
+        &[
+            "status",
+            "--porcelain",
+            "-z",
+            "--ignored",
+            "--untracked-files=normal",
+        ],
+    )?;
+    Ok(raw
+        .split(|b| *b == 0)
+        .filter_map(|rec| rec.strip_prefix(b"!! "))
+        .map(<[u8]>::to_vec)
+        .collect())
 }
 
 /// An ignored file or folder in a worktree, which removing the worktree deletes for good.
@@ -563,24 +783,14 @@ pub fn worktree_ignored(repo: &Path, path: &str) -> Result<IgnoredFiles, String>
         return Err(format!("this worktree has no files on disk: {path}"));
     }
     let dir = Path::new(&w.path);
-    let raw = run(
-        dir,
-        &[
-            "status",
-            "--porcelain",
-            "-z",
-            "--ignored",
-            "--untracked-files=normal",
-        ],
-    )?;
+    let listed = ignored_paths(dir)?;
     let mut walk = Walk {
         budget: IGNORED_WALK_LIMIT,
         ..Walk::default()
     };
-    let roots: Vec<(&[u8], PathBuf)> = raw
-        .split(|b| *b == 0)
-        .filter_map(|rec| rec.strip_prefix(b"!! "))
-        .map(|p| (p, dir.join(os_path(p))))
+    let roots: Vec<(&[u8], PathBuf)> = listed
+        .iter()
+        .map(|p| (p.as_slice(), dir.join(os_path(p))))
         .collect();
     let mut entries: Vec<Ignored> = roots
         .iter()
@@ -813,31 +1023,15 @@ fn clean_up(repo: &Path, item: &CleanUp) -> Result<Option<(String, Option<String
     if w.locked {
         return Err("it's locked".into());
     }
-    // An agent's own worktrees sit inside the one it works in, ignored: removing the outer one
-    // would delete them, uncommitted work and all.
-    let real = |p: &str| {
-        Path::new(p)
-            .canonicalize()
-            .unwrap_or_else(|_| PathBuf::from(p))
-    };
-    let outer = real(&w.path);
-    if all
-        .iter()
-        .any(|o| o.path != w.path && real(&o.path).starts_with(&outer))
-    {
+    if !worktrees_inside(&all, w).is_empty() {
         return Err("another worktree is inside it".into());
     }
+    let outer = Path::new(&w.path)
+        .canonicalize()
+        .unwrap_or_else(|_| PathBuf::from(&w.path));
     let state = worktree_state(repo, &item.path, true)?;
     if state.uncommitted > 0 {
-        return Err(format!(
-            "it has {} uncommitted {}",
-            state.uncommitted,
-            if state.uncommitted == 1 {
-                "change"
-            } else {
-                "changes"
-            }
-        ));
+        return Err(format!("it has {}", uncommitted_changes(state.uncommitted)));
     }
     let tip = w.branch.as_deref().and_then(|b| {
         run_text(

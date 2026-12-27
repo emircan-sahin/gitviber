@@ -395,6 +395,12 @@ pub(super) enum Method {
     Patch(Value),
 }
 
+/// The largest answer read; a hundred changed files' patches can pass ureq's own 10 MB.
+const MAX_BODY: u64 = 64 << 20;
+
+const NOT_JSON: &str =
+    "GitHub's answer couldn't be read. A proxy or a sign-in page may have replaced it.";
+
 pub(super) const JSON: &str = "application/vnd.github+json";
 
 pub(super) fn call(
@@ -539,8 +545,20 @@ pub(super) fn request(
             .get("etag")
             .and_then(|v| v.to_str().ok())
             .map(str::to_string);
-        let text = resp.body_mut().read_to_string().unwrap_or_default();
-        let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        // An answer cut off or not GitHub's own is an error, never an empty one: that would show
+        // as "no pull requests", and stay so from the cache.
+        let text = resp
+            .body_mut()
+            .with_config()
+            .limit(MAX_BODY)
+            .read_to_string()
+            .map_err(transport_error)?;
+        let get = matches!(method, Method::Get);
+        let body: Value = if text.trim().is_empty() && (status != 200 || !get) {
+            Value::Null
+        } else {
+            serde_json::from_str(&text).map_err(|e| format!("{NOT_JSON}\n{e}"))?
+        };
         if cacheable {
             session
                 .etags
@@ -1242,6 +1260,69 @@ mod tests {
         // No ETag: nothing to revalidate against.
         c.store("/2", None, &json!(2), 10);
         assert!(c.tag("/2").is_none());
+    }
+}
+
+#[cfg(test)]
+mod broken_answers {
+    use super::*;
+    use std::io::{Read as _, Write as _};
+
+    /// Sends `answers` in turn, one a request, and gives the requests' headers back.
+    fn serve(answers: Vec<String>) -> (Session, std::sync::mpsc::Receiver<String>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (mut session, _) = fake::serve(vec![]);
+        session.api = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for answer in answers {
+                let (mut stream, _) = listener.accept().unwrap();
+                let (mut head, mut byte) = (vec![], [0u8]);
+                while !head.ends_with(b"\r\n\r\n") && stream.read(&mut byte).unwrap_or(0) == 1 {
+                    head.push(byte[0]);
+                }
+                let _ = tx.send(String::from_utf8_lossy(&head).to_lowercase());
+                let _ = stream.write_all(answer.as_bytes());
+            }
+        });
+        (session, rx)
+    }
+
+    fn answer(status: u16, length: usize, body: &str) -> String {
+        format!("HTTP/1.1 {status} X\r\nETag: \"t1\"\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}")
+    }
+
+    /// The connection drops halfway through a list, then a proxy answers with a page: errors,
+    /// and neither is remembered, so the next try asks for the list whole.
+    #[test]
+    fn a_cut_off_answer_is_an_error_and_never_cached() {
+        let (session, heads) = serve(vec![
+            answer(200, 500, "[{\"number\": 1"),
+            answer(200, 13, "<html></html>"),
+            answer(200, 0, ""),
+            answer(200, 3, "[7]"),
+            answer(304, 0, ""),
+        ]);
+        let get = || call(&session, Path::new("."), Method::Get, "/list");
+        assert!(get().is_err(), "cut off");
+        assert!(get().unwrap_err().starts_with(NOT_JSON));
+        assert!(get().is_err(), "empty");
+        assert_eq!(get().unwrap(), serde_json::json!([7]));
+        assert_eq!(
+            get().unwrap(),
+            serde_json::json!([7]),
+            "the good one is cached"
+        );
+        let conditional: Vec<bool> = heads.iter().map(|h| h.contains("if-none-match")).collect();
+        assert_eq!(conditional, [false, false, false, false, true]);
+    }
+
+    /// A merge or a label change may answer with no body at all.
+    #[test]
+    fn a_change_may_answer_with_nothing() {
+        let (session, _heads) = serve(vec![answer(204, 0, "")]);
+        let put = Method::Put(serde_json::json!({}));
+        assert_eq!(call(&session, Path::new("."), put, "/x"), Ok(Value::Null));
     }
 }
 

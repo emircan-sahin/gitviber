@@ -98,6 +98,17 @@ pub fn media(
     lfs_media(repo, smudged(repo, &spec)?)
 }
 
+/// Why the file at `path`, read as absent, can't be read, if it's there after all.
+fn unreadable(repo: &Path, path: &str) -> Option<String> {
+    let at = repo.join(path);
+    let e = at
+        .metadata()
+        .ok()
+        .filter(|m| m.is_file())
+        .and_then(|_| std::fs::File::open(&at).err())?;
+    Some(format!("{path} can't be read: {e}"))
+}
+
 /// `kind`: "unstaged" (index → worktree), "staged" (HEAD → index), "worktree" (HEAD → worktree),
 /// "commit" (parent → commit), "range" (base → sha, e.g. a pull request), "base" (base → worktree)
 /// or "files" (the worktree's `old_path` → its `path`).
@@ -114,18 +125,24 @@ pub fn diff_pair(
     worktree: impl Fn(&str) -> FileText + Sync,
 ) -> Result<DiffPair, String> {
     let (a, b) = sides(kind, sha, base)?;
-    let read = |rev: Option<String>, p: &str| {
+    let read = |rev: Option<String>, p: &str| -> Result<FileText, String> {
         let f = match &rev {
-            Some(rev) => blob(repo, rev, p),
+            Some(rev) => blob(repo, rev, p)?,
             None => worktree(p),
         };
         if f.exists {
-            lfs_text(repo, f)
-        } else {
-            gitlink(repo, rev.as_deref(), p).unwrap_or(f)
+            return Ok(lfs_text(repo, f));
+        }
+        if let Some(link) = gitlink(repo, rev.as_deref(), p) {
+            return Ok(link);
+        }
+        match rev {
+            None => unreadable(repo, p).map_or(Ok(f), Err),
+            Some(_) => Ok(f),
         }
     };
     let (original, modified) = both(|| read(a, old_path.unwrap_or(path)), || read(b, path));
+    let (original, modified) = (original?, modified?);
     let textual = |f: &FileText| !f.binary && !f.too_large && f.lfs_missing.is_none();
     let (rows, whitespace_hidden) = if textual(&original) && textual(&modified) {
         let ws = crate::diff::whitespace_mode(whitespace);

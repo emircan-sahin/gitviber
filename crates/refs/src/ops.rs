@@ -727,24 +727,26 @@ pub fn unless_left_behind(
     let handle = window.window_handle();
     cx.spawn(async move |cx| {
         let n = cx
-            .background_spawn(async move { api::branches::left_behind(&core).unwrap_or(0) })
+            .background_spawn(async move { api::branches::left_behind(&core) })
             .await;
         let _ = handle.update(cx, |_, window, cx| {
-            if n == 0 {
-                return go(window, cx);
-            }
-            let count = if n >= git::LEFT_BEHIND_MAX {
-                format!("{n}+ commits")
-            } else {
-                plural(n, "commit")
+            let text = match n {
+                Ok(0) => return go(window, cx),
+                Ok(n) => {
+                    let count = if n >= git::LEFT_BEHIND_MAX {
+                        format!("{n}+ commits")
+                    } else {
+                        plural(n, "commit")
+                    };
+                    let them = if n == 1 { "it" } else { "them" };
+                    format!("No branch holds the {count} made here: once you leave, only the reflog has {them}. Create a branch here first?")
+                }
+                Err(e) => format!("Checking whether a branch holds the commits made here failed. If none does, only the reflog has them once you leave. Create a branch here first?\n\n{e}"),
             };
             let rx = ask_or(
                 Ask::new(
                     "Leave commits behind?",
-                    format!(
-                        "No branch holds the {count} made here: once you leave, only the reflog has {}. Create a branch here first?",
-                        if n == 1 { "it" } else { "them" }
-                    ),
+                    text,
                     format!("{verb} anyway"),
                 )
                 .danger(),
@@ -1088,8 +1090,10 @@ pub fn delete_branch(
                 move |core, _| {
                     plain(if upstream {
                         api::branches::delete_merged(core, vec![], vec![name])
+                    } else if merged {
+                        api::branches::delete_merged(core, vec![name], vec![])
                     } else {
-                        api::branches::delete_branches(core, vec![name], !merged)
+                        api::branches::delete_branches(core, vec![name], true)
                     })
                 },
                 w,
@@ -1268,8 +1272,11 @@ pub fn branch_terminal(state: &Entity<RepoState>, name: String, window: &mut Win
     });
 }
 
-/// A fresh count decides force: git refuses a dirty or locked worktree otherwise, and the warning
-/// must say what gets lost. `then`: after it went through.
+/// Ignored files, and worktrees, a delete question names before it counts the rest.
+const NAMED: usize = 3;
+
+/// Reads what would be lost first, and says it: git itself refuses only uncommitted files. A
+/// worktree with another inside is left alone. `then`: after it went through.
 pub fn remove_worktree(
     state: &Entity<RepoState>,
     w: Worktree,
@@ -1277,131 +1284,220 @@ pub fn remove_worktree(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let name = folder_name(&w.path).to_string();
     let weak = state.downgrade();
-    let terminals = crate::hooks::terminals_in(&w.path, cx);
-    if w.prunable && !w.locked {
-        let drive = ["/Volumes/", "/media/", "/run/media/", "/mnt/"]
-            .iter()
-            .any(|p| w.path.starts_with(p));
-        let drive = if drive {
-            " It was on another drive: if that's only unplugged, plug it in instead."
-        } else {
-            ""
-        };
-        let branch = w
-            .branch
-            .as_deref()
-            .map(|b| format!(" {b}"))
-            .unwrap_or_default();
-        let rx = ask(
-            Ask::new(
-                "Prune worktree",
-                format!(
-                    "{name}'s folder is gone. Prune it from the worktree list?{drive} The branch{branch} stays."
-                ),
-                "Prune",
-            ),
-            window,
-            cx,
-        );
-        after_yes(rx, window, cx, move |win, cx| {
-            with(&weak, win, cx, |s, win, cx| {
-                let path = w.path.clone();
-                let rx = run(
-                    s,
-                    GitAction::new("Prune worktree")
-                        .untracked()
-                        .done(format!("Pruned {name}")),
-                    move |core, _| plain(api::worktrees::remove_worktree(core, path, false)),
-                    win,
-                    cx,
-                );
-                if let Some(then) = then {
-                    after_yes(rx, win, cx, then);
-                }
-            })
-        });
-        return;
-    }
     let core = gitviber_ui::core(cx);
     let path = w.path.clone();
-    let prunable = w.prunable;
-    let count = cx.background_spawn(async move {
-        if prunable {
-            0
-        } else {
-            api::worktrees::worktree_state(&core, path, false).map_or(0, |s| s.uncommitted)
-        }
-    });
+    let check = cx.background_spawn(async move { api::worktrees::removal_check(&core, path) });
     let handle = window.window_handle();
     cx.spawn(async move |cx| {
-        let changed = count.await;
+        let check = check.await;
         let _ = handle.update(cx, |_, window, cx| {
-            let branch = w.branch.as_deref().map(|b| format!(" The branch {b} stays.")).unwrap_or_default();
-            let lost = if changed > 0 { format!(" Its {changed} uncommitted {} will be lost.", if changed == 1 { "change" } else { "changes" }) } else { String::new() };
-            let reason = w.lock_reason.as_deref();
-            let lock = if w.in_use {
-                format!(" Something is working in it right now ({}); deleting pulls the folder out from under it.", reason.unwrap_or("it holds the lock"))
-            } else if w.locked {
-                format!(" It's locked{}; this overrides the lock. The lock on its row unlocks it instead.", reason.map(|r| format!(" ({r})")).unwrap_or_default())
-            } else {
-                String::new()
-            };
-            let shells = match terminals {
-                0 => String::new(),
-                1 => " A terminal runs in it; whatever runs there, like an agent or a dev server, loses its folder.".into(),
-                n => format!(" {n} terminals run in it; whatever runs there, like an agent or a dev server, loses its folder."),
-            };
-            let (title, text, ok) = if w.prunable {
-                let why = reason.map(|r| format!(" ({r})")).unwrap_or_default();
-                ("Prune worktree", format!("{name}'s folder is gone, but it's locked{why}: its drive may only be unplugged. Prune it anyway?{branch}"), "Prune")
-            } else {
-                ("Remove worktree", format!("Delete worktree {name} and its folder?{lost}{lock}{shells}{branch}"), "Delete worktree")
-            };
-            let rx = ask(Ask::new(title, text, ok).danger(), window, cx);
-            let force = changed > 0 || w.locked;
-            after_yes(rx, window, cx, move |win, cx| with(&weak, win, cx, |s, win, cx| go_remove(s, w, name, force, then, win, cx)));
+            ask_remove(weak, w, check, then, window, cx)
         });
     })
     .detach();
 }
 
-fn go_remove(
-    state: &Entity<RepoState>,
+fn ask_remove(
+    weak: WeakEntity<RepoState>,
     w: Worktree,
-    name: String,
-    force: bool,
+    check: Res<git::RemovalCheck>,
     then: Option<Then>,
     window: &mut Window,
     cx: &mut App,
 ) {
+    let name = folder_name(&w.path).to_string();
+    let check = match check.and_then(|c| removable(&w, &c).map(|()| c)) {
+        Ok(c) => c,
+        Err(why) => {
+            return Note::error(format!("Can't delete {name}"))
+                .detail(why)
+                .show(window, cx);
+        }
+    };
+    let terminals = crate::hooks::terminals_in(&w.path, cx);
+    let question = removal_question(&w, &check, terminals);
+    let agreed = git::Agreed {
+        uncommitted: check.uncommitted.ok(),
+        force: w.locked,
+    };
+    let rx = ask(question, window, cx);
+    after_yes(rx, window, cx, move |win, cx| {
+        with(&weak, win, cx, |s, win, cx| {
+            go_remove(s, w, agreed, then, win, cx)
+        })
+    });
+}
+
+/// Why `w` can't be deleted from here at all, or Ok to ask.
+fn removable(w: &Worktree, check: &git::RemovalCheck) -> Result<(), String> {
+    if !check.inside.is_empty() {
+        let names: Vec<&str> = check.inside.iter().map(|p| folder_name(p)).collect();
+        let (is, them) = match names.len() {
+            1 => ("Another worktree is", "that one"),
+            _ => ("Other worktrees are", "those"),
+        };
+        return Err(format!(
+            "{is} inside it and would be deleted with it: {}. Delete or move {them} first.",
+            listed(&names)
+        ));
+    }
+    match &check.uncommitted {
+        // Only force overrides a lock, and force skips git's own check as well.
+        Err(e) if w.locked => Err(format!(
+            "It's locked, and checking it for uncommitted changes failed. Unlock it on its row first.\n{e}"
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// "a, b, c and 3 more".
+fn listed<T: AsRef<str>>(names: &[T]) -> String {
+    let shown: Vec<&str> = names.iter().take(NAMED).map(AsRef::as_ref).collect();
+    match names.len() - shown.len() {
+        0 => shown.join(", "),
+        more => format!("{} and {more} more", shown.join(", ")),
+    }
+}
+
+/// What deleting (or pruning) `w` asks: everything `check` found that goes with it.
+fn removal_question(w: &Worktree, check: &git::RemovalCheck, terminals: usize) -> Ask {
+    let name = folder_name(&w.path);
+    let reason = w.lock_reason.as_deref();
+    let mut text = vec![match (w.prunable, w.locked) {
+        (true, false) => {
+            let drive = ["/Volumes/", "/media/", "/run/media/", "/mnt/"]
+                .iter()
+                .any(|p| w.path.starts_with(p));
+            format!(
+                "{name}'s folder is gone. Prune it from the worktree list?{}",
+                if drive {
+                    " It was on another drive: if that's only unplugged, plug it in instead."
+                } else {
+                    ""
+                }
+            )
+        }
+        (true, true) => format!(
+            "{name}'s folder is gone, but it's locked{}: its drive may only be unplugged. Prune it anyway?",
+            reason.map(|r| format!(" ({r})")).unwrap_or_default()
+        ),
+        _ => format!("Delete worktree {name} and its folder?"),
+    }];
+    if let Some(b) = w.branch.as_deref() {
+        text[0].push_str(&format!(" The branch {b} stays."));
+    }
+    match &check.uncommitted {
+        Ok(0) => {}
+        Ok(n) => text.push(format!(
+            "Its {} will be lost.",
+            plural(*n as usize, "uncommitted change")
+        )),
+        Err(e) => text.push(format!(
+            "Checking it for uncommitted changes failed, so there may be work in it. Git checks once more and won't delete it if it finds any.\n{e}"
+        )),
+    }
+    if let Some(branch) = &check.kept_on {
+        let n = check.commits;
+        let count = if n >= git::LEFT_BEHIND_MAX {
+            format!("{n}+ commits")
+        } else {
+            plural(n, "commit")
+        };
+        text.push(format!(
+            "Its {count} on no branch will be kept on a new one, {branch}."
+        ));
+    }
+    if !w.prunable {
+        match &check.ignored {
+            Ok(i) if i.is_empty() => {}
+            Ok(i) => text.push(format!("Files git ignores go too: {}.", listed(i))),
+            // The status above failed the same way; once is enough.
+            Err(_) if check.uncommitted.is_err() => {}
+            Err(_) => text.push("Checking it for ignored files (like .env) failed.".into()),
+        }
+        if w.in_use {
+            text.push(format!(
+                "Something is working in it right now ({}); deleting pulls the folder out from under it.",
+                reason.unwrap_or("it holds the lock")
+            ));
+        } else if w.locked {
+            text.push(format!(
+                "It's locked{}; this overrides the lock. The lock on its row unlocks it instead.",
+                reason.map(|r| format!(" ({r})")).unwrap_or_default()
+            ));
+        }
+        match terminals {
+            0 => {}
+            1 => text.push("A terminal runs in it; whatever runs there, like an agent or a dev server, loses its folder.".into()),
+            n => text.push(format!("{n} terminals run in it; whatever runs there, like an agent or a dev server, loses its folder.")),
+        }
+    }
+    let (title, ok) = if w.prunable {
+        ("Prune worktree", "Prune")
+    } else {
+        ("Remove worktree", "Delete worktree")
+    };
+    let losses = text.split_off(1);
+    if !losses.is_empty() {
+        text.push(losses.join("\n"));
+    }
+    let question = Ask::new(title, text.join("\n\n"), ok);
+    if w.prunable && !w.locked {
+        question
+    } else {
+        question.danger()
+    }
+}
+
+fn go_remove(
+    state: &Entity<RepoState>,
+    w: Worktree,
+    agreed: git::Agreed,
+    then: Option<Then>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let name = folder_name(&w.path).to_string();
     let weak = state.downgrade();
-    let again = (w.clone(), name.clone());
-    // git refuses any worktree with submodules checked out, clean or not, unless forced.
-    let action = GitAction::new("Remove worktree").untracked().done(format!("Worktree {name} removed")).on_error(move |e, window, cx| {
-        if force || !e.contains("working trees containing submodules cannot be moved or removed") {
+    let again = (w.clone(), agreed.clone());
+    let label = if w.prunable {
+        "Prune worktree"
+    } else {
+        "Remove worktree"
+    };
+    let done = if w.prunable {
+        format!("Pruned {name}")
+    } else {
+        format!("Worktree {name} removed")
+    };
+    // git refuses any worktree with submodules checked out, clean or not, unless forced. Force
+    // skips its check for changes as well, so never on a worktree that couldn't be checked.
+    let forceable = !agreed.force && agreed.uncommitted.is_some();
+    let action = GitAction::new(label).untracked().done(done).on_error(move |e, window, cx| {
+        if !forceable || !e.contains("working trees containing submodules cannot be moved or removed") {
             return false;
         }
         let rx = ask(
             Ask::new(
                 "Remove worktree",
-                format!("{} has submodules, which git only removes with force: everything in it goes, including commits made only inside its submodules. Delete anyway?", again.1),
+                format!("{name} has submodules, which git only removes with force: everything in it goes, including commits made only inside its submodules. Delete anyway?"),
                 "Delete worktree",
             )
             .danger(),
             window,
             cx,
         );
-        let (weak, w, name) = (weak.clone(), again.0.clone(), again.1.clone());
-        after_yes(rx, window, cx, move |win, cx| with(&weak, win, cx, |s, win, cx| go_remove(s, w, name, true, None, win, cx)));
+        let (weak, (w, mut agreed)) = (weak.clone(), again.clone());
+        agreed.force = true;
+        after_yes(rx, window, cx, move |win, cx| with(&weak, win, cx, |s, win, cx| go_remove(s, w, agreed, None, win, cx)));
         true
     });
     let path = w.path.clone();
     let rx = run(
         state,
         action,
-        move |core, _| plain(api::worktrees::remove_worktree(core, path, force)),
+        move |core, _| plain(api::worktrees::remove_worktree(core, path, agreed)),
         window,
         cx,
     );
@@ -1699,6 +1795,50 @@ mod tests {
 
     fn at(s: Option<&str>) -> Option<String> {
         s.map(Into::into)
+    }
+
+    #[test]
+    fn a_delete_question_names_all_that_goes() {
+        let w = Worktree {
+            path: "/w/agent".into(),
+            detached: true,
+            ..Default::default()
+        };
+        let check = |uncommitted, commits: usize| git::RemovalCheck {
+            inside: vec![],
+            commits,
+            kept_on: (commits > 0).then(|| "agent".into()),
+            uncommitted,
+            ignored: Ok(vec![".env".into(), "node_modules/".into()]),
+        };
+        let q = removal_question(&w, &check(Ok(2), 6), 0);
+        assert_eq!(
+            q.message.as_ref(),
+            "Delete worktree agent and its folder?\n\n\
+             Its 2 uncommitted changes will be lost.\n\
+             Its 6 commits on no branch will be kept on a new one, agent.\n\
+             Files git ignores go too: .env, node_modules/."
+        );
+        // A failed check says so; it never reads as "nothing to lose".
+        let failed = check(Err("index file corrupt".into()), 0);
+        let q = removal_question(&w, &failed, 0);
+        assert!(
+            q.message.contains("uncommitted changes failed"),
+            "{}",
+            q.message
+        );
+        assert!(q.message.contains("index file corrupt"));
+        assert!(removable(&w, &failed).is_ok());
+        let locked = Worktree {
+            locked: true,
+            ..w.clone()
+        };
+        assert!(removable(&locked, &failed).is_err());
+        let nested = git::RemovalCheck {
+            inside: vec!["/w/agent/.claude/worktrees/inner".into()],
+            ..check(Ok(0), 0)
+        };
+        assert!(removable(&w, &nested).unwrap_err().contains("inner"));
     }
 
     #[test]

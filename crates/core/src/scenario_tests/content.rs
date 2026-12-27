@@ -600,3 +600,93 @@ fn a_save_that_fails_leaves_the_file_as_it_was() {
     assert!(vfs::write_file(&r, "new.md", &long).is_err());
     assert!(!r.join("new.md").exists());
 }
+
+/// Quick open's list holds only files there are to open: no worktree or repository inside, no
+/// link to a folder, and nothing a sparse checkout left out.
+#[cfg(unix)]
+#[test]
+fn the_file_list_holds_only_files() {
+    use std::os::unix::fs::symlink;
+    let sb = Sandbox::new("only-files");
+    let r = sb.path("r");
+    init(&r);
+    write_commit(&r, "kept/a.txt", "a\n", "a");
+    write_commit(&r, "left/b.txt", "b\n", "b");
+    write_commit(&r, "left/c.txt", "c\n", "c");
+    symlink("kept", r.join("folder-link")).unwrap();
+    symlink("kept/a.txt", r.join("file-link")).unwrap();
+    stage(&r, &["folder-link".into(), "file-link".into()]).unwrap();
+    commit(&r, "links", &CommitOptions::default(), &Net::default()).unwrap();
+    symlink("kept", r.join("new-link")).unwrap();
+    init(&r.join("nested"));
+    run(&r, &["worktree", "add", "-q", "wt"]).unwrap();
+    fs::write(r.join("new.txt"), "n\n").unwrap();
+    let list = || {
+        let mut files = vfs::list_files(&r).unwrap();
+        files.sort();
+        files
+    };
+    let kept = [
+        "file-link",
+        "kept/a.txt",
+        "left/b.txt",
+        "left/c.txt",
+        "new.txt",
+    ];
+    assert_eq!(list(), kept);
+
+    let cone = ["file-link", "folder-link", "kept/*"];
+    let set = ["sparse-checkout", "set", "--no-cone"];
+    run(&r, &[&set[..], &cone].concat()).unwrap();
+    assert!(!r.join("left").exists());
+    assert_eq!(list(), ["file-link", "kept/a.txt", "new.txt"]);
+    // One of those made again by hand is there to open.
+    fs::create_dir(r.join("left")).unwrap();
+    fs::write(r.join("left/b.txt"), "again\n").unwrap();
+    assert_eq!(list(), ["file-link", "kept/a.txt", "left/b.txt", "new.txt"]);
+}
+
+/// A side that can't be read is an error, not a file added or deleted whole: an object missing
+/// from a damaged or partial clone, a file without read permission. One that isn't there is absent.
+#[test]
+fn a_side_that_cant_be_read_is_an_error() {
+    let sb = Sandbox::new("unreadable");
+    let r = sb.path("r");
+    init(&r);
+    write_commit(&r, "a.txt", "one\n", "base");
+    fs::write(r.join("a.txt"), "two\n").unwrap();
+    fs::write(r.join("new.txt"), "new\n").unwrap();
+    let pair = |kind: &str, path: &str, sha: Option<&str>| {
+        diff_pair(&r, kind, path, None, sha, None, None, |p| {
+            vfs::read_diff_side(&r, p)
+        })
+    };
+    let head = rev(&r, "HEAD");
+    // Absent, in every way a side can be.
+    for (kind, path, sha) in [
+        ("unstaged", "new.txt", None),
+        ("worktree", "new.txt", None),
+        ("staged", "never.txt", None),
+        ("commit", "a.txt", Some(head.as_str())),
+    ] {
+        let p = pair(kind, path, sha).unwrap();
+        assert!(!p.original.exists, "{kind} {path}");
+    }
+
+    #[cfg(unix)]
+    if unsafe { libc::geteuid() } != 0 {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |m| fs::set_permissions(r.join("a.txt"), fs::Permissions::from_mode(m)).unwrap();
+        mode(0o000);
+        let err = pair("unstaged", "a.txt", None).err();
+        mode(0o644);
+        assert!(err.unwrap().contains("a.txt can't be read"));
+    }
+
+    let oid = rev(&r, "HEAD:a.txt");
+    fs::remove_file(r.join(".git/objects").join(&oid[..2]).join(&oid[2..])).unwrap();
+    for kind in ["unstaged", "staged", "worktree"] {
+        assert!(pair(kind, "a.txt", None).is_err(), "{kind}");
+    }
+    assert!(text_at(&r, &head, "a.txt").is_err());
+}

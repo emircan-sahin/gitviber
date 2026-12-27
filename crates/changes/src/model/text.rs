@@ -39,7 +39,7 @@ pub struct Parsed {
     pub trailing_newline: bool,
 }
 
-fn marker(line: &str, m: &str) -> Option<String> {
+pub(super) fn marker(line: &str, m: &str) -> Option<String> {
     let l = line.strip_suffix('\r').unwrap_or(line);
     if l == m || l.starts_with(&format!("{m} ")) {
         Some(l[m.len()..].trim().to_string())

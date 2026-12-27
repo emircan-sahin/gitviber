@@ -234,6 +234,42 @@ fn a_renamed_file_keeps_its_unsaved_typing(cx: &mut TestAppContext) {
     _ = std::fs::remove_dir_all(&repo);
 }
 
+/// The same for a tab in the split: its next save goes to the new name, not back to the old one.
+#[gpui_kit::test]
+fn a_renamed_file_in_the_split_keeps_its_unsaved_typing(cx: &mut TestAppContext) {
+    setup(cx);
+    let repo = small_repo("rename-split");
+    let (ws, cx) = open_repo(cx, &repo);
+    open(cx, &ws, "a.txt");
+    let view = open(cx, &ws, "src/b.rs");
+    let code = code_of(cx, &view).expect("the text shows");
+    type_in(cx, &code, "mine ");
+    cx.update(|window, cx| {
+        ws.update(cx, |ws, cx| {
+            assert!(ws.move_tab_to_secondary("file::src/b.rs", None, window, cx))
+        })
+    });
+    let weak = ws.downgrade();
+    let unsaved = cx.update(|_, cx| crate::unsaved_in(&weak, &["src"], cx));
+    assert_eq!(unsaved, ["src/b.rs"], "the Trash's confirm names it");
+    let panel = explorer(cx, &ws);
+    cx.update(|window, cx| panel.update(cx, |p, cx| p.reveal("src/b.rs", false, window, cx)));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        panel.update(cx, |p, cx| {
+            p.rename_for_test("src/b.rs", "c.rs", window, cx)
+        })
+    });
+    cx.run_until_parked();
+    let task = cx.update(|window, cx| code.update(cx, |c, cx| c.save_task(window, cx)));
+    let saved = outcome(cx, task.unwrap());
+    cx.run_until_parked();
+    assert_eq!(saved.get(), Some(true));
+    let text = std::fs::read_to_string(repo.join("src/c.rs")).unwrap();
+    assert_eq!(text, "mine b\n");
+    assert!(!repo.join("src/b.rs").exists());
+}
+
 /// A file renamed under typing takes its new name's kind: its language follows, a preview the
 /// name can't have goes back to the code, and a media name keeps the text without saying the
 /// disk changed. A folder rename builds the preview again, for its links' new folder.

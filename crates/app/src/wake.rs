@@ -91,7 +91,9 @@ pub fn fingerprint(root: &Path) -> Option<u64> {
                     "--porcelain=v2",
                     "-z",
                     "--branch",
-                    "--untracked-files=normal",
+                    // Each file in a new folder, not the folder alone: an edit in one changes
+                    // neither the folder's line nor its time.
+                    "--untracked-files=all",
                 ],
             )
             .ok()
@@ -203,6 +205,13 @@ u UU N... 100644 100644 100644 100644 a b c c.rs\0\
         git(&dir, &["commit", "-qam", "second"]);
         away_and_back(GAP, cx);
         assert_eq!(revision(cx), 4, "a commit made elsewhere");
+        std::fs::create_dir(dir.join("new")).unwrap();
+        std::fs::write(dir.join("new/file.txt"), "one\n").unwrap();
+        away_and_back(GAP, cx);
+        assert_eq!(revision(cx), 5, "a new folder");
+        std::fs::write(dir.join("new/file.txt"), "two, longer\n").unwrap();
+        away_and_back(GAP, cx);
+        assert_eq!(revision(cx), 6, "an edit in it");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

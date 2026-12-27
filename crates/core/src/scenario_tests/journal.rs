@@ -399,3 +399,68 @@ fn an_entry_id_names_one_worktrees_action_only() {
     assert_eq!(rev(&b, "HEAD"), tip);
     j.step(&a, false, Some(ia), &Mutex::new(())).unwrap();
 }
+
+/// "Take Current Version" on a file being resolved by hand (or by an agent): undo brings back
+/// what was written and the conflict itself, until the merge goes on.
+#[test]
+fn taking_a_side_of_a_conflict_can_be_undone() {
+    let sb = Sandbox::new("j-resolve");
+    let r = sb.path("r");
+    init(&r);
+    write_commit(&r, "dir/a b.txt", "base\n", "base");
+    write_commit(&r, "gone.txt", "base\n", "gone");
+    switch_branch(&r, "feature", true, &Net::default()).unwrap();
+    write_commit(&r, "dir/a b.txt", "feature\n", "f");
+    write_commit(&r, "gone.txt", "feature\n", "g");
+    switch_branch(&r, "main", false, &Net::default()).unwrap();
+    write_commit(&r, "dir/a b.txt", "main\n", "m");
+    run(&r, &["rm", "-q", "gone.txt"]).unwrap();
+    commit(&r, "rm", &CommitOptions::default(), &Net::default()).unwrap();
+    assert!(merge(&r, "feature", MergeKind::Ff, false).unwrap());
+    fs::write(r.join("dir/a b.txt"), "half resolved\n").unwrap();
+    fs::write(r.join("gone.txt"), "kept by hand\n").unwrap();
+
+    let state = || run_text(&r, &["status", "--porcelain"]).unwrap();
+    let read = |p: &str| fs::read_to_string(r.join(p)).ok();
+    let conflicted = "UU \"dir/a b.txt\"\nDU gone.txt\n";
+    assert_eq!(state(), conflicted);
+    let stages = run_text(&r, &["ls-files", "-u"]).unwrap();
+    let j = Journal::default();
+    let paths = ["dir/a b.txt".to_string(), "gone.txt".to_string()];
+    let take = |paths: &[String], side: Side| {
+        let list = paths.to_vec();
+        let write = move |r: &Path| resolve_sides(r, &list, side);
+        j.resolve(&r, "Resolve".into(), paths, &Mutex::new(()), write)
+    };
+    let id = take(&paths, Side::Ours).unwrap();
+    assert_eq!(id, j.last(&r));
+    assert_eq!(
+        (read("dir/a b.txt"), read("gone.txt")),
+        (Some("main\n".into()), None)
+    );
+
+    for _ in 0..2 {
+        step(&j, &r, false).unwrap();
+        assert_eq!(state(), conflicted);
+        assert_eq!(run_text(&r, &["ls-files", "-u"]).unwrap(), stages);
+        assert_eq!(read("dir/a b.txt").as_deref(), Some("half resolved\n"));
+        assert_eq!(read("gone.txt").as_deref(), Some("kept by hand\n"));
+        step(&j, &r, true).unwrap();
+        assert_eq!(read("dir/a b.txt").as_deref(), Some("main\n"));
+        assert!(run_text(&r, &["ls-files", "-u"]).unwrap().is_empty());
+    }
+
+    // One that isn't in conflict any more: none of them is touched.
+    step(&j, &r, false).unwrap();
+    stage(&r, &["gone.txt".into()]).unwrap();
+    assert!(take(&paths, Side::Theirs).is_err());
+    assert_eq!(read("dir/a b.txt").as_deref(), Some("half resolved\n"));
+
+    // Merged since: the conflict's stages must not come back into a finished merge.
+    take(&paths[..1], Side::Ours).unwrap();
+    assert!(j.view(&r).undo_blocked.is_none());
+    assert!(!op_continue(&r).unwrap());
+    assert!(j.view(&r).undo_blocked.is_some());
+    assert!(step(&j, &r, false).is_err());
+    assert_eq!(state(), "");
+}

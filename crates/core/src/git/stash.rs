@@ -69,6 +69,33 @@ pub struct StashWhat<'a> {
     pub paths: &'a [String],
 }
 
+/// The old names of the renames in `paths` not in it yet: those deleted in the index, and those
+/// `git add -N` made of a move that isn't staged. A stash of a new name alone leaves the old
+/// one's deletion staged: neither file is there, and the stash then won't pop.
+fn old_names(repo: &Path, paths: &[String]) -> Result<[Vec<String>; 2], String> {
+    let renamed = |staged: bool| -> Result<Vec<String>, String> {
+        if paths.is_empty() {
+            return Ok(vec![]);
+        }
+        let mut args = vec!["diff", "--name-status", "-z", "-M", "--diff-filter=R"];
+        args.extend(staged.then_some("--cached"));
+        let out = run_text(repo, &args)?;
+        // "R100", the old name, the new one.
+        let mut fields = out.split('\0');
+        let mut old = vec![];
+        while let (Some(_), Some(from), Some(to)) = (fields.next(), fields.next(), fields.next()) {
+            if paths.iter().any(|p| p == to) && !paths.iter().any(|p| p == from) {
+                old.push(from.to_string());
+            }
+        }
+        Ok(old)
+    };
+    Ok([renamed(true)?, renamed(false)?])
+}
+
+/// What git says when the staged changes don't come off the working tree.
+const STAGED_REFUSED: &str = "Cannot remove worktree changes";
+
 /// Stashes local changes (see `StashWhat`).
 pub fn stash_push(repo: &Path, message: &str, what: StashWhat) -> Result<(), String> {
     let top = || run_text(repo, &["rev-parse", "-q", "--verify", "refs/stash"]).ok();
@@ -85,14 +112,42 @@ pub fn stash_push(repo: &Path, message: &str, what: StashWhat) -> Result<(), Str
     }
     // Literal pathspecs break the cleanup of stashed untracked files (they would be saved and
     // still left in place), so they're off, and each path says it's literal itself.
+    let [deleted, moved] = old_names(repo, what.paths)?;
     if !what.paths.is_empty() {
         args.push("--".into());
-        args.extend(what.paths.iter().map(|p| format!(":(literal){p}")));
+        let all = what.paths.iter().chain(&deleted).chain(&moved);
+        args.extend(all.map(|p| format!(":(literal){p}")));
     }
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let mut cmd = command(repo, &args);
     cmd.env("GIT_LITERAL_PATHSPECS", "0");
-    exec(cmd, "git stash", &[], None, None)?;
+    // git stash refuses a path the index doesn't have: a rename's old name goes back in for it.
+    let index = |verb: &[&str]| {
+        let paths = deleted.iter().map(String::as_str);
+        let args: Vec<&str> = verb.iter().copied().chain(paths).collect();
+        run(repo, &args)
+    };
+    if !deleted.is_empty() {
+        index(&["reset", "-q", "--"])?;
+    }
+    if let Err(e) = exec(cmd, "git stash", &[], None, None) {
+        let made = top().filter(|_| top() != before);
+        // --staged takes its changes out in one step, all or none. Refused, the stash git had
+        // already saved holds nothing that isn't still here, and each try would add another.
+        if let Some(sha) = made.as_deref().filter(|_| e.contains(STAGED_REFUSED)) {
+            stash_drop(repo, sha.trim())?;
+            return Err("Some of the staged lines were changed again since, so git can't take only the staged version away. Stage those files again, or stash everything.".into());
+        }
+        if made.is_some() {
+            return Err(format!(
+                "{e}\nThe changes were saved in a stash before this failed."
+            ));
+        }
+        if !deleted.is_empty() {
+            index(&["rm", "-q", "--cached", "--"])?;
+        }
+        return Err(e);
+    }
     // With nothing to save git says so on stdout and still succeeds.
     if top() == before {
         return Err("There are no local changes to stash.".into());

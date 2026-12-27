@@ -963,6 +963,15 @@ impl Workspace {
             handle: Some(handle),
             selection: Some(selection),
         };
+        // A preview worked in stays: replacing it would lose, unasked, edits it keeps nowhere.
+        let app: &App = cx;
+        let worked_in = self.tabs.tabs().iter().find(|t| {
+            let kept = t.item.handle.as_ref().is_none_or(|h| h.keeps_edits(app));
+            t.preview && !kept && t.item.is_dirty(app)
+        });
+        if let Some(key) = worked_in.map(|t| t.key.clone()) {
+            self.tabs.pin(&key);
+        }
         match beside {
             Some(beside) => self.tabs.open_beside(key.clone(), beside, tab),
             None => self.tabs.open(key.clone(), preview, tab),

@@ -34,10 +34,12 @@ fn row(tag: ChangeTag, old: Option<usize>, new: Option<usize>, e: Vec<[u32; 2]>)
     }
 }
 
-// Word refinement is quadratic-ish; past either limit a replaced block is shown without emphasis
-// (the byte cap protects against single-line minified JS/CSS/JSON bundles).
+// Word refinement is quadratic-ish; past any of these a replaced block is shown without emphasis.
+// A minified bundle's one line goes by its own length, which no written line has; the block's
+// is far above what the cells let a block of ordinary lines reach.
 const MAX_INLINE_CELLS: usize = 20_000;
-const MAX_INLINE_BYTES: usize = 16 * 1024;
+const MAX_INLINE_LINE: usize = 8 * 1024;
+const MAX_INLINE_BYTES: usize = 64 * 1024;
 
 /// Length in UTF-16 units, the offsets JS strings use.
 fn utf16(s: &str) -> u32 {
@@ -75,16 +77,15 @@ pub fn rows(old: &str, new: &str, ws: WhitespaceMode) -> (Vec<Row>, bool) {
             new_len,
         } = *op
         {
-            let old_bytes: usize = (old_index..old_index + old_len)
-                .filter_map(|i| diff.old_slice(i))
+            let old = (old_index..old_index + old_len).filter_map(|i| diff.old_slice(i));
+            let new = (new_index..new_index + new_len).filter_map(|i| diff.new_slice(i));
+            let (bytes, longest) = old
+                .chain(new)
                 .map(str::len)
-                .sum();
-            let new_bytes: usize = (new_index..new_index + new_len)
-                .filter_map(|i| diff.new_slice(i))
-                .map(str::len)
-                .sum();
+                .fold((0, 0), |(sum, max), n| (sum + n, n.max(max)));
             if old_len * new_len <= MAX_INLINE_CELLS
-                && old_bytes.saturating_add(new_bytes) <= MAX_INLINE_BYTES
+                && longest <= MAX_INLINE_LINE
+                && bytes <= MAX_INLINE_BYTES
             {
                 for change in diff.iter_inline_changes_with_options(op, opts) {
                     let mut ranges: Vec<[u32; 2]> = Vec::new();
@@ -161,6 +162,28 @@ mod tests {
         assert_eq!(r[1].e, vec![[8, 10]]); // semantic cleanup keeps "2;" together
         assert_eq!((r[2].k, r[2].o, r[2].n), (0, 2, 2));
         assert_eq!((r[3].k, r[3].n, r[3].e.len()), (1, 3, 0));
+    }
+
+    /// A hundred reworded lines, or two long Markdown paragraphs, still show which words changed;
+    /// a minified line doesn't.
+    #[test]
+    fn long_ordinary_blocks_keep_their_words() {
+        let line = |i: usize, w: &str| {
+            format!(
+                "    let value_{i} = {w}(argument_{i}, \"{}\");\n",
+                "x".repeat(50)
+            )
+        };
+        let text = |w: &str| (0..100).map(|i| line(i, w)).collect::<String>();
+        let words = |old: &str, new: &str| {
+            let (r, _) = rows(old, new, WhitespaceMode::Exact);
+            r.iter().filter(|r| !r.e.is_empty()).count()
+        };
+        assert_eq!(words(&text("before"), &text("after")), 200);
+        let prose = |w: &str| format!("{}{w} end.\n", "Some words of a paragraph. ".repeat(180));
+        assert_eq!(words(&prose("old"), &prose("new")), 2);
+        let minified = |w: &str| format!("{}{w};\n", "var a=1;".repeat(2000));
+        assert_eq!(words(&minified("old"), &minified("new")), 0);
     }
 
     #[test]

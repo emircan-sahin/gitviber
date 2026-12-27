@@ -621,3 +621,24 @@ fn large_staged_checks_tens_of_thousands_of_files() {
         .expect("large_staged hung on cat-file's pipes");
     assert_eq!(found.unwrap(), 0);
 }
+
+/// An amend is for the commit whose message was edited, not for one an agent made since.
+#[test]
+fn an_amend_is_refused_once_head_moved_on() {
+    let sb = Sandbox::new("amend-moved");
+    let r = sb.path("r");
+    init(&r);
+    write_commit(&r, "a.txt", "a\n", "mine");
+    let mine = rev(&r, "HEAD");
+    write_commit(&r, "b.txt", "b\n", "the agent's");
+    let head = rev(&r, "HEAD");
+    let net = Net::default();
+    let err = amend(&r, &mine, "mine, better", &AMEND, &net).unwrap_err();
+    assert!(err.contains("Another commit was made since"), "{err}");
+    assert_eq!(rev(&r, "HEAD"), head);
+    amend(&r, &head, "the agent's, better", &AMEND, &net).unwrap();
+    assert_eq!(
+        log(&r, None, 0, 1).unwrap()[0].subject,
+        "the agent's, better"
+    );
+}
