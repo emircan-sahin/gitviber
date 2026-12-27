@@ -9,15 +9,16 @@ use std::time::{Duration, Instant};
 use gitviber_core::api;
 use gitviber_markdown::{Callouts, MarkdownBase, MarkdownView};
 use gitviber_ui::memory::Live;
-use gitviber_ui::widgets::{Toggle as _, segmented};
+use gitviber_ui::widgets::{Toggle as _, own_scroll, segmented};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::{
     App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Task, Window, canvas, div, prelude::FluentBuilder as _, px, rems,
+    ParentElement as _, Pixels, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Task, Window, canvas, div,
+    prelude::FluentBuilder as _, px, rems,
 };
 
 use crate::logic::text::github_markdown;
@@ -38,6 +39,7 @@ pub struct MarkdownInput {
     previewing: bool,
     /// The draft rendered, built on the switch and dropped on Write; None for an empty draft.
     preview: Option<Entity<MarkdownView>>,
+    preview_scroll: ScrollHandle,
     /// The box's height as last drawn: the preview takes it, so nothing around it moves.
     height: Rc<Cell<Pixels>>,
     /// The preview's: keys go on reaching the host (⌘↵ posts, Esc cancels) while it shows.
@@ -68,6 +70,7 @@ impl MarkdownInput {
             small: false,
             previewing: false,
             preview: None,
+            preview_scroll: ScrollHandle::new(),
             height: Rc::default(),
             focus: cx.focus_handle(),
             signs: None,
@@ -222,7 +225,7 @@ impl Render for MarkdownInput {
         );
         let body = if on {
             let height = self.height.get();
-            div()
+            let body = div()
                 .id("md-preview-body")
                 .track_focus(&self.focus)
                 .when(height > px(0.), |d| d.h(height))
@@ -242,7 +245,8 @@ impl Render for MarkdownInput {
                         .italic()
                         .child("Nothing to preview"),
                 })
-                .into_any_element()
+                .track_scroll(&self.preview_scroll);
+            own_scroll("md-preview-scroll", &self.preview_scroll, body).into_any_element()
         } else {
             let height = self.height.clone();
             let input = Textarea::new(&self.input);

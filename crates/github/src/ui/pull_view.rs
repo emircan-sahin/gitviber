@@ -19,13 +19,16 @@ use gitviber_ui::actions::editor;
 use gitviber_ui::keymap::scroll::{self, Step};
 use gitviber_ui::memory::Live;
 use gitviber_ui::settings::PinchZoom;
-use gitviber_ui::widgets::{Ends, FileIcon, LineCounts, PathLabel, StatusLetter, list_step};
+use gitviber_ui::widgets::{
+    Ends, FileIcon, LineCounts, PathLabel, StatusLetter, list_step, own_scroll, watch_height,
+};
 use gitviber_ui::workspace::{PullRange, TabIcon, TabItem, Toast, Workspace};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::InputEvent;
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::{
@@ -76,8 +79,10 @@ fn row_h(t: &AppTheme) -> Pixels {
     px(28. * t.ui_scale)
 }
 
-fn commits_h(t: &AppTheme) -> Pixels {
-    px(360. * t.ui_scale)
+/// How high a list inside the page grows before it scrolls on its own: 60% of the page, and
+/// never under 14 rows.
+fn list_room(page_height: Pixels, t: &AppTheme) -> Pixels {
+    (page_height * 0.6).max(row_h(t) * 14.)
 }
 /// How far past the commits list's view its lines are still drawn.
 const COMMITS_OVERSCAN: Pixels = px(360.);
@@ -166,6 +171,8 @@ pub struct PullView {
     /// The page as a list: all above the conversation, then each comment, so a long thread
     /// draws only what's in view.
     page: ListState,
+    /// As last laid out: how high the lists inside may grow.
+    page_height: Pixels,
     find: PageFind,
     /// The commits list's keys: the row they're on, by its sha.
     commits_focus: FocusHandle,
@@ -293,6 +300,7 @@ impl PullView {
             generation: Cache::generation(cx),
             focus: cx.focus_handle(),
             page,
+            page_height: px(0.),
             find: PageFind::default(),
             commits_focus,
             commits_scroll: ScrollHandle::new(),
@@ -721,7 +729,7 @@ impl PullView {
     }
 
     /// Where the commits list's keys are: the row last landed on, else the picked end, else the
-    /// first.
+    /// top one, the newest.
     fn commit_at(&self) -> Option<usize> {
         let commits = self.commits();
         let find = |sha: &str| commits.iter().position(|c| c.sha == sha);
@@ -729,7 +737,7 @@ impl PullView {
             .as_deref()
             .and_then(find)
             .or_else(|| self.pick.as_ref().and_then(|p| find(&p.to)))
-            .or((!commits.is_empty()).then_some(0))
+            .or(commits.len().checked_sub(1))
     }
 
     /// ↑/↓, Home/End, PgUp/PgDn land on a commit as a click does (its changes alone), Space
@@ -747,9 +755,10 @@ impl PullView {
         let key = ev.keystroke.key.as_str();
         let sha = |this: &Self, i: usize| this.commits()[i].sha.clone();
         if m.shift {
+            // The row above is the newer commit.
             let to = match key {
-                "up" => at.checked_sub(1),
-                "down" => (at + 1 < n).then_some(at + 1),
+                "up" => (at + 1 < n).then_some(at + 1),
+                "down" => at.checked_sub(1),
                 _ => return,
             };
             cx.stop_propagation();
@@ -769,9 +778,12 @@ impl PullView {
             "escape" if self.pick.is_some() => self.set_pick(None, cx),
             "space" => self.click_commit(sha(self, at), false, cx),
             _ => {
-                let Some(to) = list_step(&ev.keystroke, Some(at), n, Ends::Stop, false) else {
+                // The keys move by row, and the rows run newest first.
+                let row = n - 1 - at;
+                let Some(row) = list_step(&ev.keystroke, Some(row), n, Ends::Stop, false) else {
                     return;
                 };
+                let to = n - 1 - row;
                 if to != at || self.pick.is_none() {
                     self.commits_to = Some(to);
                     self.click_commit(sha(self, to), false, cx);
@@ -2027,7 +2039,7 @@ impl PullView {
         if let Some(log) = &data.log {
             // The error is at the log's end: only the tail shows, the whole copies.
             let tail = log_tail(log);
-            col = col.child(
+            let log =
                 div()
                     .id(("log", id as usize))
                     .mt(px(6.))
@@ -2043,8 +2055,8 @@ impl PullView {
                     .text_size(rems(0.69))
                     .children(lines(tail).map(|r| {
                         div().child(marks.slice(("log", row), tail, r, cx).within(&f.log))
-                    })),
-            );
+                    }));
+            col = col.child(own_scroll(("log-scroll", id as usize), &f.log, log));
         }
         if let Some(e) = &data.annotations_error {
             col = col.child(div().mt(px(4.)).child(error_text(
@@ -2129,7 +2141,8 @@ impl PullView {
         let cursor = self
             .commit_at()
             .filter(|_| self.commits_focus.is_focused(window));
-        let (day_height, row_height, list_height) = (day_h(&t), row_h(&t), commits_h(&t));
+        let (day_height, row_height) = (day_h(&t), row_h(&t));
+        let list_height = list_room(self.page_height, &t);
         // The open messages as the last frame drew them.
         for (child, sha) in std::mem::take(&mut self.bodies_drawn) {
             if let Some(b) = self.commits_scroll.bounds_for_item(child) {
@@ -2139,11 +2152,9 @@ impl PullView {
         self.body_heights
             .retain(|sha, _| self.open_bodies.contains(sha));
         let asked = std::mem::take(&mut self.bodies_asked);
+        // The view is at most this high; last frame's own height lags while it grows.
         let view_top = -self.commits_scroll.offset().y;
-        let view_h = Some(self.commits_scroll.bounds().size.height)
-            .filter(|h| *h > px(0.))
-            .unwrap_or(list_height);
-        let near = (view_top - COMMITS_OVERSCAN)..(view_top + view_h + COMMITS_OVERSCAN);
+        let near = (view_top - COMMITS_OVERSCAN)..(view_top + list_height + COMMITS_OVERSCAN);
         let shown = |y: Pixels, h: Pixels| y + h > near.start && y < near.end;
         let to = self.commits_to.take().filter(|&ix| ix < commits.len());
         let keep = self.commits_keep;
@@ -2157,7 +2168,7 @@ impl PullView {
             }
         };
         let (mut y, mut unmeasured) = (px(0.), false);
-        for (n, (day, range)) in by_day(commits).into_iter().enumerate() {
+        for (n, (day, range)) in by_day(commits).into_iter().enumerate().rev() {
             if keep == Some(CommitLine::Day(n)) || shown(y, day_height) {
                 flush(&mut rows, &mut gap);
                 rows.push(
@@ -2184,7 +2195,7 @@ impl PullView {
                 gap += day_height;
             }
             y += day_height;
-            for ix in range {
+            for ix in range.rev() {
                 let c = &commits[ix];
                 let open = self.open_bodies.contains(&c.sha);
                 let h = if open {
@@ -2234,21 +2245,28 @@ impl PullView {
             );
         }
         // A long list scrolls on its own, so Files changed stays right under it.
+        let list = div()
+            .id("commits")
+            .debug_selector(|| "pull-commits".into())
+            .key_context("PullCommits")
+            .track_focus(&self.commits_focus)
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                this.commit_key(ev, cx);
+                cx.notify();
+            }))
+            .max_h(list_height)
+            .overflow_y_scroll()
+            .track_scroll(&self.commits_scroll)
+            .children(rows);
         Some(
-            s.child(
+            s.child(own_scroll(
+                "commits-scroll",
+                &self.commits_scroll,
                 div()
-                    .id("commits")
-                    .key_context("PullCommits")
-                    .track_focus(&self.commits_focus)
-                    .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-                        this.commit_key(ev, cx);
-                        cx.notify();
-                    }))
-                    .max_h(list_height)
-                    .overflow_y_scroll()
-                    .track_scroll(&self.commits_scroll)
-                    .children(rows),
-            )
+                    .relative()
+                    .child(list)
+                    .vertical_scrollbar(&self.commits_scroll),
+            ))
             .into_any_element(),
         )
     }
@@ -2279,6 +2297,7 @@ impl PullView {
         let weak = cx.weak_entity();
         let row = div()
             .id(("commit", ix))
+            .debug_selector(move || format!("pull-commit-{ix}"))
             .relative()
             .flex()
             .items_center()
@@ -2534,7 +2553,7 @@ impl PullView {
                             .ghost()
                             .xsmall()
                             .icon(IconName::ChevronLeft)
-                            .tooltip("Previous commit (←)")
+                            .tooltip("Older commit (←)")
                             .disabled(!can(-1))
                             .on_click(cx.listener(|this, _, _, cx| this.step(-1, cx))),
                     )
@@ -2543,7 +2562,7 @@ impl PullView {
                             .ghost()
                             .xsmall()
                             .icon(IconName::ChevronRight)
-                            .tooltip("Next commit (→)")
+                            .tooltip("Newer commit (→)")
                             .disabled(!can(1))
                             .on_click(cx.listener(|this, _, _, cx| this.step(1, cx))),
                     )
@@ -2675,8 +2694,18 @@ impl PullView {
                 .collect::<Vec<_>>()
             })
             .track_scroll(&self.files_scroll)
-            .h(row_h(&t) * count.min(14) as f32);
-            s = s.child(list);
+            .size_full();
+            let height = (row_h(&t) * count as f32).min(list_room(self.page_height, &t));
+            s = s.child(own_scroll(
+                "pull-files-scroll",
+                &self.files_scroll,
+                div()
+                    .debug_selector(|| "pull-files".into())
+                    .relative()
+                    .h(height)
+                    .child(list)
+                    .vertical_scrollbar(&self.files_scroll),
+            ));
         }
         s.into_any_element()
     }
@@ -2790,9 +2819,9 @@ impl FindHost for PullView {
                 parts.text(("latest", 0), &latest(commits.len(), total));
             }
             let days = by_day(commits);
-            for (n, (day, range)) in days.into_iter().enumerate() {
+            for (n, (day, range)) in days.into_iter().enumerate().rev() {
                 parts.text(("day", n), &commits_on(&day));
-                for ix in range {
+                for ix in range.rev() {
                     let c = &commits[ix];
                     parts.text(("subject", ix), &c.subject);
                     parts.text(("commit-author", ix), &c.author_name);
@@ -3224,18 +3253,23 @@ impl Render for PullView {
                 .unwrap_or_else(|_| div().into_any_element())
         })
         .size_full();
+        let measure = watch_height(cx.weak_entity(), self.page_height, |v: &mut Self, h, _| {
+            v.page_height = h
+        });
         let scroller = div()
             .id("pull")
             .key_context("PullView")
             .track_focus(&self.focus)
             .size_full()
+            .relative()
             .map(|el| scroll::on_keys(el, Self::scroll_key, cx))
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
                 let m = ev.keystroke.modifiers;
                 if m.alt || m.platform || m.control || m.shift || this.pick.is_none() {
                     return;
                 }
-                // ←/→ step through the commits while Files changed shows one; Esc shows them all.
+                // ←/→ step to the older or newer commit while Files changed shows one; Esc shows
+                // them all.
                 match ev.keystroke.key.as_str() {
                     "left" => this.step(-1, cx),
                     "right" => this.step(1, cx),
@@ -3244,6 +3278,7 @@ impl Render for PullView {
                 }
                 cx.stop_propagation();
             }))
+            .child(measure)
             .child(page);
         div()
             .relative()
@@ -3266,7 +3301,9 @@ impl Render for PullView {
 mod tests {
     use gitviber_core::git::Commit;
     use gitviber_core::github::{Comment, CommitChecks};
-    use gpui_kit::{TestAppContext, VisualTestContext};
+    use gpui_kit::{
+        ScrollDelta, ScrollWheelEvent, TestAppContext, TouchPhase, VisualTestContext, point,
+    };
 
     use super::*;
     use crate::leak_tests::{file, pull, setup};
@@ -3481,8 +3518,8 @@ mod tests {
             assert!(v.page.bounds_for_item(300).is_none());
             assert!(commit_children(v) < 60, "{} children", commit_children(v));
         });
-        // End in the commits list: the last commit is drawn and scrolled to, the gaps above it
-        // as tall as the rows they stand for.
+        // End in the commits list: the last row, the oldest commit, is drawn and scrolled to, the
+        // gaps above it as tall as the rows they stand for.
         let focus = view.read_with(cx, |v, _| v.commits_focus.clone());
         cx.update(|window, cx| focus.focus(window, cx));
         cx.simulate_keystrokes("end");
@@ -3494,7 +3531,7 @@ mod tests {
                 at < px(0.) && (at + max).abs() < px(1.),
                 "{at:?} of {max:?}"
             );
-            assert_eq!(v.commit_cursor, Some(format!("{:040}", 249)));
+            assert_eq!(v.commit_cursor, Some(format!("{:040}", 0)));
             assert!(commit_children(v) < 60);
         });
         // The end of the page: the last comment is drawn there.
@@ -3594,6 +3631,309 @@ mod tests {
         cx.run_until_parked();
         let view = host.read_with(cx, |h, _| h.1.clone());
         (view, cx)
+    }
+
+    /// A page longer than its window (30 files, `commits` commits, 40 comments), scrolled so
+    /// the list `name` is in view under its top.
+    fn page_at<'a>(
+        name: &'static str,
+        commits: usize,
+        cx: &'a mut TestAppContext,
+    ) -> (Entity<PullView>, &'a mut VisualTestContext) {
+        let (view, cx) = open_long(40, cx);
+        view.update(cx, |v, cx| {
+            let all = &mut Arc::get_mut(v.files.as_mut().unwrap()).unwrap().commits;
+            all.truncate(commits);
+            cx.notify();
+        });
+        draw(cx);
+        draw(cx);
+        let at = cx.debug_bounds(name).expect("the list is drawn");
+        view.update(cx, |v, cx| {
+            v.page
+                .scroll_by(at.top() - v.page.viewport_bounds().top() - px(40.));
+            cx.notify();
+        });
+        draw(cx);
+        draw(cx);
+        (view, cx)
+    }
+
+    /// How far the page, the files and the commits are scrolled.
+    fn scrolled(view: &Entity<PullView>, cx: &mut VisualTestContext) -> (f32, f32, f32) {
+        view.read_with(cx, |v, _| {
+            (
+                f32::from(-v.page.scroll_px_offset_for_scrollbar().y),
+                f32::from(-v.files_scroll.0.borrow().base_handle.offset().y),
+                f32::from(-v.commits_scroll.offset().y),
+            )
+        })
+    }
+
+    /// One trackpad packet over `name`'s list, `dy` up the list's content.
+    fn wheel(name: &'static str, dy: f32, phase: TouchPhase, cx: &mut VisualTestContext) {
+        let at = cx.debug_bounds(name).expect("drawn").center();
+        wheel_at(at, point(px(0.), px(-dy)), phase, cx);
+    }
+
+    fn wheel_at(
+        position: gpui_kit::Point<Pixels>,
+        delta: gpui_kit::Point<Pixels>,
+        touch_phase: TouchPhase,
+        cx: &mut VisualTestContext,
+    ) {
+        cx.simulate_event(ScrollWheelEvent {
+            position,
+            delta: ScrollDelta::Pixels(delta),
+            touch_phase,
+            ..Default::default()
+        });
+        draw(cx);
+    }
+
+    /// A gesture's fingers: down, then `n` packets of `dy`, then up.
+    fn swipe(name: &'static str, dy: f32, n: usize, cx: &mut VisualTestContext) {
+        wheel(name, 0., TouchPhase::Started, cx);
+        for _ in 0..n {
+            wheel(name, dy, TouchPhase::Moved, cx);
+        }
+        wheel(name, 0., TouchPhase::Ended, cx);
+    }
+
+    #[gpui_kit::test]
+    fn a_swipe_over_the_files_moves_only_the_files(cx: &mut TestAppContext) {
+        let (view, cx) = page_at("pull-files", 2, cx);
+        let (page, files, _) = scrolled(&view, cx);
+        assert_eq!(files, 0.);
+        swipe("pull-files", 30., 3, cx);
+        assert_eq!(scrolled(&view, cx).0, page, "the page moved too");
+        assert_eq!(scrolled(&view, cx).1, 90.);
+        // Momentum, after the fingers are up.
+        wheel("pull-files", 20., TouchPhase::Moved, cx);
+        assert_eq!(scrolled(&view, cx).0, page);
+        assert_eq!(scrolled(&view, cx).1, 110.);
+    }
+
+    #[gpui_kit::test]
+    fn the_end_of_the_files_hands_the_page_only_a_new_gesture(cx: &mut TestAppContext) {
+        let (view, cx) = page_at("pull-files", 2, cx);
+        let page = scrolled(&view, cx).0;
+        // Past the end and on, fingers and momentum: the page stands still.
+        swipe("pull-files", 400., 4, cx);
+        let end = scrolled(&view, cx).1;
+        assert!(end > 0.);
+        for _ in 0..4 {
+            wheel("pull-files", 50., TouchPhase::Moved, cx);
+        }
+        assert_eq!(scrolled(&view, cx), (page, end, 0.));
+        // Back up from the end is the files' again.
+        swipe("pull-files", -30., 1, cx);
+        assert_eq!(scrolled(&view, cx), (page, end - 30., 0.));
+        swipe("pull-files", 400., 1, cx);
+        // A new gesture at the end is the page's, and leaves the files be.
+        swipe("pull-files", 30., 2, cx);
+        assert_eq!(scrolled(&view, cx), (page + 60., end, 0.));
+        // Turned round within it, it's still the page's.
+        wheel("pull-files", -20., TouchPhase::Moved, cx);
+        assert_eq!(scrolled(&view, cx), (page + 40., end, 0.));
+    }
+
+    #[gpui_kit::test]
+    fn a_gesture_begun_on_the_page_stays_the_pages_over_the_files(cx: &mut TestAppContext) {
+        let (view, cx) = page_at("pull-files", 2, cx);
+        let page = scrolled(&view, cx).0;
+        // Above the files, on the page's own content.
+        let above = cx.debug_bounds("pull-files").expect("drawn").origin + point(px(40.), px(-20.));
+        wheel_at(above, point(px(0.), px(0.)), TouchPhase::Started, cx);
+        wheel_at(above, point(px(0.), px(-30.)), TouchPhase::Moved, cx);
+        assert_eq!(scrolled(&view, cx), (page + 30., 0., 0.));
+        // The files slid under the pointer.
+        wheel("pull-files", 30., TouchPhase::Moved, cx);
+        wheel("pull-files", 30., TouchPhase::Moved, cx);
+        assert_eq!(scrolled(&view, cx), (page + 90., 0., 0.));
+    }
+
+    #[gpui_kit::test]
+    fn a_sideways_swipe_over_the_files_moves_nothing_up_or_down(cx: &mut TestAppContext) {
+        let (view, cx) = page_at("pull-files", 2, cx);
+        let before = scrolled(&view, cx);
+        let at = cx.debug_bounds("pull-files").expect("drawn").center();
+        wheel_at(at, point(px(0.), px(0.)), TouchPhase::Started, cx);
+        wheel_at(at, point(px(-60.), px(0.)), TouchPhase::Moved, cx);
+        assert_eq!(scrolled(&view, cx), before);
+    }
+
+    #[gpui_kit::test]
+    fn a_mouse_wheel_at_the_files_end_moves_the_page_after_a_pause(cx: &mut TestAppContext) {
+        let (view, cx) = page_at("pull-files", 2, cx);
+        let page = scrolled(&view, cx).0;
+        let notch = |lines: f32, cx: &mut VisualTestContext| {
+            let position = cx.debug_bounds("pull-files").expect("drawn").center();
+            cx.simulate_event(ScrollWheelEvent {
+                position,
+                delta: ScrollDelta::Lines(point(0., -lines)),
+                ..Default::default()
+            });
+            draw(cx);
+        };
+        let pause = |cx: &mut VisualTestContext| {
+            cx.executor().advance_clock(Duration::from_millis(300));
+        };
+        pause(cx);
+        notch(100., cx);
+        let end = scrolled(&view, cx).1;
+        assert!(end > 0.);
+        notch(3., cx);
+        notch(3., cx);
+        assert_eq!(scrolled(&view, cx), (page, end, 0.));
+        pause(cx);
+        notch(1., cx);
+        let after = scrolled(&view, cx);
+        assert!(after.0 > page, "{after:?}");
+        assert_eq!(after.1, end);
+    }
+
+    #[gpui_kit::test]
+    fn the_commits_scroll_on_their_own_too(cx: &mut TestAppContext) {
+        let (view, cx) = page_at("pull-commits", 250, cx);
+        let page = scrolled(&view, cx).0;
+        swipe("pull-commits", 30., 3, cx);
+        assert_eq!(scrolled(&view, cx), (page, 0., 90.));
+    }
+
+    /// A page that fills its window, so that its height is the test's to set.
+    struct Fills {
+        _ws: Entity<Workspace>,
+        view: Entity<PullView>,
+    }
+
+    impl Render for Fills {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(self.view.clone())
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_long_list_grows_to_most_of_the_page(cx: &mut TestAppContext) {
+        setup(cx);
+        let (host, cx) = cx.add_window_view(|window, cx| {
+            let ws = cx.new(Workspace::new);
+            Workspace::register_window(&ws, window, cx);
+            let p = pull(1);
+            let view =
+                cx.new(|cx| PullView::new(ws.downgrade(), p.url.clone(), Some(p), window, cx));
+            Fills { _ws: ws, view }
+        });
+        cx.run_until_parked();
+        let view = host.read_with(cx, |h, _| h.view.clone());
+        view.update(cx, |v, cx| {
+            fill_long(v, 0);
+            cx.notify();
+        });
+        let row = cx.update(|_, cx| row_h(&theme(cx)));
+        // The files' and the commits' heights, the page `height` high.
+        let lists = |height: f32, cx: &mut VisualTestContext| {
+            cx.simulate_resize(gpui_kit::size(px(900.), px(height)));
+            draw(cx);
+            draw(cx);
+            view.read_with(cx, |v, _| {
+                (
+                    v.files_scroll.0.borrow().base_handle.bounds().size.height,
+                    v.commits_scroll.bounds().size.height,
+                )
+            })
+        };
+        // Tall: 60% of the page, the files no higher than their 30 rows.
+        let (files, commits) = lists(1200., cx);
+        assert!((files - px(720.)).abs() < px(1.), "{files:?}");
+        assert!((commits - px(720.)).abs() < px(1.), "{commits:?}");
+        let (files, _) = lists(2000., cx);
+        assert!((files - row * 30.).abs() < px(1.), "{files:?}");
+        // Short: still 14 rows.
+        let (files, commits) = lists(400., cx);
+        assert!((files - row * 14.).abs() < px(1.), "{files:?}");
+        assert!((commits - row * 14.).abs() < px(1.), "{commits:?}");
+    }
+
+    /// Four commits in a line, two on each of two days, oldest first as GitHub sends them.
+    fn open_two_days(cx: &mut TestAppContext) -> (Entity<PullView>, &mut VisualTestContext) {
+        let (view, cx) = open_page(cx);
+        view.update(cx, |v, cx| {
+            fill(v);
+            let all = (0..4)
+                .map(|i| {
+                    let mut c = commit(i, &format!("commit {i}"), "");
+                    c.committed_at += if i < 2 { 0 } else { 3 * 86_400 };
+                    c.parents = vec![format!("{:040}", i.wrapping_sub(1))];
+                    c
+                })
+                .collect();
+            Arc::get_mut(v.files.as_mut().unwrap()).unwrap().commits = all;
+            cx.notify();
+        });
+        draw(cx);
+        draw(cx);
+        (view, cx)
+    }
+
+    #[gpui_kit::test]
+    fn the_newest_commit_is_drawn_on_top(cx: &mut TestAppContext) {
+        let (_, cx) = open_two_days(cx);
+        let mut top = |ix: usize| {
+            cx.debug_bounds(
+                [
+                    "pull-commit-0",
+                    "pull-commit-1",
+                    "pull-commit-2",
+                    "pull-commit-3",
+                ][ix],
+            )
+            .expect("drawn")
+            .top()
+        };
+        let tops = [top(0), top(1), top(2), top(3)];
+        assert!(
+            tops[3] < tops[2] && tops[2] < tops[1] && tops[1] < tops[0],
+            "{tops:?}"
+        );
+        // A day's line stands between the two days, not within one.
+        assert!(tops[1] - tops[2] > tops[2] - tops[3] + px(10.), "{tops:?}");
+    }
+
+    #[gpui_kit::test]
+    fn down_from_the_newest_commit_goes_to_the_one_before_it(cx: &mut TestAppContext) {
+        let (view, cx) = open_two_days(cx);
+        let focus = view.read_with(cx, |v, _| v.commits_focus.clone());
+        cx.update(|window, cx| focus.focus(window, cx));
+        draw(cx);
+        let at = |cx: &mut VisualTestContext| view.read_with(cx, |v, _| v.commit_at());
+        assert_eq!(at(cx), Some(3), "the top row");
+        cx.simulate_keystrokes("down");
+        assert_eq!(at(cx), Some(2));
+        cx.simulate_keystrokes("end");
+        assert_eq!(at(cx), Some(0));
+        cx.simulate_keystrokes("home");
+        assert_eq!(at(cx), Some(3));
+    }
+
+    #[gpui_kit::test]
+    fn shift_down_widens_a_pick_into_the_day_below(cx: &mut TestAppContext) {
+        let (view, cx) = open_two_days(cx);
+        let focus = view.read_with(cx, |v, _| v.commits_focus.clone());
+        cx.update(|window, cx| focus.focus(window, cx));
+        draw(cx);
+        let picked = |cx: &mut VisualTestContext| {
+            view.read_with(cx, |v, _| {
+                let (range, _) = v.picked().expect("picked");
+                (range.clone(), pick_label(&v.commits()[range]))
+            })
+        };
+        // The newest, then one down within its day and one across into the day before.
+        cx.simulate_keystrokes("space shift-down shift-down");
+        // Named older to newer, as before.
+        assert_eq!(picked(cx), (1..4, "0000001–0000003".into()));
+        cx.simulate_keystrokes("shift-up");
+        assert_eq!(picked(cx), (2..4, "0000002–0000003".into()));
     }
 
     #[gpui_kit::test]

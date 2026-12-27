@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use gitviber_core::api;
 use gitviber_ui::actions::{project as project_cmds, terminal as term_cmds};
 use gitviber_ui::projects::{DropOn, Place, ProjectOrg, home_dir, home_relative, project_name};
-use gitviber_ui::widgets::{DraggedProject, Ends, list_step, project_tile};
+use gitviber_ui::widgets::{DraggedProject, Ends, list_step, own_scroll, project_tile};
 use gitviber_ui::workspace::{
     SavedProjectHooks, Slot, Toast, forget_project, set_saved_project_hooks,
 };
@@ -758,7 +758,8 @@ pub fn list(
     let is_away = away.is_some();
     let (keys_k, keys_f) = (keys.downgrade(), keys.downgrade());
     let (shown_f, current_f, current_k) = (shown.clone(), current.clone(), current.clone());
-    div()
+    let own = scroll.clone();
+    let rows = div()
         .id(id)
         .key_context("ProjectList")
         .track_focus(&focus)
@@ -779,8 +780,14 @@ pub fn list(
                 forget_key_row(&keys, &shown_f, current_f.as_deref(), cx);
             }
         })
-        .children(rows)
-        .into_any_element()
+        .children(rows);
+    // A list with a height of its own sits in a page that scrolls (the welcome page's).
+    match max_h {
+        Some(_) => {
+            own_scroll(SharedString::from(format!("{id}-own")), &own, rows).into_any_element()
+        }
+        None => rows.into_any_element(),
+    }
 }
 
 #[cfg(test)]

@@ -95,7 +95,11 @@ until it covers a row. On macOS a slow mouse wheel notch moves three rows. Full-
 can handle mouse events themselves.
 
 Choose Follow app theme, Gruber Darker, Tokyo Night, Catppuccin Mocha, Nord, Rosé Pine or
-Solarized Dark. **Brighten bold text** and **Minimum contrast** are off by default.
+Solarized Dark. These palettes are dark, so a picked one holds while the app is dark; while the app
+is light the terminal takes the app's light colours, in open terminals too, and programs that ask
+are told. Text is then kept at a contrast of at least 3:1 against its background, since programs set
+up for a dark terminal print near-white text; a higher **Minimum contrast** of your own wins.
+**Brighten bold text** and **Minimum contrast** are off by default.
 
 ### Knowing when an agent needs you
 
@@ -190,8 +194,13 @@ with Copy as Prompt and Send to Terminal.
 ### Reviewing pull requests
 
 Pull requests open in the same diff viewer. Read one commit by commit: pick a commit, or a run of
-them, to see only what they changed. See why a check failed and copy it for the agent (GitHub).
+them, to see only what they changed. Commits are listed newest first, as in History; `←` `→` step to
+the older or newer one. See why a check failed and copy it for the agent (GitHub).
 `C` on selected lines writes a line comment.
+
+Long lists on the page (the commits, Files changed, a check's log) scroll on their own, and grow to
+most of the page's height first. A swipe that starts on one stays on it, at its end too; the next
+swipe from there moves the page.
 
 ---
 

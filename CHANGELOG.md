@@ -17,6 +17,8 @@ on GitHub are its section below.
 
 ### Changed
 
+- **The terminal follows a light app.** A picked palette holds in dark mode; in light mode the terminal takes the app's light colors and keeps faint text readable.
+- **A pull request's commits** are listed newest first, as History is. The keys follow what you see, and `←` and `→` still mean older and newer.
 - **Voice settings**: Save also tests the key, hints are in plain words, and every language can be picked by hand, not only five.
 - **The agent list** takes up to 40% of the sidebar, so more agents show at once.
 - **Words**: "Open Project…" everywhere, "Discard all…" for the button that discards every change, and clearer notes on conflicts.
@@ -34,6 +36,7 @@ on GitHub are its section below.
 
 ### Fixed
 
+- **Scrolling a list inside a page** (a pull request's Files changed and commits, a check's log) no longer scrolls the page with it. The two lists also grow to most of the page's height and have a scrollbar. Wide diagrams and code popups no longer slide sideways on a wheel up or down, a text box in a diff keeps its own scroll, and the list of places over a file no longer scrolls the code under it.
 - **Screen readers** get a name for project, session and agent rows.
 - **State marks and arrows** grow with the interface size.
 - **Sidebars grow with the interface size**, so text stays readable when zoomed in, and a narrow Sessions list drops the age before the state.

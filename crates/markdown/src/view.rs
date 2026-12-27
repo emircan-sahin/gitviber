@@ -568,6 +568,8 @@ fn picture(
         .my_2()
         .w_full()
         .overflow_x_scroll()
+        // A wheel up or down is the page's, not the picture's.
+        .restrict_scroll_to_axis()
         .flex()
         .when(kind == DiagramKind::Mermaid, |d| {
             d.p_3().rounded(px(6.)).border_1().border_color(t.border)

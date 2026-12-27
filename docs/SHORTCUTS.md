@@ -45,7 +45,7 @@ In the terminal Ctrl with a letter stays the shell's, so Ctrl+B, Ctrl+E and Ctrl
 | `↓` `↑` `Space` `↵` | Move through the Changes list, open the file, keep its tab open; in History `↵` opens or closes the commit |
 | `↓` `↑` `←` `→` `↵` `Home` `End` | Move through the explorer, close or open a folder, open a file (`→` with focus in its code, `↵` keeping its tab) |
 | `⇧↓` `⇧↑`, `Esc` | Pick a range of rows in Changes or History, let the picked rows go |
-| `←` `→` `Esc` | Previous / next commit in a pull request's Files changed while one is picked, all of them again |
+| `←` `→` `Esc` | Older / newer commit in a pull request's Files changed while one is picked, all of them again |
 | `V` | Mark file viewed |
 | `C` | Add a review note on the selected lines, else the cursor's; in a pull request, a line comment |
 | `S` `⌘⌫` | Stage or unstage, discard the open file (in the Changes list); in the explorer `⌘⌫` deletes the file |

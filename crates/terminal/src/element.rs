@@ -231,10 +231,19 @@ impl Palette<'_> {
             && self.selected.is_some_and(|(a, b)| (a..=b).contains(&col))
         {
             fg = color;
-        } else if cell.flags.contains(Flags::DIM) {
-            fg = fg.opacity(0.5);
         } else {
-            fg = lift_contrast(fg, bg, self.theme.minimum_contrast);
+            // On a light background dim text is lifted before it's dimmed, or dim white is no
+            // text at all, and blocks and powerline arrows keep their colors: they are pictures
+            // that have to meet their neighbors'.
+            let light = luminance(self.theme.background) > 0.5;
+            let dim = cell.flags.contains(Flags::DIM);
+            let picture = matches!(cell.c, '\u{2580}'..='\u{259f}' | '\u{e0b0}'..='\u{e0d7}');
+            if (light && !picture) || (!light && !dim) {
+                fg = lift_contrast(fg, bg, self.theme.minimum_contrast);
+            }
+            if dim {
+                fg = fg.opacity(0.5);
+            }
         }
         (fg, bg, default_bg)
     }
@@ -1338,6 +1347,56 @@ mod tests {
         assert_eq!(palette.cell(&cell, 1).0, theme.ansi[8]);
         assert_eq!(palette.cell(&cell, 2).0, theme.ansi[8]);
         assert_eq!(palette.cell(&cell, 3).0, theme.ansi[4].opacity(0.5));
+    }
+
+    #[test]
+    fn dim_white_on_a_light_background_is_lifted_first_and_pictures_kept() {
+        let mut theme = TerminalTheme::light();
+        theme.minimum_contrast = 3.;
+        let palette = Palette {
+            selected: None,
+            theme: &theme,
+            colors: Colors::default(),
+            bold_is_bright: false,
+        };
+        let white = crate::config::hex("#ffffff");
+        let cell = Cell {
+            fg: Color::Spec(alacritty_terminal::vte::ansi::Rgb {
+                r: 255,
+                g: 255,
+                b: 255,
+            }),
+            flags: Flags::DIM,
+            ..Cell::default()
+        };
+        let want = lift_contrast(white, theme.background, 3.).opacity(0.5);
+        assert_eq!(palette.cell(&cell, 0).0, want);
+        assert_ne!(want, white.opacity(0.5));
+        // A half-block pixel and a powerline arrow keep the program's color.
+        for c in ['\u{2580}', '\u{e0b0}'] {
+            let cell = Cell {
+                c,
+                flags: Flags::empty(),
+                ..cell.clone()
+            };
+            assert_eq!(palette.cell(&cell, 0).0, white);
+        }
+
+        // In a dark terminal dim text stays as the program set it, lifted or not.
+        let mut theme = TerminalTheme::dark();
+        theme.minimum_contrast = 3.;
+        let palette = Palette {
+            selected: None,
+            theme: &theme,
+            colors: Colors::default(),
+            bold_is_bright: false,
+        };
+        let cell = Cell {
+            fg: Color::Indexed(0),
+            flags: Flags::DIM,
+            ..Cell::default()
+        };
+        assert_eq!(palette.cell(&cell, 0).0, theme.ansi[0].opacity(0.5));
     }
 
     #[test]

@@ -1744,6 +1744,8 @@ impl Render for CodeView {
                     }))
             });
             div()
+                // Or the wheel scrolls the code under the list too, and clicks reach it.
+                .occlude()
                 .absolute()
                 .left_0()
                 .right_0()

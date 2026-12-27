@@ -687,7 +687,7 @@ fn terminal_preview(cx: &App) -> AnyElement {
     let bold_w = gpui_kit::FontWeight(gitviber_terminal::terminal_bold_weight(
         t.fonts.terminal_weight.0,
     ));
-    let adj = |c: gpui_kit::Hsla| lift_contrast(c, term.background, s.terminal_minimum_contrast);
+    let adj = |c: gpui_kit::Hsla| lift_contrast(c, term.background, term.minimum_contrast);
     let fg = adj(term.foreground);
     let bold_blue = adj(if s.terminal_bold_is_bright {
         term.ansi[12]
@@ -842,7 +842,7 @@ pub fn terminal(cx: &App) -> Page {
     let colors = vec![
         choice(
             "Theme",
-            "Choose a terminal palette or follow the app theme.",
+            "A palette holds in dark mode. In light mode the terminal follows the app.",
             color_themes,
             |s| s.terminal_theme.as_str().into(),
             |s, v| s.terminal_theme = TerminalColorTheme::parse(v).unwrap_or(s.terminal_theme),
@@ -856,7 +856,8 @@ pub fn terminal(cx: &App) -> Page {
         segmented(
             "terminal-min-contrast",
             "Minimum contrast",
-            "Increase text contrast. Off preserves the colors sent by the program.",
+            "Increase text contrast. Off preserves the colors sent by the program; in light mode \
+             a picked dark palette still gets 3.0.",
             options(TERMINAL_MINIMUM_CONTRASTS, |r| {
                 if *r <= 1.0 {
                     "Off".into()
