@@ -211,10 +211,11 @@ fn guide_agents_that_ignore_stdin_flood_stdout_or_print_garbage() {
     assert_eq!(g.text, "{}\n");
     assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
 
-    // 50 MB on stdout is read to its end, so the command doesn't block, and refused.
+    // 4 MB on stdout, far past the cap and a pipe's buffer, is read to its end, so the command
+    // doesn't block, and refused.
     let err = guide(
         &r,
-        "sh -c 'cat >/dev/null; head -c 52428800 /dev/zero | tr \"\\0\" x'",
+        "sh -c 'cat >/dev/null; head -c 4194304 /dev/zero | tr \"\\0\" x'",
         of(head.clone()),
     )
     .unwrap_err();

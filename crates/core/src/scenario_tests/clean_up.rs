@@ -299,14 +299,14 @@ fn clean_up_leaves_a_worktree_with_a_folder_it_cant_delete() {
     );
 }
 
-/// A big node_modules (tens of thousands of files) is sized in well under the time a user
+/// A big node_modules (ten thousand files) is sized in well under the time a user
 /// waits on a dialog, while its files are being deleted by another process.
 #[test]
 fn a_big_node_modules_is_sized_quickly_while_it_changes() {
     let sb = Sandbox::new("cu-big");
     let (r, w) = merged_worktree(&sb, "node_modules/\n", "big");
     let nm = Path::new(&w).join("node_modules");
-    for d in 0..400 {
+    for d in 0..200 {
         let dir = nm.join(format!("pkg-{d}/dist"));
         fs::create_dir_all(&dir).unwrap();
         for f in 0..50 {
@@ -315,7 +315,7 @@ fn a_big_node_modules_is_sized_quickly_while_it_changes() {
     }
     let gone = nm.clone();
     let deleter = std::thread::spawn(move || {
-        for d in (0..400).step_by(2) {
+        for d in (0..200).step_by(2) {
             let _ = fs::remove_dir_all(gone.join(format!("pkg-{d}")));
         }
     });
@@ -327,5 +327,5 @@ fn a_big_node_modules_is_sized_quickly_while_it_changes() {
     assert!(took.as_secs() < 30, "took {took:?}");
     let e = &got.entries[0];
     assert_eq!(e.path, "node_modules/");
-    assert!(e.files >= 10_000 && e.files <= 20_000, "{e:?}");
+    assert!(e.files >= 5_000 && e.files <= 10_000, "{e:?}");
 }

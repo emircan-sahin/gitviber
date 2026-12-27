@@ -100,13 +100,21 @@ fn pull_suggestion_gets_the_branch_commits_template_and_diff() {
     assert!(suggest::run_pull(a, "cat", "P", "main", &AtomicBool::new(false)).is_err());
 
     // A long branch keeps its newest subjects, leaving room for the diff.
+    let mut stream = String::new();
     for i in 0..200 {
-        run(
-            a,
-            &["commit", "-q", "--allow-empty", "-m", &format!("empty {i}")],
-        )
-        .unwrap();
+        let msg = format!("empty {i}");
+        let from = if i == 0 {
+            "from refs/heads/feat^0\n"
+        } else {
+            ""
+        };
+        stream += &format!(
+            "commit refs/heads/feat\ncommitter T <t@example.com> {} +0000\ndata {}\n{msg}\n{from}\n",
+            2_000_000_000 + i,
+            msg.len()
+        );
     }
+    run_with(a, &["fast-import", "--quiet"], &[], Some(stream.as_bytes())).unwrap();
     let sent = go().unwrap();
     assert!(
         sent.contains("The newest 200 commits, oldest first:\n- empty 0\n"),

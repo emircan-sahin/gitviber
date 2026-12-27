@@ -251,13 +251,8 @@ fn open_all_on_a_root_commit_an_empty_one_and_a_huge_one() {
     assert_eq!(first[0].status, "A");
     assert!(commit_files(&r, &empty).unwrap().is_empty());
 
-    for i in 0..5000 {
-        let dir = r.join(format!("d{}", i % 50));
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join(format!("f {i} ünï.txt")), format!("{i}\n")).unwrap();
-    }
-    run(&r, &["add", "-A"]).unwrap();
-    run(&r, &["commit", "-q", "-m", "many"]).unwrap();
+    let many = (0..5000).map(|i| (format!("d{}/f {i} ünï.txt", i % 50), format!("{i}\n")));
+    import_files(&r, "main", &empty, many);
     let t = Instant::now();
     let files = commit_files(&r, &rev(&r, "HEAD")).unwrap();
     assert_eq!(files.len(), 5000);

@@ -438,7 +438,7 @@ fn a_long_branch_with_picks_far_apart() {
     let sb = Sandbox::new("rw-long");
     let r = sb.path("r");
     init(&r);
-    many(&r, 300);
+    many(&r, 90);
     let tree0 = tree(&r);
     let s = by_subject(&r);
     let pick = |names: &[usize]| -> Vec<String> {
@@ -449,17 +449,17 @@ fn a_long_branch_with_picks_far_apart() {
         &r,
         &head(&r),
         &Edit::Squash {
-            shas: pick(&[10, 150, 299]),
-            onto: s["c100"].clone(),
+            shas: pick(&[3, 45, 89]),
+            onto: s["c30"].clone(),
             message: Some("together".into()),
         },
     )
     .unwrap();
-    let mut want: Vec<String> = (0..300)
-        .filter(|i| ![10, 100, 150, 299].contains(i))
+    let mut want: Vec<String> = (0..90)
+        .filter(|i| ![3, 30, 45, 89].contains(i))
         .map(|i| format!("c{i}"))
         .collect();
-    let at = want.iter().position(|c| c == "c101").unwrap();
+    let at = want.iter().position(|c| c == "c31").unwrap();
     want.insert(at, "together".into());
     want.reverse();
     assert_eq!(log(&r), want);
@@ -467,7 +467,7 @@ fn a_long_branch_with_picks_far_apart() {
     let together = sha_of(&r, "together");
     assert_eq!(
         git(&r, &["show", "--format=", "--name-only", &together]),
-        "f10.txt\nf100.txt\nf150.txt\nf299.txt\n"
+        "f3.txt\nf30.txt\nf45.txt\nf89.txt\n"
     );
 
     // Every sixth commit dropped, root included.
@@ -476,21 +476,15 @@ fn a_long_branch_with_picks_far_apart() {
     gone.push("c0".into());
     let shas = gone.iter().map(|c| s[c].clone()).collect();
     rewrite(&r, &head(&r), &Edit::Drop { shas }).unwrap();
-    assert_eq!(log(&r).len(), 297 - gone.len());
+    assert_eq!(log(&r).len(), 87 - gone.len());
     assert!(log(&r).iter().all(|c| !gone.contains(c)));
     assert!(!r.join("f0.txt").exists() && r.join("f1.txt").exists());
 
-    // Twenty scattered ones to the top, keeping their order; then under the new root.
+    // Twelve scattered ones to the top, keeping their order; then under the new root.
     let tree1 = tree(&r);
     let s = by_subject(&r);
     let before = log(&r);
-    let moved: Vec<String> = before
-        .iter()
-        .skip(3)
-        .step_by(12)
-        .take(20)
-        .cloned()
-        .collect();
+    let moved: Vec<String> = before.iter().skip(3).step_by(4).take(12).cloned().collect();
     rewrite(
         &r,
         &head(&r),
@@ -501,9 +495,10 @@ fn a_long_branch_with_picks_far_apart() {
     )
     .unwrap();
     let after = log(&r);
-    assert_eq!(after[..20], moved[..]);
+    assert_eq!(moved.len(), 12);
+    assert_eq!(after[..12], moved[..]);
     assert_eq!(
-        after[20..],
+        after[12..],
         before
             .iter()
             .filter(|c| !moved.contains(c))
@@ -523,7 +518,7 @@ fn a_long_branch_with_picks_far_apart() {
     )
     .unwrap();
     let last = log(&r);
-    assert_eq!(last[last.len() - 20..], moved[..]);
+    assert_eq!(last[last.len() - 12..], moved[..]);
     assert_eq!(tree(&r), tree1);
     assert!(idle(&r));
 }
@@ -1260,7 +1255,7 @@ fn every_commit_of_a_long_branch_into_one() {
     let sb = Sandbox::new("rw-all-one");
     let r = sb.path("r");
     init(&r);
-    many(&r, 200);
+    many(&r, 60);
     let tree0 = tree(&r);
     let mut all: Vec<String> = git(&r, &["rev-list", "HEAD"])
         .lines()

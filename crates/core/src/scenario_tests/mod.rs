@@ -114,15 +114,28 @@ fn clean_up_worktrees(repo: &Path, list: &[CleanUp]) -> CleanedUp {
     out
 }
 
+/// Who commits, nothing signed, and no `git maintenance` started after each commit, written into
+/// the config file itself: a `git config` run per key, for every repository, added up.
 fn identity(repo: &Path) {
-    for (k, v) in [
-        ("user.name", "T"),
-        ("user.email", "t@example.com"),
-        ("commit.gpgsign", "false"),
-        ("pull.rebase", "false"),
-    ] {
-        run(repo, &["config", k, v]).unwrap();
+    let set = [
+        ("user", "name", "T"),
+        ("user", "email", "t@example.com"),
+        ("commit", "gpgsign", "false"),
+        ("pull", "rebase", "false"),
+        ("maintenance", "auto", "false"),
+    ];
+    let config = repo.join(".git/config");
+    let Ok(mut text) = fs::read_to_string(&config) else {
+        // A submodule's checkout, whose `.git` is a file.
+        for (section, key, value) in set {
+            run(repo, &["config", &format!("{section}.{key}"), value]).unwrap();
+        }
+        return;
+    };
+    for (section, key, value) in set {
+        text += &format!("[{section}]\n\t{key} = {value}\n");
     }
+    fs::write(&config, text).unwrap();
 }
 
 fn init(dir: &Path) {
@@ -131,13 +144,41 @@ fn init(dir: &Path) {
     identity(dir);
 }
 
+/// Setup, so plain git: the app's `stage` and `commit` run six processes where two do, and have
+/// tests of their own.
 fn write_commit(repo: &Path, path: &str, content: &str, msg: &str) {
     if let Some(parent) = Path::new(path).parent() {
         fs::create_dir_all(repo.join(parent)).unwrap();
     }
     fs::write(repo.join(path), content).unwrap();
-    stage(repo, &[path.into()]).unwrap();
-    commit(repo, msg, &CommitOptions::default(), &Net::default()).unwrap();
+    run(repo, &["add", "-A", "--", path]).unwrap();
+    run(repo, &["commit", "-q", "-m", msg]).unwrap();
+}
+
+/// Commits `files` on top of `branch` (`from` a commit) through `git fast-import`: for tests
+/// that need thousands, which writing and adding one by one made slow. The working tree stays.
+fn import_files(
+    repo: &Path,
+    branch: &str,
+    from: &str,
+    files: impl Iterator<Item = (String, String)>,
+) {
+    let mut stream = format!(
+        "commit refs/heads/{branch}\ncommitter T <t@example.com> 1700000000 +0000\ndata 4\nmany\nfrom {from}\n"
+    );
+    for (path, content) in files {
+        stream += &format!(
+            "M 100644 inline {path}\ndata {}\n{content}\n",
+            content.len()
+        );
+    }
+    run_with(
+        repo,
+        &["fast-import", "--quiet"],
+        &[],
+        Some(stream.as_bytes()),
+    )
+    .unwrap();
 }
 
 const AMEND: CommitOptions = CommitOptions {
