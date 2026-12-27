@@ -439,16 +439,20 @@ pub fn gpu() -> Option<u8> {
     std::fs::read_dir("/sys/class/drm")
         .ok()?
         .flatten()
-        .filter_map(|card| {
-            let busy = card.path().join("device/gpu_busy_percent");
-            std::fs::read_to_string(busy)
-                .ok()?
-                .trim()
-                .parse::<u8>()
-                .ok()
-        })
+        .filter_map(|card| card_busy(&card.path()))
         .max()
         .map(|p| p.min(100))
+}
+
+/// One card's busy share. None while it's asleep: reading it then wakes it on some kernels, which
+/// costs a hybrid laptop's battery.
+#[cfg(any(target_os = "linux", test))]
+fn card_busy(card: &Path) -> Option<u8> {
+    let read = |file| std::fs::read_to_string(card.join("device").join(file)).ok();
+    if read("power/runtime_status").is_some_and(|s| s.trim() == "suspended") {
+        return None;
+    }
+    read("gpu_busy_percent")?.trim().parse().ok()
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -500,6 +504,19 @@ mod tests {
         let room = disk(&std::env::temp_dir()).unwrap();
         assert!(room.total > 0 && room.free <= room.total, "{room:?}");
         assert_eq!(disk(Path::new("/nonexistent-gitviber/volume")), None);
+    }
+
+    #[test]
+    fn a_sleeping_card_is_not_read() {
+        let card = crate::scratch::ScratchDir::new("gpu-test").unwrap();
+        let power = card.path().join("device/power");
+        std::fs::create_dir_all(&power).unwrap();
+        std::fs::write(card.path().join("device/gpu_busy_percent"), "42\n").unwrap();
+        assert_eq!(card_busy(card.path()), Some(42), "no power state to tell");
+        for (state, read) in [("active\n", Some(42)), ("suspended\n", None)] {
+            std::fs::write(power.join("runtime_status"), state).unwrap();
+            assert_eq!(card_busy(card.path()), read, "{state:?}");
+        }
     }
 
     /// Runs the registry reads; a machine with no accelerator (a CI VM) has nothing to say.
