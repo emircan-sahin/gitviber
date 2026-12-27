@@ -35,7 +35,7 @@ use gpui_kit::{
     Window, canvas, div, prelude::*, px, size,
 };
 
-use crate::layout::{self, LEFT, RIGHT};
+use crate::layout;
 use crate::menus::{ClearRecent, OpenRecent};
 use crate::open_in_button::OpenInButton;
 use crate::open_repo::{self, Found, Request};
@@ -421,9 +421,10 @@ impl WorkspaceView {
 
     /// A sidebar's divider double-clicked: as wide as its header needs, at least its base.
     fn fit_side(&mut self, slot: Slot, drawn: f32, total: f32, cx: &mut Context<Self>) {
+        let limits = layout::sides(Settings::get(cx).ui_scale, total);
         let (limits, at, other) = match slot {
-            Slot::Left => (LEFT, 0, self.drawn_sides.1),
-            _ => (RIGHT, 1, self.drawn_sides.0),
+            Slot::Left => (limits.0, 0, self.drawn_sides.1),
+            _ => (limits.1, 1, self.drawn_sides.0),
         };
         let tabs = &self.header_tabs[at];
         let n = Registry::get(cx).panels(slot).len();
@@ -460,9 +461,10 @@ impl WorkspaceView {
         from: Option<f32>,
         cx: &mut Context<Self>,
     ) {
+        let limits = layout::sides(Settings::get(cx).ui_scale, total);
         let (limits, other, saved) = match slot {
-            Slot::Left => (LEFT, self.drawn_sides.1, &mut self.sizes.left.size),
-            _ => (RIGHT, self.drawn_sides.0, &mut self.sizes.right.size),
+            Slot::Left => (limits.0, self.drawn_sides.1, &mut self.sizes.left.size),
+            _ => (limits.1, self.drawn_sides.0, &mut self.sizes.right.size),
         };
         let size = layout::dragged(want, limits, total, other.unwrap_or(0.));
         *saved = size.or(from);
@@ -1695,6 +1697,7 @@ impl Render for WorkspaceView {
         } else {
             let (left_w, right_w) = layout::fit_sides(
                 available,
+                Settings::get(cx).ui_scale,
                 left_shown.then_some(self.sizes.left.size),
                 right_shown.then_some(self.sizes.right.size),
             );
@@ -2875,6 +2878,7 @@ mod tests {
 
         use super::super::*;
         use super::Tab;
+        use crate::layout::{LEFT, RIGHT};
         use gitviber_ui::workspace::Part;
 
         const START: (f32, f32) = DEFAULT_SIZE;
@@ -3239,7 +3243,9 @@ mod tests {
                 shown(0) && shown(last),
                 "all four fit the narrowest sidebar"
             );
-            // Larger text, and they don't.
+            // Larger text in the smallest window, where the sidebar can't grow with it in full,
+            // and they don't.
+            resize(cx, MIN_SIZE);
             cx.update(|window, cx| {
                 Settings::update(cx, |s| s.ui_scale = 1.5);
                 gitviber_ui::theme::refresh(cx);
@@ -3247,7 +3253,10 @@ mod tests {
                 window.refresh();
             });
             draw(cx);
-            assert_eq!(drawn(cx)[L], Some(LEFT.min));
+            assert_eq!(
+                drawn(cx)[L],
+                Some(crate::layout::sides(1.5, MIN_SIZE.0).0.min)
+            );
             assert!(shown(0) && !shown(last), "the last tab is cut off");
             let ws = workspace(cx);
             for at in [last, 0, last] {

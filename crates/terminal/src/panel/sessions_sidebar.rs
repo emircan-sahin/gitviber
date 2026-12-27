@@ -26,8 +26,8 @@ use gpui::{
     Anchor, AnyElement, AnyWindowHandle, App, AppContext as _, Context, Entity, EntityId,
     FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
     ParentElement as _, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, WeakEntity, Window, div, img, prelude::FluentBuilder as _, px,
-    rems,
+    Styled as _, Subscription, Task, WeakEntity, Window, canvas, div, img,
+    prelude::FluentBuilder as _, px, rems,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -118,6 +118,9 @@ struct SidebarRename {
     _events: Subscription,
 }
 
+/// Under this width, at scale 1, a row drops its age.
+const NARROW: f32 = 250.;
+
 /// Calm, airy, Grokbot-inspired Sessions list mounted inside the left sidebar.
 pub struct SessionsSidebar {
     folded: HashSet<u64>,
@@ -136,6 +139,8 @@ pub struct SessionsSidebar {
     rename: Option<SidebarRename>,
     /// Keyboard cursor inside the list (shown only while the sidebar itself has focus).
     selected: Option<PaneId>,
+    /// The list is too narrow for a row's age beside its words.
+    narrow: bool,
     /// Live `cx.observe` subscriptions keyed by `TerminalPanel` entity id.
     panel_subs: HashMap<EntityId, Subscription>,
     focus: FocusHandle,
@@ -206,6 +211,7 @@ impl SessionsSidebar {
             search,
             rename: None,
             selected: None,
+            narrow: false,
             panel_subs: HashMap::new(),
             focus: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
@@ -876,6 +882,7 @@ impl SessionsSidebar {
 
         // The age at the right edge; on hover, or under the keys' cursor, the actions float over
         // the row's end instead, so nothing moves and what they cover is plainly covered.
+        // In a narrow list the age goes before the words about the state.
         let time = (!is_renaming).then(|| {
             h_flex()
                 .flex_none()
@@ -883,12 +890,14 @@ impl SessionsSidebar {
                 .gap(px(5.))
                 .when(is_kb_selected, |d| d.invisible())
                 .group_hover(row_group.clone(), |s| s.invisible())
-                .child(
-                    div()
-                        .text_size(rems(0.6875))
-                        .text_color(t.muted_foreground)
-                        .child(time_label),
-                )
+                .when(!self.narrow, |d| {
+                    d.child(
+                        div()
+                            .text_size(rems(0.6875))
+                            .text_color(t.muted_foreground)
+                            .child(time_label),
+                    )
+                })
                 // "Needs you" says it already, and blue means unread.
                 .when(unread_attention && !needs, |d| {
                     d.child(div().w(px(6.5)).h(px(6.5)).rounded_full().bg(t.info))
@@ -1290,12 +1299,35 @@ impl Render for SessionsSidebar {
             new_in = new_in.track_focus(focus);
         }
 
+        let sidebar = cx.weak_entity();
+        let limit = t.scaled(NARROW);
+        // The list's own width, known only once it's laid out.
+        let width = canvas(
+            move |bounds, _, cx| {
+                let narrow = bounds.size.width < limit;
+                let sidebar = sidebar.clone();
+                cx.defer(move |cx| {
+                    let _ = sidebar.update(cx, |this, cx| {
+                        if this.narrow != narrow {
+                            this.narrow = narrow;
+                            cx.notify();
+                        }
+                    });
+                });
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full();
+
         v_flex()
             .id("sessions-sidebar")
             .debug_selector(|| "sessions-sidebar".into())
             .key_context("SessionsSidebar")
             .track_focus(&self.focus)
             .size_full()
+            .relative()
+            .child(width)
             .on_key_down(cx.listener(Self::on_key_down))
             .on_action(cx.listener(|this, _: &terminal::RenamePane, window, cx| {
                 if this.rename.is_some() || this.search.read(cx).focus_handle(cx).is_focused(window)

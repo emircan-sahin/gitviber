@@ -29,6 +29,7 @@ on GitHub are its section below.
 
 ### Fixed
 
+- **Sidebars grow with the interface size**, so text stays readable when zoomed in, and a narrow Sessions list drops the age before the state.
 - **Project tiles** show the same two letters in the rail, menus and status bar, and numbered projects differ (P1, P2).
 - **Small text in the Sessions and Agents lists** is easier to read in the light themes, and "Needs you" is said once, in one colour.
 - **Keyboard focus** shows as a ring on session, agent and project rows and other custom buttons.
