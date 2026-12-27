@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use gitviber_ui::actions::{project as project_cmds, workbench};
 use gitviber_ui::memory::Live;
-use gitviber_ui::projects::{DropOn, Line, Place, Section, home_dir, home_relative, project_name};
+use gitviber_ui::projects::{DropOn, MadeFolder, Line, Place, Section, home_dir, home_relative, project_name};
 use gitviber_ui::widgets::{DraggedProject, Ends, command_kbd, list_step, project_tile};
 use gitviber_ui::{ActiveAppTheme as _, AppTheme, UiState};
 use gpui_kit::assets::IconName;
@@ -166,6 +166,8 @@ pub struct ProjectRail {
     by_key: bool,
     /// A folder being named, in its row.
     naming: Option<(u64, Entity<InputState>, Subscription)>,
+    /// The one being named was just made: Escape unmakes it.
+    made: Option<MadeFolder>,
     /// The menu opened on a row, while it's up.
     menu: Option<WeakEntity<PopupMenu>>,
     /// The clicked row, which shows no path tooltip until the pointer leaves it: one still
@@ -208,6 +210,7 @@ impl ProjectRail {
             hot: None,
             by_key: false,
             naming: None,
+            made: None,
             menu: None,
             quiet: None,
             timer: None,
@@ -422,9 +425,14 @@ impl ProjectRail {
     fn on_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
         if self.naming.is_some() {
-            // The name field has the keys; Escape leaves the name as it was.
+            // The name field has the keys; Escape leaves the name as it was, and a folder
+            // just made is unmade.
             if k.key == "escape" {
                 self.naming = None;
+                if let Some(made) = self.made.take() {
+                    self.hot = made.with.as_ref().map(|w| RowId::Project(w.0.clone()));
+                    arrange(cx, |o, _| o.unmake_folder(&made));
+                }
                 self.focus.focus(window, cx);
                 cx.notify();
                 cx.stop_propagation();
@@ -505,18 +513,18 @@ impl ProjectRail {
     }
 
     fn new_folder(&mut self, with: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let mut id = 0;
+        let mut made = None;
         arrange(cx, |o, _| {
-            id = o.new_folder("New Folder");
-            if let Some(path) = &with {
-                o.move_to(path, Place::Folder(id));
-            }
+            made = Some(o.make_folder("New Folder", with.as_deref()))
         });
-        self.name_folder(id, window, cx);
+        let Some(made) = made else { return };
+        self.name_folder(made.id, window, cx);
+        self.made = Some(made);
     }
 
     fn name_folder(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
         self.set_open(window, cx);
+        self.made = None;
         self.hot = Some(RowId::Folder(id));
         let input = cx.new(|cx| InputState::new(window, cx));
         if let Some(name) = UiState::get(cx)
@@ -529,6 +537,7 @@ impl ProjectRail {
             input.update(cx, |i, cx| {
                 i.set_value(name, window, cx);
                 i.focus(window, cx);
+                i.select_all(window, cx);
             });
         }
         let sub = cx.subscribe_in(
@@ -549,6 +558,7 @@ impl ProjectRail {
         let Some((id, input, _)) = self.naming.take() else {
             return;
         };
+        self.made = None;
         let name = input.read(cx).value().to_string();
         arrange(cx, |o, _| o.rename_folder(id, &name));
         if input.focus_handle(cx).is_focused(window) {
@@ -1240,6 +1250,40 @@ mod tests {
         s.add_recent_project("/d");
         s.add_recent_project("/a");
         assert_eq!(names(&rows(&s, |_| false)), ["/a", "/b", "/c", "/d"]);
+    }
+
+    /// A new folder's name is all selected, so typing replaces it; Escape unmakes the folder.
+    #[gpui_kit::test]
+    fn a_new_folders_name_is_typed_over_and_escape_unmakes_it(cx: &mut gpui_kit::TestAppContext) {
+        gitviber_ui::test_support::config_dir("rail-new-folder");
+        cx.update(|cx| {
+            gitviber_ui::init(cx);
+            UiState::update(cx, |s| *s = state(&["/a", "/b"]));
+            arrange(cx, |o, _| o.toggle_pin("/b"));
+        });
+        let mut rail = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|cx| ProjectRail::new(window, cx));
+            rail = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let rail = rail.unwrap();
+        cx.run_until_parked();
+        rail.update_in(cx, |r, window, cx| {
+            r.new_folder(Some("/b".into()), window, cx)
+        });
+        cx.run_until_parked();
+        cx.simulate_input("Fun");
+        let typed = rail.read_with(cx, |r, cx| {
+            r.naming.as_ref().map(|n| n.1.read(cx).value().to_string())
+        });
+        assert_eq!(typed.as_deref(), Some("Fun"));
+        cx.simulate_keystrokes("escape");
+        cx.update(|_, cx| {
+            let org = &UiState::get(cx).project_org;
+            assert!(org.folders.is_empty());
+            assert_eq!(org.place_of("/b"), Place::Pinned);
+        });
     }
 
     #[test]

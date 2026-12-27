@@ -6,7 +6,7 @@
 use gitviber_ui::keymap::file;
 use gitviber_ui::memory::Live;
 use gitviber_ui::projects::{
-    DropOn, Line, Place, ProjectOrg, ProjectSort, SWATCHES, Section, home_dir, home_relative,
+    DropOn, MadeFolder, Line, Place, ProjectOrg, ProjectSort, SWATCHES, Section, home_dir, home_relative,
     project_name,
 };
 use gitviber_ui::widgets::{
@@ -72,6 +72,8 @@ pub struct ProjectPicker {
     hot: Option<Hot>,
     /// A folder being named, in its row.
     naming: Option<(u64, Entity<InputState>, Subscription)>,
+    /// The one being named was just made: Escape unmakes it.
+    made: Option<MadeFolder>,
     scroll: ScrollHandle,
     home: Option<String>,
     _subs: Vec<Subscription>,
@@ -108,6 +110,7 @@ impl ProjectPicker {
             chip,
             query,
             naming: None,
+            made: None,
             scroll: ScrollHandle::new(),
             home: home_dir(),
             _subs: subs,
@@ -250,7 +253,11 @@ impl ProjectPicker {
                 _ => {}
             },
         );
-        input.read(cx).focus_handle(cx).focus(window, cx);
+        input.update(cx, |i, cx| {
+            i.focus(window, cx);
+            i.select_all(window, cx);
+        });
+        self.made = None;
         self.hot = Some(Hot::Folder(id));
         self.naming = Some((id, input, sub));
         cx.notify();
@@ -260,9 +267,13 @@ impl ProjectPicker {
         let Some((id, input, _)) = self.naming.take() else {
             return;
         };
+        let made = self.made.take();
         if keep {
             let name = input.read(cx).value().to_string();
             arrange(cx, |o, _| o.rename_folder(id, &name));
+        } else if let Some(made) = made {
+            self.hot = made.with.as_ref().map(|w| Hot::Project(w.0.clone()));
+            arrange(cx, |o, _| o.unmake_folder(&made));
         }
         self.query.read(cx).focus_handle(cx).focus(window, cx);
         cx.notify();
@@ -270,16 +281,15 @@ impl ProjectPicker {
 
     /// A new folder, named in its row; `with` goes into it.
     fn new_folder(&mut self, with: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        let mut id = 0;
+        let mut made = None;
         arrange(cx, |o, _| {
-            id = o.new_folder("New Folder");
-            if let Some(p) = &with {
-                o.move_to(p, Place::Folder(id));
-            }
+            made = Some(o.make_folder("New Folder", with.as_deref()))
         });
+        let Some(made) = made else { return };
         // A filter could hide the new folder.
         self.query.update(cx, |q, cx| q.set_value("", window, cx));
-        self.start_naming(id, window, cx);
+        self.start_naming(made.id, window, cx);
+        self.made = Some(made);
     }
 
     fn header(&self, section: Section, cx: &Context<Self>) -> AnyElement {
@@ -756,6 +766,45 @@ mod tests {
         assert_eq!(hot(cx), Some(Hot::Folder(1)));
         key("down", cx);
         assert_eq!(hot(cx), Some(Hot::Project("/w/b".into())));
+    }
+
+    /// A new folder's name is all selected, so typing replaces it; Escape unmakes the folder.
+    #[gpui_kit::test]
+    fn a_new_folders_name_is_typed_over_and_escape_unmakes_it(cx: &mut TestAppContext) {
+        gitviber_ui::test_support::config_dir("refs-project-picker-folder");
+        cx.update(|cx| {
+            gitviber_ui::init(cx);
+            UiState::update(cx, |s| {
+                s.add_recent_project("/w/a");
+                s.add_recent_project("/w/b");
+                s.project_org.toggle_pin("/w/a");
+            });
+        });
+        let mut picker = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let p = cx.new(|cx| {
+                ProjectPicker::new("/w/b".into(), WeakEntity::new_invalid(), window, cx)
+            });
+            picker = Some(p.clone());
+            gpui_kit::base::Root::new(p, window, cx)
+        });
+        let picker = picker.unwrap();
+        cx.run_until_parked();
+        picker.update_in(cx, |p, window, cx| {
+            p.new_folder(Some("/w/a".into()), window, cx)
+        });
+        cx.run_until_parked();
+        cx.simulate_input("Fun");
+        let typed = picker.read_with(cx, |p, cx| {
+            p.naming.as_ref().map(|n| n.1.read(cx).value().to_string())
+        });
+        assert_eq!(typed.as_deref(), Some("Fun"));
+        cx.simulate_keystrokes("escape");
+        cx.update(|_, cx| {
+            let org = &UiState::get(cx).project_org;
+            assert!(org.folders.is_empty());
+            assert_eq!(org.place_of("/w/a"), Place::Pinned);
+        });
     }
 
     #[gpui_kit::test]

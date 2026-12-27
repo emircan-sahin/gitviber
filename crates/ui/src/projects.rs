@@ -89,6 +89,13 @@ pub enum Place {
     Loose,
 }
 
+/// A folder just made, to undo the making: the project put in it and where that one was.
+#[derive(Clone, Debug)]
+pub struct MadeFolder {
+    pub id: u64,
+    pub with: Option<(String, Place)>,
+}
+
 /// What a dragged project was dropped on.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DropOn {
@@ -317,6 +324,24 @@ impl ProjectOrg {
             ..Default::default()
         });
         id
+    }
+
+    /// `new_folder` holding `with`.
+    pub fn make_folder(&mut self, name: &str, with: Option<&str>) -> MadeFolder {
+        let with = with.map(|p| (p.to_string(), self.place_of(p)));
+        let id = self.new_folder(name);
+        if let Some((path, _)) = &with {
+            self.move_to(path, Place::Folder(id));
+        }
+        MadeFolder { id, with }
+    }
+
+    /// As if the folder had not been made.
+    pub fn unmake_folder(&mut self, made: &MadeFolder) {
+        self.delete_folder(made.id);
+        if let Some((path, place)) = &made.with {
+            self.move_to(path, *place);
+        }
     }
 
     /// An empty name leaves it as it was.
