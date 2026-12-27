@@ -11,7 +11,7 @@ use gitviber_core::{api, git};
 use gitviber_ui::keymap::git as git_actions;
 use gitviber_ui::memory::Live;
 use gitviber_ui::widgets::{
-    Ends, key_hint, key_hints, list_step, now_unix, on_list_keys, relative_time,
+    BarWords, Ends, key_hint, key_hints, list_step, now_unix, on_list_keys, relative_time,
     repaint_next_minute,
 };
 use gitviber_ui::workspace::PanelContext;
@@ -21,13 +21,14 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::{
     Anchor, AnyElement, AnyWindowHandle, App, AppContext as _, Bounds, Context, Entity,
     FocusHandle, Focusable as _, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent,
     ParentElement as _, Pixels, Render, ScrollStrategy, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Task, UniformListScrollHandle, WeakEntity, Window, div, point,
-    prelude::FluentBuilder as _, px, rems, size, uniform_list,
+    StyleRefinement, Styled as _, Subscription, Task, UniformListScrollHandle, WeakEntity, Window,
+    div, point, prelude::FluentBuilder as _, px, rems, size, uniform_list,
 };
 
 use super::{LOCAL, PINNED, RECENT, create_name, deletable, groups, held_in};
@@ -120,36 +121,53 @@ impl Render for BranchChip {
         let open = self.picker.is_some();
         let picker = self.picker.clone();
         let focus = picker.as_ref().map(|p| p.read(cx).query.focus_handle(cx));
-        let trigger = Button::new("branch-chip").ghost().small().child(
-            div()
-                .flex()
-                .items_center()
-                .gap_1p5()
-                // Gives way before the project's name in a narrow window.
-                .max_w(px(288.).min(window.viewport_size().width * 0.2))
-                .child(
-                    Icon::new(IconName::GitBranch)
-                        .small()
-                        .flex_none()
-                        .text_color(t.primary),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .font_family(t.fonts.code.clone())
-                        .text_size(rems(0.75))
-                        .child(label),
-                )
-                .child(
-                    Icon::new(IconName::ChevronsUpDown)
-                        .xsmall()
-                        .flex_none()
-                        .text_color(t.subtle),
-                ),
-        );
+        let words = BarWords::of(window, cx);
+        let trigger = Button::new("branch-chip")
+            .ghost()
+            .small()
+            // Read in full when the chip cuts it.
+            .tooltip(label.clone())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .min_w_0()
+                    .gap_1p5()
+                    // Gives way before the project's name in a narrow window.
+                    .max_w(px(288.).min(window.viewport_size().width * 0.2))
+                    .child(
+                        Icon::new(IconName::GitBranch)
+                            .small()
+                            .flex_none()
+                            .text_color(t.primary),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .font_family(t.fonts.code.clone())
+                            .text_size(rems(0.75))
+                            .child(label),
+                    )
+                    .when(!words.tight, |d| {
+                        d.child(
+                            Icon::new(IconName::ChevronsUpDown)
+                                .xsmall()
+                                .flex_none()
+                                .text_color(t.subtle),
+                        )
+                    }),
+            );
+        // Cut, the chip still shows its icon and the branch's first letters.
+        let floor = if words.tight { 40. } else { 90. };
+        let beside = if words.tight { 0. } else { 14. } + if unpublished { 28. } else { 0. };
         let mut popover = Popover::new("branch-picker")
+            .trigger_style(
+                StyleRefinement::default()
+                    .min_w(t.scaled(floor))
+                    .flex_shrink(1.),
+            )
             .anchor(Anchor::TopLeft)
             .open(open)
             .on_open_change(
@@ -166,23 +184,38 @@ impl Render for BranchChip {
             popover = popover.track_focus(f);
         }
         div()
+            .debug_selector(|| "top-bar-branch".into())
             .flex()
-            .flex_none()
             .items_center()
+            // Gives way long before the project's name.
+            .flex_shrink(100.)
+            .min_w(t.scaled(floor + beside))
             .gap_1()
-            .child(div().text_color(t.subtle).child("/"))
+            .when(!words.tight, |d| {
+                d.child(div().flex_none().text_color(t.subtle).child("/"))
+            })
             .child(popover)
             .when(unpublished, |d| {
                 d.child(
                     div()
+                        .id("unpublished")
                         .flex()
+                        .flex_none()
                         .items_center()
                         .gap_1()
                         .px_1p5()
                         .text_size(rems(0.6875))
                         .text_color(t.subtle)
                         .child(Icon::new(IconName::CloudOff).xsmall())
-                        .child("Not published"),
+                        .map(|d| {
+                            if words.unpublished {
+                                d.child("Not published")
+                            } else {
+                                d.tooltip(|window, cx| {
+                                    Tooltip::new("Not published").build(window, cx)
+                                })
+                            }
+                        }),
                 )
             })
     }

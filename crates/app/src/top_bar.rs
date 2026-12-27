@@ -6,7 +6,7 @@
 use gitviber_ui::actions::{terminal, view, workbench};
 use gitviber_ui::assets::LOGO;
 use gitviber_ui::keymap;
-use gitviber_ui::widgets::{Look, StatusDot, command_kbd};
+use gitviber_ui::widgets::{BarWords, Look, StatusDot, command_kbd};
 use gitviber_ui::workspace::{BarSlot, PanelContext, Registry, Slot};
 use gitviber_ui::{ActiveAppTheme, windows};
 use gpui_kit::assets::IconName;
@@ -71,11 +71,12 @@ impl Bar<'_> {
     }
 }
 
-fn divider(cx: &App) -> AnyElement {
+fn divider(words: BarWords, cx: &App) -> AnyElement {
     div()
+        .flex_none()
         .w(px(1.))
         .h(px(18.))
-        .mx_1()
+        .mx(words.divider_margin())
         .bg(cx.app_theme().border_strong)
         .into_any_element()
 }
@@ -144,18 +145,21 @@ pub fn top_bar(
     } else {
         px(80.)
     };
+    let words = BarWords::of(window, cx);
     let wordmark = div()
         .flex()
         .flex_none()
         .items_center()
         .gap(px(6.))
         .child(img(LOGO).size(px(18.)))
-        .child(
-            div()
-                .font_weight(t.semibold())
-                .text_size(rems(0.8125))
-                .child("GitViber"),
-        );
+        .when(words.wordmark, |d| {
+            d.child(
+                div()
+                    .font_weight(t.semibold())
+                    .text_size(rems(0.8125))
+                    .child("GitViber"),
+            )
+        });
     let available = drawn.then(|| {
         window
             .available_actions(cx)
@@ -170,16 +174,17 @@ pub fn top_bar(
             .is_some_and(|ws| ws.read(cx).is_open(slot))
     };
     let right = div()
+        .debug_selector(|| "top-bar-end".into())
         .flex()
         .flex_none()
         .items_center()
-        .gap_1()
+        .gap(words.gap())
         .pr_2()
-        .when_some(crate::updates::badge_button(cx), |d, badge| {
-            d.child(badge).child(divider(cx))
+        .when_some(crate::updates::badge_button(words.verbs, cx), |d, badge| {
+            d.child(badge).child(divider(words, cx))
         })
         .children(actions)
-        .child(divider(cx))
+        .child(divider(words, cx))
         .child(terminal_button(&bar, shown(Slot::Bottom), terminal_news))
         .child(bar.panel_button(
             "toggle-git",
@@ -210,19 +215,34 @@ pub fn top_bar(
         .pl(left_pad)
         .bg(t.chrome(t.sidebar))
         .border_color(t.border)
+        // Sized by the window alone (`w_0`): what's in it can't widen the title bar's row,
+        // which would push the right end out of the window.
         .child(
             div()
                 .flex()
                 .flex_1()
+                .w_0()
                 .min_w_0()
+                .h_full()
                 .items_center()
-                .gap_2()
-                .overflow_hidden()
-                .child(wordmark)
-                .when(!chips.is_empty(), |d| d.child(divider(cx)))
-                .children(chips),
+                .child(
+                    div()
+                        .debug_selector(|| "top-bar-start".into())
+                        .flex()
+                        .flex_1()
+                        .w_0()
+                        .min_w_0()
+                        .items_center()
+                        .gap(if words.tight { px(4.) } else { px(8.) })
+                        .overflow_hidden()
+                        .when(!words.tight, |d| d.child(wordmark))
+                        .when(!words.tight && !chips.is_empty(), |d| {
+                            d.child(divider(words, cx))
+                        })
+                        .children(chips),
+                )
+                .child(right),
         )
-        .child(right)
         .into_any_element()
 }
 

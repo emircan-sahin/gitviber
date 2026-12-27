@@ -126,6 +126,7 @@ pub fn open(window: &mut Window, cx: &mut App) {
         let (cancel, go) = (dialog.downgrade(), dialog.downgrade());
         d.title("Clone Repository")
             .w(px(512.))
+            .on_ok(gitviber_ui::widgets::form_enter)
             // While cloning, only Cancel closes it: an Escape shouldn't silently stop a long clone.
             .keyboard(!busy)
             .overlay_closable(!busy)

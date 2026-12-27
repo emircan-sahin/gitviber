@@ -13,6 +13,8 @@ mod actions;
 pub mod ask;
 pub mod askpass;
 pub mod branches;
+#[cfg(test)]
+mod enter_tests;
 pub mod errors;
 pub mod folder;
 pub mod hooks;

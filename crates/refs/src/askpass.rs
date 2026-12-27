@@ -342,6 +342,12 @@ fn show(p: Prompt, cx: &mut App) {
                         closed(id, window, cx);
                     },
                 ));
+            // A field's Enter answers; a yes/no question keeps Enter as its default.
+            let dialog = if focus.is_some() {
+                dialog.on_ok(gitviber_ui::widgets::form_enter)
+            } else {
+                dialog
+            };
             dialog
                 .title(title.clone())
                 .w(px(440.))

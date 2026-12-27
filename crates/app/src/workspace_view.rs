@@ -3946,6 +3946,103 @@ mod tests {
             assert_eq!(part, Some(Part::Slot(Slot::Right)));
             assert_eq!(tab, Some("explorer"));
         }
+
+        fn git(dir: &Path, args: &[&str]) {
+            let ok = std::process::Command::new("git")
+                .args(args)
+                .current_dir(dir)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_AUTHOR_NAME", "a")
+                .env("GIT_AUTHOR_EMAIL", "a@b.c")
+                .env("GIT_COMMITTER_NAME", "a")
+                .env("GIT_COMMITTER_EMAIL", "a@b.c")
+                .output()
+                .is_ok_and(|o| o.status.success());
+            assert!(ok, "git {args:?}");
+        }
+
+        /// The fullest bar a repository gives (long project and branch names, unpublished with a
+        /// remote, a second worktree, the agents' and browser's buttons) still ends inside the
+        /// window: at its smallest, and at interface scale 1.5.
+        #[gpui_kit::test]
+        fn the_top_bar_ends_inside_a_narrow_window(cx: &mut TestAppContext) {
+            let dir = gitviber_ui::test_support::temp_dir("app-top-bar-fits");
+            let project = dir.join("a-project-with-a-long-name-of-its-own");
+            std::fs::create_dir_all(&project).unwrap();
+            git(&dir, &["init", "--bare", "-q", "remote.git"]);
+            let branch = "feature/a-rather-long-branch-name";
+            git(&project, &["init", "-q", "-b", branch]);
+            git(&project, &["commit", "-q", "--allow-empty", "-m", "first"]);
+            git(&project, &["remote", "add", "origin", "../remote.git"]);
+            git(
+                &project,
+                &["worktree", "add", "-q", "-b", "side", "../side"],
+            );
+            // SAFETY: the tests that read the config dir all point it at a temporary folder.
+            unsafe { std::env::set_var("GITVIBER_CONFIG_DIR", dir.join("config")) };
+            cx.update(|cx| {
+                gitviber_ui::init(cx);
+                let core = gitviber_ui::install_core(cx);
+                gitviber_diff::set_core(core, cx);
+                crate::placeholders::register(cx);
+                gitviber_refs::init(cx);
+                for id in ["agents", "browser"] {
+                    gitviber_ui::workspace::register_bar_item(
+                        cx,
+                        gitviber_ui::workspace::BarItem::new(
+                            id,
+                            gitviber_ui::workspace::BarSlot::TopActions,
+                            move |_, _, _| {
+                                Some(
+                                    gpui_kit::component::button::Button::new(id)
+                                        .small()
+                                        .icon(gpui_kit::assets::IconName::Globe)
+                                        .into_any_element(),
+                                )
+                            },
+                        )
+                        .order(5),
+                    );
+                }
+                Settings::update(cx, |s| s.sidebar_projects = false);
+            });
+            let cx = &mut launch(Some(project), MIN_SIZE, cx);
+            for (size, scale) in [
+                (MIN_SIZE, 1.),
+                ((1400., 900.), 1.5),
+                ((1000., 700.), 1.5),
+                (MIN_SIZE, 1.5),
+            ] {
+                cx.update(|window, cx| {
+                    Settings::update(cx, |s| s.ui_scale = scale);
+                    gitviber_ui::theme::refresh(cx);
+                    window.set_rem_size(px(16. * scale));
+                    window.refresh();
+                });
+                resize(cx, size);
+                draw(cx);
+                let end = cx.debug_bounds("top-bar-end").expect("the right end");
+                assert!(
+                    end.right() <= px(size.0),
+                    "{size:?} at {scale}: the last button ends at {:?}",
+                    end.right()
+                );
+                let start = cx.debug_bounds("top-bar-start").expect("the left half");
+                assert!(
+                    start.right() <= end.left(),
+                    "{size:?} at {scale}: the halves overlap"
+                );
+                // The branch and worktree chips are whole too, not cut off by the right end.
+                for chip in ["top-bar-branch", "top-bar-worktrees"] {
+                    let chip_end = cx.debug_bounds(chip).expect(chip).right();
+                    assert!(
+                        chip_end <= start.right(),
+                        "{size:?} at {scale}: {chip} ends at {chip_end:?}, past {:?}",
+                        start.right()
+                    );
+                }
+            }
+        }
     }
 
     /// The shortcut overlay on the real window: held up by ⌘ alone, gone with whatever ends

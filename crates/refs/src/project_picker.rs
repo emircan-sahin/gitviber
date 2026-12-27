@@ -23,8 +23,8 @@ use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::{
     Anchor, AnyElement, AnyWindowHandle, App, AppContext as _, Context, Entity, Focusable as _,
     FontWeight, Global, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
-    Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
-    WeakEntity, Window, div, prelude::FluentBuilder as _, px, rems,
+    Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, StyleRefinement,
+    Styled as _, Subscription, WeakEntity, Window, div, prelude::FluentBuilder as _, px, rems,
 };
 
 use crate::ui::{is_menu_key, open_row_menu};

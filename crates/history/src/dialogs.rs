@@ -363,5 +363,6 @@ pub fn open_name(
                         }),
                 ),
             )
+            .on_ok(gitviber_ui::widgets::form_enter)
     });
 }

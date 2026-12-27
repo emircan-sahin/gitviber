@@ -70,6 +70,8 @@ impl LabelPicker {
                 .title("Labels")
                 .w(px(340.))
                 .child(picker.clone())
+                // Enter ticks the label under the keys.
+                .on_ok(gitviber_ui::widgets::form_enter)
                 .on_close(move |_, window, cx| {
                     if let (Some(picker), Some(f)) = (closing.upgrade(), on_close.as_ref()) {
                         let picked = picker.read(cx).selected.clone();

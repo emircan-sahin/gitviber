@@ -475,6 +475,7 @@ fn open_dialog(window: &mut Window, cx: &mut App) {
         };
         dialog
             .title(title.clone())
+            .on_ok(gitviber_ui::widgets::form_enter)
             .w(px(512.))
             .child(
                 div()
@@ -565,13 +566,13 @@ fn badge(cx: &App) -> Option<Badge> {
 
 /// The top bar's badge once a newer release is out: filled with the accent until something
 /// went wrong, then an outlined retry.
-pub fn badge_button(cx: &App) -> Option<Button> {
+pub fn badge_button(words: bool, cx: &App) -> Option<Button> {
     let badge = badge(cx)?;
     let t = cx.app_theme();
     let button = Button::new("update-badge")
         .small()
         .rounded(ButtonRounded::Size(px(999.)))
-        .label(badge.label())
+        .when(words, |b| b.label(badge.label()))
         .tooltip(badge.tip())
         .accessibility_label(format!("{}. {}", badge.label(), badge.tip()));
     Some(match badge {
@@ -933,7 +934,7 @@ mod tests {
         with(Answers::new([Ok(Some("0.1.21"))]), cx);
         cx.update(|cx| {
             assert_eq!(badge(cx), None, "hidden while there's nothing new");
-            assert!(badge_button(cx).is_none());
+            assert!(badge_button(true, cx).is_none());
         });
         check_now(cx);
         cx.update(|cx| {
@@ -941,7 +942,10 @@ mod tests {
             assert_eq!(b, Badge::Available("0.1.21".into()));
             assert_eq!(b.label(), "Update Available: 0.1.21");
             assert!(b.tip().contains("0.1.21"));
-            let name = badge_button(cx).unwrap().accessibility_name().unwrap();
+            let name = badge_button(true, cx)
+                .unwrap()
+                .accessibility_name()
+                .unwrap();
             assert!(
                 name.starts_with("Update Available: 0.1.21. GitViber 0.1.21"),
                 "{name}"

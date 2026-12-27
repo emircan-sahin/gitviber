@@ -378,6 +378,8 @@ pub fn open_ref_picker(offer: Offer, on_pick: OnPick, window: &mut Window, cx: &
             .title(title.clone())
             .w(px(380.))
             .child(picker.clone())
+            // Enter picks the row under the keys.
+            .on_ok(gitviber_ui::widgets::form_enter)
     });
 }
 

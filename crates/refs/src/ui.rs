@@ -5,6 +5,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gitviber_ui::ActiveAppTheme;
+use gitviber_ui::widgets::form_enter;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
@@ -34,7 +35,11 @@ pub fn open_form<V: Render>(
         {
             f.focus(window, cx);
         }
-        dialog.title(title.clone()).w(px(width)).child(view.clone())
+        dialog
+            .title(title.clone())
+            .w(px(width))
+            .child(view.clone())
+            .on_ok(form_enter)
     });
 }
 

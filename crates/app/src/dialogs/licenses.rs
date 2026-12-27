@@ -104,6 +104,8 @@ pub fn open(window: &mut Window, cx: &mut App) {
             .w(px(672.))
             .margin_top(px(60.))
             .child(view.clone())
+            // Enter in the filter closes nothing.
+            .on_ok(gitviber_ui::widgets::form_enter)
     });
 }
 

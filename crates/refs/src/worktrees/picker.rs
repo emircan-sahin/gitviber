@@ -9,7 +9,8 @@ use gitviber_core::api;
 use gitviber_ui::keymap::worktree as wt_actions;
 use gitviber_ui::memory::Live;
 use gitviber_ui::widgets::{
-    Ends, StatusDot, key_hint, key_hints, list_step, now_unix, relative_time, repaint_next_minute,
+    BarWords, Ends, StatusDot, key_hint, key_hints, list_step, now_unix, relative_time,
+    repaint_next_minute,
 };
 use gitviber_ui::workspace::PanelContext;
 use gitviber_ui::{ActiveAppTheme, Project};
@@ -22,8 +23,8 @@ use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::{
     Anchor, AnyElement, AnyWindowHandle, App, AppContext as _, ClipboardItem, Context, Entity,
     FocusHandle, FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, Window, div, prelude::FluentBuilder as _, px, rems,
+    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, StyleRefinement,
+    Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px, rems,
 };
 
 use super::{
@@ -98,6 +99,7 @@ impl Render for WorktreeChip {
         if requests::take(Picker::Worktrees, self.window, cx) {
             self.set_open(true, window, cx);
         }
+        let words = BarWords::of(window, cx);
         let t = cx.app_theme().clone();
         let s = self.state.read(cx);
         let all = wt_list(&s.worktrees);
@@ -143,12 +145,16 @@ impl Render for WorktreeChip {
             None => div()
                 .flex()
                 .text_size(rems(0.75))
-                .child("Worktrees")
+                .when(words.worktrees, |d| d.child("Worktrees"))
                 .when(extra > 0, |d| {
                     d.child(
                         div()
                             .text_color(t.muted_foreground)
-                            .child(format!(" ({})", all.len())),
+                            .child(if words.worktrees {
+                                format!(" ({})", all.len())
+                            } else {
+                                all.len().to_string()
+                            }),
                     )
                 })
                 .into_any_element(),
@@ -173,32 +179,43 @@ impl Render for WorktreeChip {
         let open = self.picker.is_some();
         let picker = self.picker.clone();
         let focus = picker.as_ref().map(|p| p.read(cx).focus.clone());
-        let mut trigger =
-            Button::new("worktree-chip")
-                .ghost()
-                .small()
-                .tooltip(tip)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
-                        .max_w(px(224.))
-                        .child(Icon::new(IconName::FolderGit2).small().text_color(
-                            tint(1.).unwrap_or(if linked { t.primary } else { t.subtle }),
-                        ))
-                        .child(label)
-                        .child(
+        let mut trigger = Button::new("worktree-chip")
+            .ghost()
+            .small()
+            .tooltip(tip)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .min_w_0()
+                    .max_w(px(224.))
+                    .child(
+                        Icon::new(IconName::FolderGit2)
+                            .small()
+                            .flex_none()
+                            .text_color(tint(1.).unwrap_or(if linked {
+                                t.primary
+                            } else {
+                                t.subtle
+                            })),
+                    )
+                    .child(label)
+                    .when(!words.tight, |d| {
+                        d.child(
                             Icon::new(IconName::ChevronsUpDown)
                                 .xsmall()
+                                .flex_none()
                                 .text_color(t.subtle),
                         )
-                        .children(away.map(StatusDot)),
-                );
+                    })
+                    .children(away.map(StatusDot)),
+            );
         if let Some(bg) = tint(0.16).or(linked.then(|| t.primary.opacity(0.1))) {
             trigger = trigger.bg(bg);
         }
         let mut popover = Popover::new("worktree-picker")
+            .trigger_style(StyleRefinement::default().min_w_0().flex_shrink(1.))
             .anchor(Anchor::TopLeft)
             .open(open)
             .on_open_change(
@@ -214,7 +231,13 @@ impl Render for WorktreeChip {
         if let Some(f) = &focus {
             popover = popover.track_focus(f);
         }
-        div().flex().flex_none().items_center().child(popover)
+        div()
+            .debug_selector(|| "top-bar-worktrees".into())
+            .flex()
+            .items_center()
+            .flex_shrink(100.)
+            .min_w(t.scaled(if words.tight { 40. } else { 56. }))
+            .child(popover)
     }
 }
 
