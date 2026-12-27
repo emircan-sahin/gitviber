@@ -28,6 +28,7 @@ gpui_kit::assets::icon_assets!(
         ArrowUpFromLine,
         BookOpenText,
         Bug,
+        CheckCheck,
         Cherry,
         ChevronsDownUp,
         Circle,
