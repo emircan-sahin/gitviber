@@ -189,6 +189,10 @@ Pull requests open in the same diff viewer. Read one commit by commit: pick a co
 them, to see only what they changed. See why a check failed and copy it for the agent (GitHub).
 `C` on selected lines writes a line comment.
 
+Long lists on the page (the commits, Files changed, a check's log) scroll on their own, and grow to
+most of the page's height first. A swipe that starts on one stays on it, at its end too; the next
+swipe from there moves the page.
+
 ---
 
 ## The terminal

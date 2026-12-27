@@ -632,6 +632,8 @@ impl DiffView {
                                 .id("diff-peek")
                                 .flex_none()
                                 .overflow_x_scroll()
+                                // A wheel up or down is the popup's, not the code's.
+                                .restrict_scroll_to_axis()
                                 .mt_1()
                                 .py_1()
                                 .rounded_sm()

@@ -314,6 +314,8 @@ fn flow_view(fi: usize, flow: &Flow, a11y: bool, t: &AppTheme, go: &OnSection) -
                 .id(SharedString::from(format!("flow-{fi}")))
                 .when(a11y, |d| d.role(Role::List).aria_label(title.clone()))
                 .overflow_x_scroll()
+                // A wheel up or down is the guide's, not the flow's.
+                .restrict_scroll_to_axis()
                 .rounded(px(6.))
                 .border_1()
                 .border_color(t.border)

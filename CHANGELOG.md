@@ -34,6 +34,7 @@ on GitHub are its section below.
 
 ### Fixed
 
+- **Scrolling a list inside a page** (a pull request's Files changed and commits, a check's log) no longer scrolls the page with it. The two lists also grow to most of the page's height and have a scrollbar. Wide diagrams and code popups no longer slide sideways on a wheel up or down, a text box in a diff keeps its own scroll, and the list of places over a file no longer scrolls the code under it.
 - **Screen readers** get a name for project, session and agent rows.
 - **State marks and arrows** grow with the interface size.
 - **Sidebars grow with the interface size**, so text stays readable when zoomed in, and a narrow Sessions list drops the age before the state.

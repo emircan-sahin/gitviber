@@ -327,14 +327,11 @@ impl Element for VList {
         window: &mut Window,
         cx: &mut App,
     ) {
-        window.with_content_mask(Some(ContentMask { bounds }), |window| {
-            for item in &mut frame.items {
-                item.paint(window, cx);
-            }
-        });
         let Some(hitbox) = frame.hitbox.clone() else {
             return;
         };
+        // Registered before the items paint, so it runs after their listeners: a text box in
+        // one of them that takes the wheel keeps the list still.
         let scroll = self.scroll.clone();
         let view = self.view;
         let line = window.line_height();
@@ -353,12 +350,64 @@ impl Element for VList {
                 cx.notify(view);
             }
         });
+        window.with_content_mask(Some(ContentMask { bounds }), |window| {
+            for item in &mut frame.items {
+                item.paint(window, cx);
+            }
+        });
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::{
+        Context, InteractiveElement as _, ParentElement as _, Render, ScrollDelta, Styled as _,
+        TestAppContext, div,
+    };
+
+    /// 100 lines of 20px; the second takes the wheel for itself, as a text box with more
+    /// lines than it shows does.
+    struct Host(Scroll);
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let heights = Rc::new(Heights::uniform(100, px(20.)));
+            let list = vlist("lines", &self.0, heights, cx.entity_id(), |range, _, _| {
+                range
+                    .map(|i| {
+                        let line = div().h(px(20.)).w_full();
+                        match i {
+                            1 => line
+                                .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                                .into_any_element(),
+                            _ => line.into_any_element(),
+                        }
+                    })
+                    .collect()
+            });
+            div().w(px(300.)).h(px(200.)).child(list)
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_wheel_an_item_takes_leaves_the_list_still(cx: &mut TestAppContext) {
+        let scroll = Scroll::default();
+        let shared = scroll.clone();
+        let (_, cx) = cx.add_window_view(|_, _| Host(shared));
+        let wheel = |y: f32, cx: &mut gpui_kit::VisualTestContext| {
+            cx.simulate_event(ScrollWheelEvent {
+                position: point(px(50.), px(y)),
+                delta: ScrollDelta::Pixels(point(px(0.), px(-30.))),
+                ..Default::default()
+            });
+        };
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        wheel(30., cx);
+        assert_eq!(scroll.top(), px(0.), "both moved");
+        wheel(90., cx);
+        assert_eq!(scroll.top(), px(30.));
+    }
 
     #[test]
     fn finds_items_by_offset() {

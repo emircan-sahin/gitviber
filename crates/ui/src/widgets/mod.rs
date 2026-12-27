@@ -8,6 +8,7 @@ mod form_enter;
 pub use gitviber_assets::file_icon;
 mod keycaps;
 pub(crate) mod list_keys;
+mod own_scroll;
 mod pressable;
 mod project_tile;
 mod relative_time;
@@ -30,6 +31,7 @@ pub use file_icon::{FileIcon, file_icon_path, folder_icon_path};
 pub use form_enter::form_enter;
 pub use keycaps::{Keycaps, chord_kbd, command_kbd, find_option_kbd, key_hint, key_hints};
 pub use list_keys::{Ends, PAGE, list_step, on_list_keys};
+pub use own_scroll::{OwnScroll, own_scroll};
 pub use pressable::{Pressable, focus_ring};
 pub use project_tile::{DraggedProject, project_tile, swatch_tile};
 pub use relative_time::{
@@ -37,7 +39,7 @@ pub use relative_time::{
 };
 pub use skeleton::PanelSkeleton;
 pub use toggle::{Toggle, segmented};
-pub use watch_width::watch_width;
+pub use watch_width::{watch_height, watch_width};
 
 pub(crate) fn init(cx: &mut gpui_kit::App) {
     keycaps::init(cx);
