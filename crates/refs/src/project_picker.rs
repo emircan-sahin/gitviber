@@ -6,8 +6,8 @@
 use gitviber_ui::keymap::file;
 use gitviber_ui::memory::Live;
 use gitviber_ui::projects::{
-    DropOn, MadeFolder, Line, Place, ProjectOrg, ProjectSort, SWATCHES, Section, home_dir, home_relative,
-    project_name,
+    DropOn, Line, MadeFolder, Place, ProjectOrg, ProjectSort, SWATCHES, Section, home_dir,
+    home_relative, project_name,
 };
 use gitviber_ui::widgets::{
     DraggedProject, Ends, Keycaps, list_step, on_list_keys, project_tile, swatch_tile,
@@ -782,9 +782,8 @@ mod tests {
         });
         let mut picker = None;
         let (_, cx) = cx.add_window_view(|window, cx| {
-            let p = cx.new(|cx| {
-                ProjectPicker::new("/w/b".into(), WeakEntity::new_invalid(), window, cx)
-            });
+            let p = cx
+                .new(|cx| ProjectPicker::new("/w/b".into(), WeakEntity::new_invalid(), window, cx));
             picker = Some(p.clone());
             gpui_kit::base::Root::new(p, window, cx)
         });

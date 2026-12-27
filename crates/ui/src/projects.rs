@@ -235,7 +235,12 @@ impl ProjectOrg {
     /// `recent` in the places the projects keep, whatever was opened last.
     pub fn in_place(&self, recent: &[String]) -> Vec<String> {
         let mut out = recent.to_vec();
-        out.sort_by_key(|p| self.manual.iter().position(|m| m == p).unwrap_or(usize::MAX));
+        out.sort_by_key(|p| {
+            self.manual
+                .iter()
+                .position(|m| m == p)
+                .unwrap_or(usize::MAX)
+        });
         out
     }
 

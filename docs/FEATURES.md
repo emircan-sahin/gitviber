@@ -229,6 +229,7 @@ reading.
   editor. Choose a portrait, provider, model and effort, name the agent (for example, `translator`)
   and write instructions. **Rewrite with model** sends your brief
   to the selected local CLI and puts its response back in the editor. Review it before saving.
+  Saving a new agent opens its task field.
   GitViber stores each skill under `agents/<name>/SKILL.md` in its configuration directory.
   Click a portrait to write a task. **Run** sends the role and task to the CLI without a repository
   attachment. Copy the latest answer or open a separate interactive terminal with the role.

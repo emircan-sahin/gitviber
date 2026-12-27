@@ -8,7 +8,9 @@ use std::time::Duration;
 
 use gitviber_ui::actions::{project as project_cmds, workbench};
 use gitviber_ui::memory::Live;
-use gitviber_ui::projects::{DropOn, MadeFolder, Line, Place, Section, home_dir, home_relative, project_name};
+use gitviber_ui::projects::{
+    DropOn, Line, MadeFolder, Place, Section, home_dir, home_relative, project_name,
+};
 use gitviber_ui::widgets::{
     DraggedProject, Ends, Pressable as _, command_kbd, list_step, project_tile,
 };
@@ -20,8 +22,7 @@ use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, AppContext as _, Context, DispatchPhase, Empty,
-    Entity,
-    FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent,
+    Entity, FocusHandle, Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent,
     MouseExitEvent, MouseMoveEvent, ParentElement as _, Pixels, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window, canvas,
     deferred, div, point, prelude::FluentBuilder as _, px, rems,

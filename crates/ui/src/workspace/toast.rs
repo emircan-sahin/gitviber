@@ -459,9 +459,7 @@ mod tests {
                 .show(window, cx);
             Toast::success("Path copied").show(window, cx);
         });
-        cx.update(|window, cx| {
-            ws.update(cx, |ws, cx| ws.open_project("/w/b".into(), window, cx))
-        });
+        cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_project("/w/b".into(), window, cx)));
         cx.run_until_parked();
         cx.executor()
             .advance_clock(std::time::Duration::from_secs(1));

@@ -9,9 +9,9 @@ use gpui_kit::{
 };
 
 use super::FileIcon;
-use crate::{AppTheme, UiState};
 use crate::projects::{Swatch, initials, project_name};
 use crate::theme::ActiveAppTheme;
+use crate::{AppTheme, UiState};
 
 /// The smallest tile, at scale 1, that holds both letters; smaller ones show one.
 const TWO_LETTERS: f32 = 16.;

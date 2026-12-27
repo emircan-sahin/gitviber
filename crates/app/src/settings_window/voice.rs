@@ -352,7 +352,8 @@ pub fn page(win: &SettingsWindow, cx: &gpui_kit::App) -> Page {
                     }),
             )
             .children(
-                caption.map(|(text, color)| div().text_size(rems(0.72)).text_color(color).child(text)),
+                caption
+                    .map(|(text, color)| div().text_size(rems(0.72)).text_color(color).child(text)),
             )
             .into_any_element()
     })

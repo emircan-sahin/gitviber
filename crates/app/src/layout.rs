@@ -117,8 +117,9 @@ pub fn fit_sides(
     let mut l = left.map(|s| left_limits.clamp(s.unwrap_or(left_limits.base), total));
     let mut r = right.map(|s| right_limits.clamp(s.unwrap_or(right_limits.base), total));
     let room = (total - CENTER_MIN).max(0.);
-    let mins =
-        |l: Option<f32>, r: Option<f32>| l.map_or(0., |_| left_limits.min) + r.map_or(0., |_| right_limits.min);
+    let mins = |l: Option<f32>, r: Option<f32>| {
+        l.map_or(0., |_| left_limits.min) + r.map_or(0., |_| right_limits.min)
+    };
     if mins(l, r) > room {
         r = None;
     }
@@ -312,7 +313,8 @@ mod tests {
         let mut total = 1480.;
         for step in 0..5000 {
             let drawn = fit_sides(
-                total, 1.,
+                total,
+                1.,
                 left_open.then_some(left),
                 right_open.then_some(right),
             );
@@ -337,7 +339,8 @@ mod tests {
                 _ => {}
             }
             let (l, r) = fit_sides(
-                total, 1.,
+                total,
+                1.,
                 left_open.then_some(left),
                 right_open.then_some(right),
             );
@@ -353,7 +356,8 @@ mod tests {
             assert!(sides <= total - CENTER_MIN + 0.01, "step {step}");
             // Drawn again as it was: nothing here keeps state of its own.
             let again = fit_sides(
-                total, 1.,
+                total,
+                1.,
                 left_open.then_some(left),
                 right_open.then_some(right),
             );
@@ -415,8 +419,14 @@ mod tests {
     #[test]
     fn a_closed_side_stays_closed_at_any_width() {
         for total in [900., 1480., 3000., 6000.] {
-            assert_eq!(fit_sides(total, 1., None, Some(Some(260.))), (None, Some(260.)));
-            assert_eq!(fit_sides(total, 1., Some(Some(320.)), None), (Some(320.), None));
+            assert_eq!(
+                fit_sides(total, 1., None, Some(Some(260.))),
+                (None, Some(260.))
+            );
+            assert_eq!(
+                fit_sides(total, 1., Some(Some(320.)), None),
+                (Some(320.), None)
+            );
         }
     }
 
