@@ -19,7 +19,8 @@ use gpui_kit::{
     prelude::FluentBuilder as _, px,
 };
 
-const EVERY: Duration = Duration::from_secs(3);
+/// A change draws the whole window again, so the numbers don't follow faster.
+const EVERY: Duration = Duration::from_secs(5);
 /// The wait for the second reading, which the first has a CPU share against.
 const SOON: Duration = Duration::from_secs(1);
 /// The CPU turns the alarm color once it has stayed above this for this long.
@@ -40,7 +41,8 @@ const BAR_WIDTH: f32 = 36.;
 /// What the bar says. Items draw again only when this changes.
 #[derive(Clone, Debug, PartialEq)]
 struct Shown {
-    cpu: String,
+    /// None until two readings give a share.
+    cpu: Option<String>,
     memory: String,
     hot: bool,
     tight: bool,
@@ -277,7 +279,7 @@ impl Monitor {
             self.cpu = Some(steady(self.cpu, percent, CPU_STEP));
         }
         let shown = Shown {
-            cpu: cpu_text(self.cpu),
+            cpu: self.cpu.map(cpu_text),
             memory: memory_text(memory),
             hot: self.hot_since.is_some_and(|at| at.elapsed() >= HOT_FOR),
             tight: reading.tight,
@@ -336,16 +338,15 @@ fn steady(shown: Option<u64>, new: u64, step: u64) -> u64 {
     }
 }
 
-/// "CPU 12% "; a dash before there's a share to show. This and the two below pad after the
-/// number, so it stays by its label and a digit more or less shifts nothing.
-fn cpu_text(cpu: Option<u64>) -> String {
-    let share = cpu.map_or_else(|| "–".to_string(), |c| c.to_string());
+/// "CPU 12% ". This and the two below pad after the number, so it stays by its label and a digit
+/// more or less shifts nothing.
+fn cpu_text(share: u64) -> String {
     format!("CPU {:<4}", format!("{share}%"))
 }
 
-/// "RAM 1.4 GB ", always in gigabytes.
-fn memory_text(bytes: u64) -> String {
-    format!("RAM {:<7}", format!("{:.1} GB", gigabytes(bytes)))
+/// "RAM 640 MB ", "RAM 1.4 GB ".
+fn memory_text(memory: u64) -> String {
+    format!("RAM {:<7}", bytes(memory))
 }
 
 /// "159 GB free", or "159 GB" where the words don't fit.
@@ -446,7 +447,7 @@ impl Item {
             .gap(px(8.))
             .h_full()
             .px(px(6.))
-            .when(cpu, |d| d.child(part(shown.cpu, shown.hot)))
+            .children(shown.cpu.filter(|_| cpu).map(|text| part(text, shown.hot)))
             .child(part(shown.memory, shown.tight))
             .on_hover(move |&over, _, cx| {
                 if over {
@@ -555,9 +556,10 @@ mod tests {
 
     #[test]
     fn numbers_keep_their_width_and_stay_by_their_label() {
-        assert_eq!(cpu_text(Some(0)), "CPU 0%  ");
-        assert_eq!(cpu_text(Some(100)), "CPU 100%");
-        assert_eq!(cpu_text(None), "CPU –%  ");
+        assert_eq!(cpu_text(0), "CPU 0%  ");
+        assert_eq!(cpu_text(100), "CPU 100%");
+        assert_eq!(memory_text(22 << 20), "RAM 22 MB  ");
+        assert_eq!(memory_text(1023 << 20), "RAM 1023 MB");
         assert_eq!(memory_text(3 << 29), "RAM 1.5 GB ");
         assert_eq!(memory_text(12 << 30), "RAM 12.0 GB");
         assert_eq!(free_text("74 GB", true), "74 GB free ");
@@ -666,15 +668,16 @@ mod tests {
         pass(&mut vcx, 2);
         let shown = vcx.update(|_, cx| Monitor::shared(cx).read(cx).shown.clone());
         let shown = shown.expect("two readings in");
-        assert!(!shown.cpu.contains('–'), "{shown:?}");
-        assert!(shown.memory.trim_end().ends_with(" GB"), "{shown:?}");
+        assert!(shown.cpu.is_some(), "{shown:?}");
+        let unit = shown.memory.trim_end().rsplit(' ').next();
+        assert!(matches!(unit, Some("MB" | "GB")), "{shown:?}");
         assert!(running(&mut vcx));
         draw(&mut vcx);
         assert!(vcx.debug_bounds("status-usage").is_some());
         assert!(vcx.debug_bounds("status-disk").is_some());
 
         vcx.deactivate_window();
-        pass(&mut vcx, 5);
+        pass(&mut vcx, EVERY.as_secs() + 1);
         assert!(!running(&mut vcx), "nothing runs behind another window");
         vcx.update(|window, _| window.activate_window());
         vcx.run_until_parked();

@@ -4,6 +4,7 @@
 use gitviber_ui::projects::{home_dir, home_relative, project_name};
 use gitviber_ui::widgets::{Pressable as _, project_tile};
 use gitviber_ui::{ActiveAppTheme, UiState};
+use gpui_kit::component::menu::ContextMenuExt as _;
 use gpui_kit::{
     AnyElement, App, InteractiveElement as _, IntoElement, ParentElement as _, ScrollHandle,
     SharedString, StatefulInteractiveElement as _, Styled as _, Window, canvas, div,
@@ -56,6 +57,7 @@ pub(super) fn recent_projects(open: Option<&str>, window: &mut Window, cx: &mut 
     let items = places.into_iter().enumerate().map(|(i, path)| {
         let name = project_name(&path).to_string();
         let tip: SharedString = home_relative(&path, home.as_deref()).into();
+        let (asked, open) = (path.clone(), open.map(str::to_string));
         let tile = project_tile(&path, t.scaled(14.).into(), cx);
         div()
             .id(SharedString::from(format!("recent-project-{i}")))
@@ -75,6 +77,11 @@ pub(super) fn recent_projects(open: Option<&str>, window: &mut Window, cx: &mut 
                 gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
             })
             .on_click(move |_, _, cx| crate::open_repo::open_saved(path.clone().into(), cx))
+            // The rail's, without its folders: this strip shows none.
+            .context_menu(move |menu, window, cx| {
+                let open = open.as_deref();
+                crate::projects::project_menu(menu, &asked, open, None, None, window, cx)
+            })
             .into_any_element()
     });
     let bg = t.chrome(t.sidebar);
