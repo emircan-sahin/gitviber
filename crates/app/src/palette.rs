@@ -586,6 +586,11 @@ impl Palette {
         }
         self.rows = match self.mode {
             Mode::Commands | Mode::Files => {
+                // Opened as commands, the ">" since taken out: quick open's list, as ⌘P asks
+                // for it.
+                if self.quick.is_none() {
+                    self.list_files(cx);
+                }
                 self.set_file_rows(&query, false, cx);
                 return;
             }
@@ -1574,6 +1579,22 @@ mod tests {
                 .collect::<Vec<_>>()
         });
         assert_eq!(rows, ["a.rs"]);
+        _ = std::fs::remove_dir_all(&repo);
+    }
+
+    /// Opened as commands and the ">" deleted by hand: the files come, as after ⌘P.
+    #[gpui_kit::test]
+    fn deleting_the_prefix_of_a_command_search_lists_the_files(cx: &mut TestAppContext) {
+        let (host, cx) = window("unprefixed", cx);
+        let repo = open_repo("unprefixed", &host, cx);
+        let ws = cx.update(|_, cx| host.read(cx).ws.clone());
+        let palette = cx
+            .update(|window, cx| Palette::show(Mode::Commands, &ws, window, cx))
+            .unwrap();
+        settle(cx);
+        cx.simulate_keystrokes("backspace");
+        settle(cx);
+        assert_eq!(labels(&palette, cx), ["a.rs", "b.md"]);
         _ = std::fs::remove_dir_all(&repo);
     }
 

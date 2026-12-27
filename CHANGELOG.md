@@ -77,6 +77,7 @@ on GitHub are its section below.
 - **A dictation waiting to be copied** can be brought back with Undo after Escape or ✕ dismissed it.
 - **A setting that couldn't be written**, on a full disk say, is written by the next save instead of being forgotten.
 - **Notices** end above the status bar instead of covering it.
+- **Deleting the `>` of a command search** lists your files, instead of staying on "Listing files…".
 - **One `Esc` closes the command palette and quick open,** whatever is typed, instead of first emptying the box.
 - **Collapse all** in the Explorer is a button in its header, shown while a folder is open, instead of floating over the tree. In a narrow Explorer it gives way first, and the tabs shorten before any button is lost.
 - **The Explorer no longer runs off a small window's edge** with the project rail on: what doesn't fit in the middle stays there.
