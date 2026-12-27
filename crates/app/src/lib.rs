@@ -218,7 +218,14 @@ pub fn run(started: impl FnOnce(&mut App) + 'static) {
             .ok()
             .and_then(|s| s.parse::<f32>().ok())
             .unwrap_or(3.);
-        let size = gpui_kit::size(gpui_kit::px(1400.), gpui_kit::px(900.));
+        let (w, h) = std::env::var("GITVIBER_SNAPSHOT_SIZE")
+            .ok()
+            .and_then(|s| {
+                let (w, h) = s.split_once('x')?;
+                Some((w.parse::<f32>().ok()?, h.parse::<f32>().ok()?))
+            })
+            .unwrap_or((1400., 900.));
+        let size = gpui_kit::size(gpui_kit::px(w), gpui_kit::px(h));
         let shot = gitviber_ui::dev::snapshot_with(
             std::path::Path::new(&out),
             size,

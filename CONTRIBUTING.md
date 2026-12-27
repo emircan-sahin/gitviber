@@ -75,7 +75,7 @@ cargo build -p gitviber --features snapshot
 GITVIBER_SNAPSHOT=out.png target/debug/gitviber /path/to/repo
 ```
 
-`GITVIBER_SNAPSHOT_WAIT` sets how many seconds it waits for loads to land (3 unless you say), `GITVIBER_APPEARANCE=light` or `dark` stands in for the OS appearance, and `GITVIBER_SNAPSHOT_OPEN` pictures more than the main window: `settings:<section>`, `palette`, `files`, `overlay`, `about`, `licenses` or `clone`. A snapshot starts from default settings in a folder of its own; `GITVIBER_CONFIG_DIR` points it at another one.
+`GITVIBER_SNAPSHOT_WAIT` sets how many seconds it waits for loads to land (3 unless you say), `GITVIBER_SNAPSHOT_SIZE` the window's size (`1400x900`), `GITVIBER_APPEARANCE=light` or `dark` stands in for the OS appearance, and `GITVIBER_SNAPSHOT_OPEN` pictures more than the main window: `settings:<section>`, `palette`, `files`, `overlay`, `about`, `licenses`, `clone`, `sessions`, `rail`, `voice[:<state>]` or `agent:<list|new|edit|delete|compose>[:<name>]`. A snapshot starts from default settings in a folder of its own; `GITVIBER_CONFIG_DIR` points it at another one.
 
 Most feature crates have a `<crate>-demo` example that opens just its panel or tab on a repository through `dev::run`, with its own config folder so it never rewrites yours. Those of browser, changes, files, github, history, obsidian, review and terminal build with the snapshot feature too:
 
