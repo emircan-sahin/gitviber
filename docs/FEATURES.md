@@ -204,7 +204,8 @@ the older or newer one. See why a check failed and copy it for the agent (GitHub
 
 Long lists on the page (the commits, Files changed, a check's log) scroll on their own, and grow to
 most of the page's height first. A swipe that starts on one stays on it, at its end too; the next
-swipe from there moves the page.
+swipe from there moves the page. What a flick still has to go after your fingers lift goes to what
+is under the pointer, so it follows the pointer to another list or to the page.
 
 ---
 
