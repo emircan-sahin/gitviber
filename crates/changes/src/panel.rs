@@ -4390,6 +4390,52 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Typing in a secret file's diff isn't kept on disk, so leaving the project asks.
+    #[gpui_kit::test]
+    fn typing_in_a_secrets_diff_is_asked_about_and_never_kept(cx: &mut TestAppContext) {
+        let dir = repo("edit-secret");
+        std::fs::write(dir.join(".env"), "TOKEN=\n").unwrap();
+        setup(cx);
+        let (ws, host, cx) = open(cx, &dir);
+        let p = project_panel(&dir, &ws, &host, cx);
+        let file = p.read_with(cx, |p, _| {
+            let mut all = p.lists.unstaged.iter();
+            all.find(|f| f.path == ".env").expect("listed").clone()
+        });
+        let sel = selection_of(Kind::Unstaged, file);
+        let tab = cx.update(|window, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.open(sel.clone(), false, window, cx);
+                ws.active_view(window, cx)
+            })
+        });
+        let tab = tab.unwrap().downcast::<ChangeTab>().unwrap();
+        host.update(cx, |h, cx| {
+            h.center = Some(tab.clone().into());
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let diff = cx.update(|_, cx| tab.read(cx).diff().cloned().unwrap());
+        cx.update(|window, cx| {
+            diff.update(cx, |v, cx| {
+                v.toggle_edit(window, cx);
+                v.set_edit_text("TOKEN=hunter2\n", window, cx);
+            })
+        });
+        cx.executor()
+            .advance_clock(std::time::Duration::from_secs(1));
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert_eq!(ws.read(cx).unkept_dirty_tabs(cx).len(), 1);
+            gitviber_ui::store::flush(cx);
+        });
+        let kept = gitviber_ui::store::config_dir().join("edits.json");
+        assert!(!std::fs::read_to_string(kept).is_ok_and(|t| t.contains("hunter2")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[gpui_kit::test]
     fn typing_in_a_diff_comes_back_after_a_restart(cx: &mut TestAppContext) {
         let dir = repo("edit");
@@ -4734,7 +4780,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn a_narrow_panel_moves_the_commit_icons_into_the_menu(cx: &mut TestAppContext) {
+    fn a_narrow_panel_moves_the_co_author_button_into_the_menu(cx: &mut TestAppContext) {
         let dir = repo("narrow");
         setup(cx);
         let (_ws, host, cx) = open(cx, &dir);
@@ -4747,6 +4793,8 @@ mod tests {
                 cx.run_until_parked();
             }
             let narrow = cx.update(|_, cx| p.read(cx).narrow(cx.app_theme()));
+            // Writing the message with AI stays in reach at every width.
+            assert!(cx.debug_bounds("commit-suggest").is_some(), "{width}");
             (narrow, cx.debug_bounds("commit-co-author").is_some())
         };
         assert_eq!(at(600., cx), (false, true));

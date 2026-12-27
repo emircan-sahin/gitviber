@@ -121,7 +121,7 @@ pub struct CommitBox {
     _task: Task<()>,
     _suggest: Task<()>,
     _template: Task<()>,
-    /// As last drawn: a narrow one keeps the commit button whole and moves icons into "…".
+    /// As last drawn: a narrow one keeps the commit button whole and leaves co-authors to "…".
     width: Pixels,
     _live: Live,
 }
@@ -1165,9 +1165,10 @@ impl Render for CommitBox {
                                 this.toggle_amend(*on, window, cx)
                             })),
                     )
-                    .when(suggest_on && (!compact || self.suggesting), |el| {
+                    .when(suggest_on, |el| {
                         el.child(
                             Button::new("suggest")
+                                .debug_selector(|| "commit-suggest".into())
                                 .ghost()
                                 .xsmall()
                                 .icon(if self.suggesting {
@@ -1252,18 +1253,6 @@ impl Render for CommitBox {
                                     options_weak.clone(),
                                     options_weak.clone(),
                                 );
-                                let menu = if compact && suggest_on {
-                                    let suggest = options_weak.clone();
-                                    menu.item(PopupMenuItem::new("Suggest a message").on_click(
-                                        move |_, window, cx| {
-                                            suggest
-                                                .update(cx, |this, cx| this.suggest(window, cx))
-                                                .ok();
-                                        },
-                                    ))
-                                } else {
-                                    menu
-                                };
                                 menu.item(PopupMenuItem::new("Add co-author…").on_click(
                                     move |_, window, cx| {
                                         w0.update(cx, |this, cx| this.open_co_author(window, cx))
