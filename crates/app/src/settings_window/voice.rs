@@ -1,5 +1,5 @@
 //! Settings → Voice: live readiness card, single-row masked Gemini API key (always hidden,
-//! never readable back as plaintext), model/style/language selection, microphone picker, in-app
+//! never readable back as plaintext), style/language selection, microphone picker, in-app
 //! modifier hotkey, and shell safety.
 
 use gitviber_ui::keymap::IS_MAC;
@@ -17,6 +17,7 @@ use gpui_kit::{
 use super::SettingsWindow;
 use super::fields::{choice, segmented, switch, text};
 use super::shell::{Group, Page, Row};
+use crate::voice_overlay::modifier_label;
 
 pub fn page(win: &SettingsWindow, cx: &gpui_kit::App) -> Page {
     let has_saved = win.data.voice_has_saved_key;
@@ -34,42 +35,29 @@ pub fn page(win: &SettingsWindow, cx: &gpui_kit::App) -> Page {
                 t.muted_foreground,
                 "Off",
                 "Voice dictation is off",
-                "Turn it on below to speak directly into your terminal.",
+                "Turn it on below to dictate into the text field you're in, or your terminal.",
             )
         } else if !has_key {
             (
                 t.modified,
                 "Key needed",
                 "Add a Gemini API key to start",
-                "Paste your key below — it stays encrypted locally and is always masked.",
+                "Paste your key below. It is saved on this computer and always masked.",
             )
         } else {
-            let model = match s.voice_model {
-                VoiceModelSetting::GeminiLive => "Gemini Live streaming",
-                VoiceModelSetting::Gemini25Flash => "Gemini 2.5 Flash",
-                VoiceModelSetting::Gemini25Pro => "Gemini 2.5 Pro",
-            };
             (
                 t.added,
                 "Ready",
                 "Ready to dictate",
                 if s.voice_trigger == VoiceTriggerSetting::TapToToggle {
-                    if model.starts_with("Gemini Live") {
-                        "Gemini Live streaming · Tap once to start, tap again to insert."
-                    } else {
-                        "Tap once to record, tap again to transcribe and insert."
-                    }
+                    "Tap once to start, tap again to insert."
                 } else {
                     "Hold your shortcut while speaking, release to insert."
                 },
             )
         };
         let key_chip = match (IS_MAC, s.voice_modifier) {
-            (true, VoiceModifierSetting::LeftCommand) => "Left ⌘",
-            (true, VoiceModifierSetting::RightCommand) => "Right ⌘",
-            (true, VoiceModifierSetting::LeftOption) => "Left ⌥",
-            (true, VoiceModifierSetting::RightOption) => "Right ⌥",
-            (true, VoiceModifierSetting::Off) => "Manual",
+            (true, key) => modifier_label(key).unwrap_or("Manual"),
             (false, VoiceModifierSetting::LeftOption | VoiceModifierSetting::RightOption) => {
                 "Alt · Ctrl+Alt+V"
             }
@@ -294,8 +282,8 @@ pub fn page(win: &SettingsWindow, cx: &gpui_kit::App) -> Page {
             .into_any_element()
     })
     .description(
-        "Stored encrypted in GitViber's app data folder (never in settings.json, git repos, or \
-         logs). Always masked with dots.",
+        "Saved in GitViber's app data folder, not in settings.json, repositories or logs. It is \
+         encrypted, but what opens it sits beside it: anyone who can read your files can read it.",
     );
 
     let mut device_options = vec![(String::new(), "System Default".to_string())];
@@ -366,36 +354,11 @@ pub fn page(win: &SettingsWindow, cx: &gpui_kit::App) -> Page {
                 |s, v| s.voice_enabled = v,
             ),
             key_row,
-            choice(
-                "Gemini model",
-                "Gemini Live streams real-time preview while you speak. Flash and Pro transcribe \
-                 the whole recording once you stop.",
-                vec![
-                    (
-                        VoiceModelSetting::GeminiLive.as_str().into(),
-                        "Gemini Live (Streaming)".into(),
-                    ),
-                    (
-                        VoiceModelSetting::Gemini25Flash.as_str().into(),
-                        "Gemini 2.5 Flash".into(),
-                    ),
-                    (
-                        VoiceModelSetting::Gemini25Pro.as_str().into(),
-                        "Gemini 2.5 Pro".into(),
-                    ),
-                ],
-                |s| s.voice_model.as_str().to_string(),
-                |s, v| {
-                    if let Some(m) = VoiceModelSetting::parse(v) {
-                        s.voice_model = m;
-                    }
-                },
-            ),
             segmented(
                 "voice-style",
                 "Transcription style",
-                "Smart cleans up speech and punctuation. In Live mode, you can correct earlier \
-                 words by voice. Verbatim keeps the words as spoken.",
+                "Smart removes filler words, fixes punctuation and follows a correction made in \
+                 the same breath (“Tuesday, no, Wednesday”). Verbatim keeps the words as spoken.",
                 vec![
                     (VoiceStyleSetting::Smart.as_str().into(), "Smart".into()),
                     (
@@ -467,8 +430,8 @@ pub fn page(win: &SettingsWindow, cx: &gpui_kit::App) -> Page {
             ),
             switch(
                 "Press Enter automatically after dictation",
-                "Off by default so voice input never accidentally runs a shell command before you \
-                 review it.",
+                "Terminals only; text fields are never submitted. Off by default so voice input \
+                 never runs a shell command before you review it.",
                 |s| s.voice_auto_submit,
                 |s, v| s.voice_auto_submit = v,
             ),

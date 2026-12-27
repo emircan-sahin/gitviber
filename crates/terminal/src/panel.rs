@@ -441,24 +441,36 @@ fn find_option_key(key: &str, m: &gpui::Modifiers, mac: bool) -> Option<u8> {
     }
 }
 
-fn visible_voice_pane(window: &mut Window, cx: &mut App) -> Option<Entity<TerminalPane>> {
-    let panel = if let Some(ws) = Workspace::for_window(window, cx) {
+fn visible_voice_panel(window: &mut Window, cx: &mut App) -> Option<Entity<TerminalPanel>> {
+    if let Some(ws) = Workspace::for_window(window, cx) {
         if !ws.read(cx).is_open(Slot::Bottom) {
             return None;
         }
-        window_panel(window, cx, false)?
+        window_panel(window, cx, false)
     } else {
         cx.try_global::<LivePanels>()?
             .0
             .iter()
             .find(|e| e.is_popout && e.window == window.window_handle())?
             .panel
-            .upgrade()?
-    };
-    panel
+            .upgrade()
+    }
+}
+
+fn visible_voice_pane(window: &mut Window, cx: &mut App) -> Option<Entity<TerminalPane>> {
+    visible_voice_panel(window, cx)?
         .read(cx)
         .active_pane()
         .filter(|pane| !pane.read(cx).has_exited())
+}
+
+/// What dictation calls the pane it types into when its tab has several; None when "Terminal"
+/// says enough.
+pub fn voice_pane_name(window: &mut Window, cx: &mut App) -> Option<String> {
+    let panel = visible_voice_panel(window, cx)?;
+    let panel = panel.read(cx);
+    let group = panel.active_group()?;
+    (group.panes.len() > 1).then(|| panel.pane_title(group.focused, cx))
 }
 
 pub fn voice_target(window: &mut Window, cx: &mut App) -> Option<WeakEntity<TerminalPane>> {
@@ -5793,6 +5805,26 @@ mod tests {
                 cx
             ));
         });
+
+        // And into the one on screen it arrives, with Enter only when asked for.
+        let target = cx.update(super::voice_target).unwrap();
+        let pane = target.upgrade().unwrap();
+        let _ = pane.read_with(cx, |p, _| p.session.written());
+        for (auto_submit, sent) in [
+            (false, vec!["git status"]),
+            (true, vec!["git status", "\r"]),
+        ] {
+            cx.update(|window, cx| {
+                assert!(super::inject_dictated_text(
+                    window,
+                    Some(&target),
+                    " git status ",
+                    auto_submit,
+                    cx
+                ));
+            });
+            assert_eq!(pane.read_with(cx, |p, _| p.session.written()), sent);
+        }
 
         p.update_in(cx, |p, window, cx| {
             while p.has_terminals() {

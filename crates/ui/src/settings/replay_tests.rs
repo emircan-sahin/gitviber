@@ -29,6 +29,8 @@ const RETIRED: &[&str] = &[
     "readingFont",
     // Converted into `readingFontSize`, checked below.
     "readingFontOffset",
+    // Dictation always streams now, with the recording as its fallback: nothing left to choose.
+    "voiceModel",
 ];
 
 /// Values only macOS can show, which `normalize` replaces elsewhere.

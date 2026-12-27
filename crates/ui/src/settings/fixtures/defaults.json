@@ -93,7 +93,6 @@
   "openInHideBuiltins": false,
   "sidebarProjects": false,
   "voiceEnabled": false,
-  "voiceModel": "gemini-live",
   "voiceStyle": "smart",
   "voiceLanguage": "auto",
   "voiceDevice": "",

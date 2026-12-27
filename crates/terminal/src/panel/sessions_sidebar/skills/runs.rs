@@ -428,6 +428,7 @@ impl SessionsSidebar {
                 .default_value(draft)
                 .placeholder("What should this agent do?")
         });
+        gitviber_ui::widgets::name_field(&input, "Task", cx);
         let from = w.focused(cx);
         w.focus(&input.read(cx).focus_handle(cx), cx);
         cx.global_mut::<Jobs>().mark_viewed(&skill.name);

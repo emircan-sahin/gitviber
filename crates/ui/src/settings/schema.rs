@@ -158,14 +158,6 @@ string_enum!(
     }
 );
 string_enum!(
-    /// Which Gemini model handles voice dictation.
-    VoiceModelSetting {
-        GeminiLive = "gemini-live",
-        Gemini25Flash = "gemini-2.5-flash",
-        Gemini25Pro = "gemini-2.5-pro",
-    }
-);
-string_enum!(
     /// Whether voice dictation cleans filler words or transcribes verbatim.
     VoiceStyleSetting {
         Smart = "smart",
@@ -674,7 +666,6 @@ via_serde!(
     TerminalSwipe,
     ImageCompare,
     OpenLinksIn,
-    VoiceModelSetting,
     VoiceStyleSetting,
     VoiceTriggerSetting,
     VoiceModifierSetting,
@@ -938,7 +929,6 @@ settings! {
     sidebar_projects: bool = false,
     /// Opt-in voice dictation powered by the user's own Gemini API key (stored encrypted, never here).
     voice_enabled: bool = false,
-    voice_model: VoiceModelSetting = VoiceModelSetting::GeminiLive,
     voice_style: VoiceStyleSetting = VoiceStyleSetting::Smart,
     /// BCP-47 language code (e.g. "tr-TR", "en-US") or "auto" for automatic 88-language detection.
     voice_language: String = "auto".into(),
@@ -1267,5 +1257,19 @@ mod preset_tests {
         let mut bad = Map::new();
         bad.insert("browserAgentAutonomous".into(), Value::String("yes".into()));
         assert!(!Settings::read(&bad).browser_agent_autonomous);
+    }
+}
+
+#[cfg(test)]
+mod voice_tests {
+    use crate::Settings;
+
+    /// Dictation had a model picker: a file that saved a choice still loads, voice on.
+    #[test]
+    fn a_saved_voice_model_choice_still_loads() {
+        for model in ["gemini-live", "gemini-2.5-flash", "gemini-2.5-pro"] {
+            let file = format!(r#"{{"voiceModel":"{model}","voiceEnabled":true}}"#);
+            assert!(Settings::from_json(&file).voice_enabled, "{model}");
+        }
     }
 }

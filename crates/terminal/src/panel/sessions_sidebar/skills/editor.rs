@@ -5,7 +5,8 @@
 use super::models::{self, Family};
 use super::runs::{answer_text, every, schedule_story};
 use super::*;
-use gitviber_ui::{AppTheme, memory::Live, widgets::clock_time};
+use gitviber_ui::widgets::{clock_time, name_field};
+use gitviber_ui::{AppTheme, memory::Live};
 use gpui::{EventEmitter, Focusable as _, MouseButton, NavigationDirection, Pixels};
 use gpui_kit::assets::IconName as Lucide;
 use gpui_kit::component::Disableable as _;
@@ -191,6 +192,10 @@ impl AgentEditor {
                 .default_value(task)
         });
         let custom = cx.new(|cx| InputState::new(window, cx).placeholder("Model id"));
+        // Dictation says where the words go; these placeholders are examples, not names.
+        name_field(&name_input, "Name", cx);
+        name_field(&body_input, "Instructions", cx);
+        name_field(&task_input, "Task", cx);
         let changes = vec![
             cx.subscribe_in(&name_input, window, Self::renamed),
             cx.subscribe_in(&body_input, window, Self::changed_area),

@@ -184,9 +184,10 @@ fn snapshot_open(
                 });
             }
         }
-        "voice" => {
+        voice if voice == "voice" || voice.starts_with("voice:") => {
             window.dispatch_action(Box::new(gitviber_ui::actions::view::Sessions), cx);
-            view.update(cx, |v, cx| v.preview_voice_for_snapshot(cx));
+            let state = voice.strip_prefix("voice:").unwrap_or_default();
+            view.update(cx, |v, cx| v.preview_voice_for_snapshot(state, window, cx));
         }
         "about" | "licenses" | "clone" => open_dialog(what, window, cx),
         other if other.starts_with("agent:") => {
