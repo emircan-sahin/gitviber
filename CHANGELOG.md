@@ -6,6 +6,10 @@ on GitHub are its section below.
 
 ## [Unreleased]
 
+### Fixed
+
+- **Splitting, zooming or resizing a terminal** no longer eats the lines above the prompt or leaves pieces of the prompt behind. It works with zsh, fish and bash 4.4 or later, while the shell waits at its prompt.
+
 ## [0.1.40] - 2026-12-26
 
 ### Added

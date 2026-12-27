@@ -39,6 +39,9 @@ mod marks;
 mod mouse;
 mod pane;
 mod panel;
+mod prompt;
+#[cfg(all(test, unix))]
+mod prompt_tests;
 mod scan;
 #[cfg(all(test, target_os = "macos"))]
 mod scroll_tests;

@@ -307,6 +307,8 @@ arguments, if you turned those on.
 ### Made for agents
 
 - Paste a screenshot or drop files and Claude Code or Codex gets their paths.
+- Split, zoom or drag a divider and what's above the prompt stays as it was: the prompt and what
+  you've typed are drawn again at the new width (zsh, fish and bash 4.4+).
 - Shift+Enter reaches a program that asks for it as its own key, as Claude Code and Codex do.
 - Claude Code tells the terminal its state as it changes, so its tab's ring and dot follow it the
   moment it starts, stops or asks.

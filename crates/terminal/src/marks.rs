@@ -23,11 +23,24 @@ pub enum MarkKind {
     D,
 }
 
+/// What the shell draws again after a resize, from the prompt's mark: all of it (zsh, fish), only
+/// the line the cursor is on (`redraw=last`: bash's readline), or nothing (`redraw=0`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Redraw {
+    #[default]
+    All,
+    Last,
+    No,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mark {
     pub kind: MarkKind,
     pub exit: Option<i32>,
     pub command: Option<String>,
+    pub redraw: Redraw,
+    /// A continuation line's prompt (A with `k=s`): no new prompt, but where the shell draws from.
+    pub continuation: bool,
 }
 
 /// A mark from what follows `133;`. C may say what was typed: fish's `cmdline_url=`
@@ -61,10 +74,23 @@ fn parse(data: &str, cut: bool) -> Option<Mark> {
     let command = (kind == MarkKind::C)
         .then(|| command_line(data, cut))
         .flatten();
+    let (mut redraw, mut continuation) = (Redraw::All, false);
+    if kind == MarkKind::A {
+        for option in data.split(';').skip(1) {
+            match option {
+                "redraw=0" => redraw = Redraw::No,
+                "redraw=last" => redraw = Redraw::Last,
+                "k=s" | "k=c" => continuation = true,
+                _ => {}
+            }
+        }
+    }
     Some(Mark {
         kind,
         exit,
         command,
+        redraw,
+        continuation,
     })
 }
 
@@ -318,8 +344,19 @@ pub struct Ended {
 struct Current {
     /// Where A was, and the rows scrolled since: the prompt's row once C comes.
     line: i32,
+    /// Where the shell draws from after a resize, as `line`: a continuation line's own prompt.
+    input: i32,
     scrolled: i32,
     id: Option<u32>,
+    redraw: Redraw,
+}
+
+/// The rows of a prompt the shell waits at, on the screen: where it starts, and where the shell
+/// draws again from after a resize.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AtPrompt {
+    pub prompt: Line,
+    pub input: Line,
 }
 
 /// What a mark changed, for the pane to act on.
@@ -349,6 +386,12 @@ impl Marks {
         }
         let cursor = term.grid().cursor.point;
         match mark.kind {
+            MarkKind::A if mark.continuation => {
+                if let Some(c) = self.current.as_mut().filter(|c| c.id.is_none()) {
+                    c.input = cursor.line.0 + c.scrolled;
+                }
+                None
+            }
             MarkKind::A => {
                 let mut effect = None;
                 // No D (the shell was interrupted, or doesn't send one): it ended here.
@@ -357,8 +400,10 @@ impl Marks {
                 }
                 self.current = Some(Current {
                     line: cursor.line.0,
+                    input: cursor.line.0,
                     scrolled: 0,
                     id: None,
+                    redraw: mark.redraw,
                 });
                 // An unmarked prompt matters too: it's what a waiting command is typed at.
                 effect.or(Some(Effect::Prompt))
@@ -418,6 +463,37 @@ impl Marks {
         });
         self.last = Some(id);
         Some(end)
+    }
+
+    /// The prompt the shell waits at, if it says it draws it again after a resize. The caller
+    /// rules out a command running without marks.
+    pub fn at_prompt<T>(&self, term: &Term<T>) -> Option<AtPrompt> {
+        let c = self
+            .current
+            .as_ref()
+            .filter(|c| c.id.is_none() && c.redraw != Redraw::No)?;
+        let cursor = term.grid().cursor.point.line.0;
+        let mut input = (c.input - c.scrolled).clamp(0, cursor.max(0));
+        if c.redraw == Redraw::Last {
+            let top = input;
+            input = cursor;
+            while input > top && wraps(term, Line(input - 1)) {
+                input -= 1;
+            }
+        }
+        Some(AtPrompt {
+            prompt: Line((c.line - c.scrolled).min(input)),
+            input: Line(input),
+        })
+    }
+
+    /// A resize moved the prompt at `at_prompt` to these rows.
+    pub fn moved(&mut self, to: AtPrompt) {
+        if let Some(c) = self.current.as_mut() {
+            c.line = to.prompt.0;
+            c.input = to.input.0;
+            c.scrolled = 0;
+        }
     }
 
     /// Between a prompt and its command's output: the rows scrolled are counted (`scrolled`).
@@ -566,7 +642,7 @@ impl ScrollCounter {
     }
 }
 
-fn wraps<T>(term: &Term<T>, row: Line) -> bool {
+pub(crate) fn wraps<T>(term: &Term<T>, row: Line) -> bool {
     term.grid()[row][term.last_column()]
         .flags
         .contains(alacritty_terminal::term::cell::Flags::WRAPLINE)
@@ -626,6 +702,8 @@ mod tests {
             kind,
             exit: None,
             command: None,
+            redraw: Redraw::All,
+            continuation: false,
         }
     }
 
@@ -633,6 +711,9 @@ mod tests {
     fn osc_133_marks_with_their_exit_code_and_the_extensions_other_shells_add() {
         assert_eq!(parse_mark("A"), Some(mark(MarkKind::A)));
         assert_eq!(parse_mark("A;click_events=1"), Some(mark(MarkKind::A)));
+        assert_eq!(parse_mark("A;redraw=last").unwrap().redraw, Redraw::Last);
+        assert_eq!(parse_mark("A;redraw=0;aid=1").unwrap().redraw, Redraw::No);
+        assert!(parse_mark("A;k=s").unwrap().continuation);
         assert_eq!(
             parse_mark("C;cmdline_url=ls%20-l")
                 .unwrap()

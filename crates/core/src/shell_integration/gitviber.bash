@@ -26,10 +26,11 @@ fi
 
 if ((BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 4))); then
   # D follows an empty line too, but no C came before it (bash prints PS0 only for a command),
-  # so the terminal doesn't take it for a command's end.
+  # so the terminal doesn't take it for a command's end. redraw=last: after a resize readline
+  # draws only the line the cursor is on again, not a prompt's lines above it.
   __gitviber_prompt() {
     local ret=$?
-    builtin printf '\033]133;D;%s\007\033]133;A\007' "$ret"
+    builtin printf '\033]133;D;%s\007\033]133;A;redraw=last\007' "$ret"
     return "$ret"
   }
   # First, to read the command's status, which the rest of PROMPT_COMMAND still gets.
