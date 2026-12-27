@@ -440,7 +440,7 @@ pub const AGENT_PRESETS: &[AgentPreset] = &[
         label: "Antigravity CLI",
         command: "agy -p",
         model_flag: "--model",
-        model: "pro",
+        model: "gemini-4-neon",
         models: ("Antigravity models (`agy models`)", "https://models.dev"),
         effort: Some(("--effort", SUGGEST_PRESETS[2].1, "medium")),
         lean: Some(("--disable-slash-commands", "", "")),
@@ -515,6 +515,30 @@ impl AgentPreset {
         }
     }
 
+    /// The model and effort a run passes, from the model as saved and the effort picked (None:
+    /// none yet, so the preset's own). Antigravity's ids may carry their level
+    /// ("gemini-4-neon-high"), which `--effort` also sets and refuses to hear twice, and some of
+    /// its models take no effort at all.
+    pub fn model_effort(&self, model: &str, picked: Option<&str>) -> (String, String) {
+        // A CLI with no effort flag gets none, whatever was saved under its name.
+        let effort = self
+            .effort
+            .map_or("", |(_, _, default)| picked.unwrap_or(default))
+            .to_string();
+        let plain = |effort| (model.to_string(), effort);
+        if self.key != "agy" {
+            return plain(effort);
+        }
+        if model == "pro" || model.starts_with("gemini-pro-orchestrator") {
+            return plain(String::new());
+        }
+        match (split_level(model), picked) {
+            (Some((family, level)), None) => (family.into(), level.into()),
+            (Some((family, _)), Some(picked)) if !picked.is_empty() => (family.into(), effort),
+            _ => plain(effort),
+        }
+    }
+
     /// `--effort <level>`, or `-c model_reasoning_effort=<level>` for a flag taking it joined.
     pub fn effort_arg(&self, level: &str) -> String {
         let flag = self.effort.map_or("", |e| e.0);
@@ -549,19 +573,34 @@ pub fn command_line(
     let Some(p) = AgentPreset::of(command) else {
         return command.to_string();
     };
-    let mut parts = vec![command.trim().to_string()];
+    // Antigravity's `-p` takes the word after it as the prompt, so it goes last.
+    let (command, last) = match command.trim().strip_suffix(" -p") {
+        Some(program) if p.key == "agy" => (program, Some("-p")),
+        _ => (command.trim(), None),
+    };
+    let mut parts = vec![command.to_string()];
     if lean && p.lean.is_some() {
-        parts.push(p.lean_flags(reads));
+        parts.push(p.lean_flags(reads).trim().to_string());
     }
-    let model = p.model_in(models);
+    let (model, effort) =
+        p.model_effort(&p.model_in(models), efforts.get(p.key).map(String::as_str));
     if !model.is_empty() {
         parts.push(format!("{} {model}", p.model_flag));
     }
-    let effort = p.effort_in(efforts);
     if !effort.is_empty() {
         parts.push(p.effort_arg(&effort));
     }
+    parts.extend(last.map(String::from));
     parts.join(" ")
+}
+
+/// Every effort level a model id may end with.
+const LEVELS: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/// "gemini-4-neon-high" as its family and level; None for an id without one.
+pub fn split_level(id: &str) -> Option<(&str, &str)> {
+    id.rsplit_once('-')
+        .filter(|(family, level)| !family.is_empty() && LEVELS.contains(level))
 }
 
 /// The program a command runs, by name ("claude" from "~/.local/bin/claude -p").
@@ -1164,6 +1203,54 @@ mod preset_tests {
         assert_eq!(
             command_line("my-cli --x", &none, &none, false, true),
             "my-cli --x"
+        );
+    }
+
+    /// Flags first and `-p` last; a level in the id and one picked never both reach agy.
+    #[test]
+    fn antigravitys_line_is_one_it_accepts() {
+        let line = |model: Option<&str>, effort: Option<&str>| {
+            let map = |v: Option<&str>| {
+                v.map(|v| ("agy".to_string(), v.to_string()))
+                    .into_iter()
+                    .collect::<BTreeMap<_, _>>()
+            };
+            command_line("agy -p", &map(model), &map(effort), false, true)
+        };
+        let run = |flags: &str| format!("agy --disable-slash-commands {flags} -p");
+        assert_eq!(
+            line(None, None),
+            run("--model gemini-4-neon --effort medium")
+        );
+        assert_eq!(
+            line(Some("gemini-4-neon-high"), None),
+            run("--model gemini-4-neon --effort high")
+        );
+        assert_eq!(
+            line(Some("gemini-4-neon-high"), Some("low")),
+            run("--model gemini-4-neon --effort low")
+        );
+        // "CLI default" leaves the saved id as it is.
+        assert_eq!(
+            line(Some("gemini-4-neon-high"), Some("")),
+            run("--model gemini-4-neon-high")
+        );
+        assert_eq!(line(Some("pro"), None), run("--model pro"));
+        assert_eq!(
+            line(Some("gemini-pro-orchestrator-neon"), Some("high")),
+            run("--model gemini-pro-orchestrator-neon")
+        );
+        assert_eq!(split_level("claude-opus-5-5"), None);
+        assert_eq!(split_level("high"), None);
+    }
+
+    /// A leftover effort must not land on the line as a stray word.
+    #[test]
+    fn a_cli_with_no_effort_flag_is_given_none() {
+        let efforts = BTreeMap::from([("llm".to_string(), "low".to_string())]);
+        assert_eq!(
+            command_line("llm", &BTreeMap::new(), &efforts, false, true),
+            "llm -m gpt-6-luna"
         );
     }
 

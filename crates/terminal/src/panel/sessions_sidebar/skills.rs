@@ -1,7 +1,8 @@
 use super::*;
 use gitviber_ui::{
-    settings::{AGENT_PRESETS, command_line},
+    settings::{AGENT_PRESETS, command_line, split_level},
     store,
+    workspace::Toast,
 };
 use gpui_kit::component::input::{Textarea, TextareaState};
 use std::{
@@ -13,12 +14,19 @@ use std::{
     },
 };
 
+mod editor;
+mod models;
 pub(in crate::panel) mod runs;
 mod storage;
+use editor::{AgentEditor, EditorEvent};
 use gitviber_ui::{Settings, settings::AgentPreset};
-use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
 use runs::Composer;
+use std::collections::HashMap;
+use storage::Timing;
 
+/// The ids the first preview saved without naming their provider.
 const MODEL_IDS: &[(&str, &str)] = &[
     ("gemini-4-neon-medium", "agy"),
     ("gemini-4-neon-high", "agy"),
@@ -53,17 +61,38 @@ impl Config {
             true,
         );
         match p.key {
+            // agy's print runs are made read-only where they start (core's suggest).
             "codex" => format!("{cmd} --skip-git-repo-check --sandbox read-only"),
-            "agy" => format!("{cmd} --mode plan"),
             _ => cmd,
         }
     }
-    fn label(&self) -> String {
-        [self.preset.label, self.model.as_str(), self.effort.as_str()]
+    /// The model's family for a row, or the provider where the CLI picks.
+    fn short_label(&self, cx: &App) -> String {
+        let model = models::base_of(self.preset.key, &self.model);
+        if model.is_empty() {
+            return self.preset.label.into();
+        }
+        models::choices(self.preset, model, cx)
             .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join(" · ")
+            .find(|f| f.id == model)
+            .map_or_else(|| model.into(), |f| f.label)
+    }
+    /// Provider, model family and effort, as the composer shows them.
+    fn line(&self, cx: &App) -> String {
+        let (_, effort) = self.preset.model_effort(&self.model, Some(&self.effort));
+        let model = match self.model.as_str() {
+            "" => String::new(),
+            _ => self.short_label(cx),
+        };
+        [
+            self.preset.label.to_string(),
+            model,
+            editor::capitalized(&effort),
+        ]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
     }
 }
 
@@ -113,13 +142,23 @@ impl Skill {
         if self.body.trim().is_empty() {
             return Err("Write a brief or instructions first.".into());
         }
-        if self.avatar >= avatars::ALL.len()
-            || !safe_id(&self.model)
-            || !safe_id(&self.effort)
-            || !matches!(self.schedule.minutes, 0 | 15 | 60 | 360 | 1440)
-            || (!self.provider.is_empty() && !AGENT_PRESETS.iter().any(|p| p.key == self.provider))
-        {
-            return Err("Select a model and portrait.".into());
+        if self.avatar >= avatars::ALL.len() {
+            return Err("Pick a portrait.".into());
+        }
+        if !safe_id(&self.model) {
+            return Err("The model id has characters GitViber doesn't pass on.".into());
+        }
+        if !safe_id(&self.effort) {
+            return Err("Pick an effort.".into());
+        }
+        if !matches!(self.schedule.minutes, 0 | 15 | 60 | 360 | 1440) {
+            return Err("Pick a schedule.".into());
+        }
+        if !self.provider.is_empty() && models::preset(&self.provider).is_none() {
+            return Err(format!(
+                "Its provider “{}” isn't one GitViber knows.",
+                self.provider
+            ));
         }
         Ok(())
     }
@@ -132,23 +171,36 @@ impl Skill {
             self.body
         )
     }
+    #[cfg(test)]
     fn decode(text: &str) -> Option<Self> {
-        let (header, body) = text.split_once("\n---\n")?;
-        let metadata: serde_json::Value =
-            serde_json::from_str(header.lines().find_map(|l| l.strip_prefix("metadata: "))?)
-                .ok()?;
+        let s = Self::parse(text).ok()?;
+        s.validate().ok()?;
+        Some(s)
+    }
+    /// The skill a file says, not yet checked, or why it can't be read as one.
+    fn parse(text: &str) -> Result<Self, String> {
+        let foreign = || "GitViber didn't write this file, so it isn't run.".to_string();
+        let (header, body) = text.split_once("\n---\n").ok_or_else(foreign)?;
+        let metadata: serde_json::Value = header
+            .lines()
+            .find_map(|l| l.strip_prefix("metadata: "))
+            .and_then(|m| serde_json::from_str(m).ok())
+            .ok_or_else(foreign)?;
         // Only the first format omitted provider. An explicit empty value follows global settings.
         let legacy = metadata.get("provider").is_none();
-        let mut s: Self = serde_json::from_value(metadata).ok()?;
+        let mut s: Self =
+            serde_json::from_value(metadata).map_err(|e| format!("Its metadata is off: {e}"))?;
         if legacy && !s.model.is_empty() {
-            s.provider = MODEL_IDS.iter().find(|m| m.0 == s.model)?.1.into();
+            let known = MODEL_IDS.iter().find(|m| m.0 == s.model).ok_or_else(|| {
+                format!("Its model “{}” names no provider GitViber knows.", s.model)
+            })?;
+            s.provider = known.1.into();
             if s.provider == "agy" {
                 s.effort = "auto".into()
             }
         }
         s.body = body.into();
-        s.validate().ok()?;
-        Some(s)
+        Ok(s)
     }
     fn sync_links(&self, home: &std::path::Path, path: &std::path::Path) -> std::io::Result<()> {
         use std::os::unix::fs::symlink;
@@ -188,10 +240,13 @@ impl Skill {
         result
     }
     fn config(&self, s: &Settings) -> Result<Config, String> {
-        let p = if self.provider.is_empty() {
-            AgentPreset::of(s.review_command.as_deref().unwrap_or(&s.suggest_command))
-        } else {
-            AGENT_PRESETS.iter().find(|p| p.key == self.provider)
+        // A model that's one provider's own runs there, whatever the global command has become.
+        let known = (self.provider.is_empty() && !self.model.is_empty())
+            .then(|| models::provider_of(&self.model))
+            .flatten();
+        let p = match known.unwrap_or(&self.provider) {
+            "" => global_preset(s),
+            key => models::preset(key),
         }
         .ok_or("Choose a supported provider. The global command is custom.")?;
         let model = if self.model.is_empty() {
@@ -204,6 +259,12 @@ impl Skill {
         };
         let effort = match self.effort.as_str() {
             "auto" => String::new(),
+            // A saved id that names its level ("gemini-4-neon-high") keeps it.
+            "" if p.key == "agy"
+                && let Some((_, level)) = split_level(&self.model) =>
+            {
+                level.into()
+            }
             "" => s
                 .review_efforts
                 .get(p.key)
@@ -226,11 +287,17 @@ impl Skill {
         })
     }
     fn launch(&self, window: &mut Window, cx: &mut App) {
-        let Ok(config) = self.config(Settings::get(cx)) else {
-            return;
+        let failed = |why: String, window: &mut Window, cx: &mut App| {
+            Toast::error(why)
+                .title("Couldn't open the agent in a terminal")
+                .show(window, cx)
+        };
+        let config = match self.config(Settings::get(cx)) {
+            Ok(config) => config,
+            Err(why) => return failed(why, window, cx),
         };
         let Some(panel) = super::super::window_panel(window, cx, true) else {
-            return;
+            return failed("This window has no terminal.".into(), window, cx);
         };
         let preset = config.preset;
         let prompt = format!(
@@ -238,16 +305,18 @@ impl Skill {
             self.path().display()
         );
         if prompt.chars().any(char::is_control) {
-            return;
+            return failed("Its file's path can't be typed.".into(), window, cx);
         }
         let flag = if preset.key == "agy" { " -i" } else { "" };
         let mut args = vec![preset.key.to_string()];
-        if !config.model.is_empty() {
-            args.extend([preset.model_flag.into(), config.model]);
+        let (model, effort) = preset.model_effort(&config.model, Some(&config.effort));
+        if !model.is_empty() {
+            args.extend([preset.model_flag.into(), model]);
         }
-        if !config.effort.is_empty() {
-            args.push(preset.effort_arg(&config.effort));
+        if !effort.is_empty() {
+            args.push(preset.effort_arg(&effort));
         }
+        // Flags first: agy's `-i` takes the word after it as the prompt.
         let line = format!(
             "{}{} {}\r",
             args.join(" "),
@@ -269,6 +338,42 @@ impl Skill {
             }
         });
     }
+}
+
+/// Tab and Shift-Tab move between fields: a text area would otherwise take them to indent, and
+/// the form's other fields could only be reached with the mouse.
+fn tab_moves_on<E: gpui::InteractiveElement>(element: E) -> E {
+    use gpui_kit::component::input::{IndentInline, OutdentInline};
+    fn go(name: &str, window: &mut Window, cx: &mut App) {
+        cx.stop_propagation();
+        // The root's own action, which keeps the focus inside an open dialog.
+        if let Ok(action) = cx.build_action(name, None) {
+            window.dispatch_action(action, cx);
+        }
+    }
+    element
+        .capture_action(|_: &IndentInline, window, cx| go("root::Tab", window, cx))
+        .capture_action(|_: &OutdentInline, window, cx| go("root::TabPrev", window, cx))
+}
+
+/// The preset the Commit Messages or review command is: what "Global" means.
+fn global_preset(s: &Settings) -> Option<&'static AgentPreset> {
+    AgentPreset::of(s.review_command.as_deref().unwrap_or(&s.suggest_command))
+}
+
+/// The model "Global" means for `p`.
+fn global_model(s: &Settings, p: &AgentPreset) -> String {
+    s.review_models
+        .get(p.key)
+        .cloned()
+        .unwrap_or_else(|| p.model_in(&s.suggest_models))
+}
+
+/// An agent file that can't be used, and why.
+struct Broken {
+    name: String,
+    why: String,
+    path: PathBuf,
 }
 
 #[derive(Clone)]
@@ -306,301 +411,180 @@ impl Render for DraggedSkill {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Action {
-    Save,
-    Draft,
-    Test,
-}
-fn picker(
-    id: &'static str,
-    value: &str,
-    items: Vec<(String, String)>,
-    busy: bool,
-    cx: &mut Context<SessionsSidebar>,
-) -> impl IntoElement {
-    use gpui_kit::component::Disableable as _;
-    let weak = cx.weak_entity();
-    let selected = value.to_owned();
-    let label = items.iter().find(|m| m.0 == value).map_or_else(
-        || {
-            if value.is_empty() {
-                "Choose…".into()
-            } else {
-                value.into()
-            }
-        },
-        |m| m.1.clone(),
-    );
-    Button::new(id)
-        .small()
-        .disabled(busy)
-        .label(label)
-        .icon(IconName::ChevronDown)
-        .dropdown_menu(move |mut menu, _, _| {
-            for (value, label) in &items {
-                let weak = weak.clone();
-                let value = value.clone();
-                menu = menu.item(
-                    PopupMenuItem::new(label.clone())
-                        .checked(value == selected)
-                        .on_click(move |_, w, cx| {
-                            let _ = weak.update(cx, |s, cx| {
-                                if let Some(e) = s.studio.editor.as_mut() {
-                                    match id {
-                                        "provider" => {
-                                            e.provider = value.clone();
-                                            e.effort.clear();
-                                            e.model.update(cx, |m, cx| m.set_value("", w, cx));
-                                        }
-                                        "model" => e
-                                            .model
-                                            .update(cx, |m, cx| m.set_value(value.clone(), w, cx)),
-                                        "effort" => e.effort = value.clone(),
-                                        _ => e.minutes = value.parse().unwrap_or_default(),
-                                    }
-                                    e.test = None;
-                                    cx.notify()
-                                }
-                            });
-                        }),
-                );
-            }
-            menu
-        })
-}
-struct Editor {
-    global: bool,
-    original: Option<Skill>,
-    name: Entity<InputState>,
-    body: Entity<TextareaState>,
-    avatar: usize,
-    provider: String,
-    model: Entity<InputState>,
-    effort: String,
-    minutes: u32,
-    task: Entity<TextareaState>,
-    test: Option<String>,
-    _changes: Vec<Subscription>,
-    busy: Option<Task<()>>,
-    cancel: Option<Arc<AtomicBool>>,
-    error: Option<String>,
-}
 #[derive(Default)]
 pub(super) struct SkillsChanged;
 impl gpui::Global for SkillsChanged {}
+
+fn skills_changed(cx: &mut App) {
+    gpui::BorrowAppContext::update_global::<SkillsChanged, _>(cx, |_, _| {});
+}
 
 #[derive(Default)]
 pub(super) struct Studio {
     composer: Option<Composer>,
     drafts: std::collections::VecDeque<(String, String)>,
     list: Vec<Skill>,
-    editor: Option<Editor>,
+    timings: HashMap<String, Timing>,
+    broken: Vec<Broken>,
+    /// The open editor dialog's view and its events.
+    editor: Option<(Entity<AgentEditor>, Subscription)>,
+    /// The agent list's place, kept while the composer stands in for it.
+    scroll: gpui::ScrollHandle,
     load: Option<Task<()>>,
     collapsed: bool,
 }
+
+/// What the agents folder holds.
+#[derive(Default)]
+struct Loaded {
+    list: Vec<Skill>,
+    timings: HashMap<String, Timing>,
+    broken: Vec<Broken>,
+    kept: Vec<(String, usize, storage::Kept)>,
+}
+
+fn load_all() -> Loaded {
+    let mut out = Loaded::default();
+    for entry in fs::read_dir(store::config_dir().join("agents"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let path = entry.path().join("SKILL.md");
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let why = match Skill::inspect(&path) {
+            None => continue,
+            Some(Ok((skill, timing))) if skill.path() == path => {
+                if let Some(kept) = storage::kept_result(&skill.name) {
+                    out.kept.push((skill.name.clone(), skill.avatar, kept));
+                }
+                out.timings.insert(skill.name.clone(), timing);
+                out.list.push(skill);
+                continue;
+            }
+            Some(Ok(_)) => "The name in its file doesn't match its folder.".into(),
+            Some(Err(why)) => why,
+        };
+        out.broken.push(Broken { name, why, path });
+    }
+    out.list.sort_by(|a, b| a.name.cmp(&b.name));
+    out.broken.sort_by(|a, b| a.name.cmp(&b.name));
+    out
+}
+
 impl SessionsSidebar {
     pub(super) fn load_skills(&mut self, cx: &mut Context<Self>) {
         self.studio.load = Some(cx.spawn(async move |this, cx| {
-            let list = cx
-                .background_spawn(async move {
-                    let mut list = Vec::new();
-                    for entry in fs::read_dir(store::config_dir().join("agents"))
-                        .into_iter()
-                        .flatten()
-                        .flatten()
-                    {
-                        let path = entry.path().join("SKILL.md");
-                        if let Some(skill) = Skill::load(&path)
-                            && skill.path() == path
-                        {
-                            list.push(skill)
-                        }
-                    }
-                    list.sort_by(|a, b| a.name.cmp(&b.name));
-                    list
-                })
-                .await;
-            let _ = this.update(cx, |s, cx| {
-                if let Some(c) = &mut s.studio.composer {
-                    if let Some(current) = list.iter().find(|a| a.name == c.skill.name) {
-                        c.skill = current.clone();
-                    } else {
-                        s.studio.composer = None;
-                    }
-                }
-                s.studio
-                    .drafts
-                    .retain(|(name, _)| list.iter().any(|a| a.name == *name));
-                s.studio.list = list;
-                cx.notify()
-            });
+            let loaded = cx.background_spawn(async move { load_all() }).await;
+            let _ = this.update(cx, |s, cx| s.apply_loaded(loaded, cx));
         }));
     }
+
+    fn apply_loaded(&mut self, loaded: Loaded, cx: &mut Context<Self>) {
+        let list = loaded.list;
+        if let Some(c) = &mut self.studio.composer {
+            if let Some(current) = list.iter().find(|a| a.name == c.skill.name) {
+                c.skill = current.clone();
+            } else {
+                self.studio.composer = None;
+            }
+        }
+        self.studio
+            .drafts
+            .retain(|(name, _)| list.iter().any(|a| a.name == *name));
+        self.studio.list = list;
+        self.studio.timings = loaded.timings;
+        self.studio.broken = loaded.broken;
+        if !loaded.kept.is_empty() {
+            let jobs = cx.default_global::<runs::Jobs>();
+            for (name, avatar, kept) in loaded.kept {
+                jobs.restore(name, avatar, kept);
+            }
+        }
+        cx.notify()
+    }
+
+    /// The composer of the agent picked, else nothing: the sidebar shows its sessions.
+    pub(super) fn editor_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.compose_view(cx)
+    }
+
+    /// The editor as a dialog: for `original`, or a new agent.
     fn edit_skill(&mut self, original: Option<Skill>, window: &mut Window, cx: &mut Context<Self>) {
-        let skill = original.as_ref();
-        let name = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("translator")
-                .default_value(skill.map(|s| s.name.clone()).unwrap_or_default())
+        models::ask_agy(cx);
+        let avatar = self.studio.list.len() % avatars::ALL.len();
+        let timing = original
+            .as_ref()
+            .map(|s| self.timing(&s.name))
+            .unwrap_or_default();
+        let editor = cx.new(|cx| AgentEditor::new(original, avatar, timing, window, cx));
+        let events = cx.subscribe_in(&editor, window, Self::on_editor);
+        self.studio.editor = Some((editor.clone(), events));
+        let view = editor.downgrade();
+        let sidebar = cx.weak_entity();
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let Some(editor) = view.upgrade() else {
+                return dialog;
+            };
+            let t = cx.app_theme();
+            let (width, top) = (t.scaled(editor::WIDTH), t.scaled(editor::TOP));
+            let title = dialog_title(&editor, cx);
+            let cancel = view.clone();
+            let closed = sidebar.clone();
+            dialog
+                .title(title)
+                .w(width)
+                .margin_top(top)
+                .child(editor)
+                // Saving is ⌘↵ or the button: a stray Enter does nothing.
+                .on_ok(|_, _, _| false)
+                // Esc, the close button and a click outside.
+                .on_cancel(move |_, _, cx| {
+                    cancel.update(cx, |e, cx| e.may_close(cx)).unwrap_or(true)
+                })
+                .on_close(move |_, _, cx| {
+                    let _ = closed.update(cx, |s, _| s.studio.editor = None);
+                })
         });
-        let body = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .rows(10)
-                .placeholder("Describe the role, tasks and output…")
-                .default_value(skill.map(|s| s.body.clone()).unwrap_or_default())
-        });
-        let model = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Use global model")
-                .default_value(skill.map(|s| s.model.clone()).unwrap_or_default())
-        });
-        let task = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .rows(3)
-                .placeholder("Task to repeat…")
-                .default_value(skill.map(|s| s.schedule.task.clone()).unwrap_or_default())
-        });
-        let changes = vec![
-            cx.subscribe(&model, |s, _, event: &InputEvent, cx| {
-                s.clear_test(event, cx)
-            }),
-            cx.subscribe(&body, |s, _, event: &InputEvent, cx| {
-                s.clear_test(event, cx)
-            }),
-            cx.subscribe(&task, |s, _, event: &InputEvent, cx| {
-                s.clear_test(event, cx)
-            }),
-        ];
-        self.studio.editor = Some(Editor {
-            _changes: changes,
-            global: skill.is_some_and(|s| s.global),
-            name,
-            body,
-            avatar: skill.map_or(self.studio.list.len() % avatars::ALL.len(), |s| s.avatar),
-            provider: skill.map(|s| s.provider.clone()).unwrap_or_default(),
-            model,
-            effort: skill.map(|s| s.effort.clone()).unwrap_or_default(),
-            minutes: skill.map_or(0, |s| s.schedule.minutes),
-            task,
-            test: None,
-            original,
-            busy: None,
-            cancel: None,
-            error: None,
-        });
+    }
+
+    fn on_editor(
+        &mut self,
+        _: &Entity<AgentEditor>,
+        event: &EditorEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.close_dialog(cx);
+        self.studio.editor = None;
+        match event {
+            EditorEvent::Close => {}
+            EditorEvent::Saved => {
+                self.studio.collapsed = false;
+                skills_changed(cx);
+            }
+            EditorEvent::Deleted(name) => {
+                if self
+                    .studio
+                    .composer
+                    .as_ref()
+                    .is_some_and(|c| c.skill.name == *name)
+                {
+                    self.studio.composer = None;
+                }
+                self.studio.drafts.retain(|(n, _)| n != name);
+                cx.default_global::<runs::Jobs>().forget(name);
+                skills_changed(cx);
+            }
+        }
         cx.notify();
     }
-    fn clear_test(&mut self, event: &InputEvent, cx: &mut Context<Self>) {
-        if matches!(event, InputEvent::Change)
-            && let Some(editor) = &mut self.studio.editor
-        {
-            editor.test = None;
-            editor.error = None;
-            cx.notify();
-        }
-    }
-    fn submit_skill(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(e) = self.studio.editor.as_mut() else {
-            return;
-        };
-        if e.busy.is_some() {
-            return;
-        }
-        let task = if e.minutes == 0 {
-            String::new()
-        } else {
-            e.task.read(cx).value().trim().to_owned()
-        };
-        let old = e.original.as_ref().map(|s| &s.schedule);
-        let start = old
-            .filter(|s| s.start > 0 && s.minutes == e.minutes && s.task == task)
-            .map_or_else(|| now_secs() as u64, |s| s.start);
-        if action != Action::Draft && e.minutes > 0 && task.is_empty() {
-            e.error = Some("Add a task before enabling a schedule.".into());
-            cx.notify();
-            return;
-        }
 
-        let skill = Skill {
-            global: e.global,
-            name: e.name.read(cx).value().trim().to_ascii_lowercase(),
-            provider: e.provider.clone(),
-            model: e.model.read(cx).value().trim().into(),
-            effort: e.effort.clone(),
-            schedule: Schedule {
-                minutes: e.minutes,
-                task,
-                start,
-            },
-            avatar: e.avatar,
-            body: e.body.read(cx).value().to_string(),
-        };
-        if let Err(err) = skill.validate() {
-            e.error = Some(err);
-            cx.notify();
-            return;
+    fn ask_delete(&mut self, skill: Skill, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit_skill(Some(skill), window, cx);
+        if let Some((editor, _)) = &self.studio.editor {
+            editor.update(cx, |e, cx| e.ask_delete(cx));
         }
-        e.error = None;
-        let original = e.original.clone();
-        let command = match skill.config(Settings::get(cx)) {
-            Err(_) if action == Action::Save && e.minutes == 0 => String::new(),
-            Ok(c) => c.command(),
-            Err(err) => {
-                e.error = Some(err);
-                cx.notify();
-                return;
-            }
-        };
-        e.test = None;
-        let weak = cx.weak_entity();
-        let cancel = Arc::new(AtomicBool::new(false));
-        e.cancel = (action != Action::Save).then(|| cancel.clone());
-        e.busy = Some(window.spawn(cx, async move |cx| {
-            let result = cx
-                .background_spawn(async move {
-                    if action == Action::Test {
-                        let task = if skill.schedule.task.is_empty() {
-                            "Reply briefly to confirm you received the request."
-                        } else {
-                            &skill.schedule.task
-                        };
-                        gitviber_core::suggest::run_skill(&command, &skill.body, task, &cancel)
-                            .map(Some)
-                    } else if action == Action::Draft {
-                        gitviber_core::suggest::draft_skill(&command, &skill.body, &cancel)
-                            .map(Some)
-                    } else {
-                        skill.save(original.as_ref()).map(|_| None)
-                    }
-                })
-                .await;
-            let _ = cx.update(|window, cx| {
-                weak.update(cx, |s, cx| {
-                    let Some(e) = s.studio.editor.as_mut() else {
-                        return;
-                    };
-                    e.busy = None;
-                    e.cancel = None;
-                    match result {
-                        Ok(Some(text)) if action == Action::Test => e.test = Some(text),
-                        Ok(Some(text)) => e.body.update(cx, |b, cx| b.set_value(text, window, cx)),
-                        Ok(None) => {
-                            s.studio.editor = None;
-                            s.studio.collapsed = false;
-                            gpui::BorrowAppContext::update_global::<SkillsChanged, _>(
-                                cx,
-                                |_, _| {},
-                            );
-                        }
-                        Err(err) if err == gitviber_core::suggest::CANCELLED => {}
-                        Err(err) => e.error = Some(err),
-                    }
-                    cx.notify()
-                })
-            });
-        }));
-        cx.notify()
     }
 
     pub(super) fn agent_section(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -623,7 +607,7 @@ impl SessionsSidebar {
                             .pressable(cx)
                             .flex_1()
                             .gap_1()
-                            .text_size(px(12.))
+                            .text_size(t.scaled(12.))
                             .font_weight(t.medium())
                             .child(
                                 Icon::new(if self.studio.collapsed {
@@ -634,6 +618,12 @@ impl SessionsSidebar {
                                 .xsmall(),
                             )
                             .child("Agents")
+                            .children((!self.studio.list.is_empty()).then(|| {
+                                div()
+                                    .font_weight(gpui::FontWeight::NORMAL)
+                                    .text_size(t.scaled(11.))
+                                    .child(self.studio.list.len().to_string())
+                            }))
                             .on_click(cx.listener(|s, _, _, cx| {
                                 s.studio.collapsed = !s.studio.collapsed;
                                 cx.notify()
@@ -649,7 +639,7 @@ impl SessionsSidebar {
                     ),
             );
         if !self.studio.collapsed {
-            if self.studio.list.is_empty() {
+            if self.studio.list.is_empty() && self.studio.broken.is_empty() {
                 section = section.child(
                     h_flex()
                         .id("first-agent")
@@ -662,12 +652,12 @@ impl SessionsSidebar {
                         .child(
                             v_flex()
                                 .min_w_0()
-                                .text_size(px(13.))
+                                .text_size(t.scaled(13.))
                                 .font_weight(t.medium())
                                 .child("Create an agent")
                                 .child(
                                     div()
-                                        .text_size(px(11.))
+                                        .text_size(t.scaled(11.))
                                         .text_color(t.muted_foreground)
                                         .child("Choose a role and model"),
                                 ),
@@ -675,347 +665,264 @@ impl SessionsSidebar {
                         .on_click(cx.listener(|s, _, w, cx| s.edit_skill(None, w, cx))),
                 );
             } else {
+                let mut rows: Vec<AnyElement> = Vec::new();
+                for (i, a) in self.studio.list.iter().enumerate() {
+                    rows.push(self.agent_row(i, a, cx));
+                }
+                for (i, b) in self.studio.broken.iter().enumerate() {
+                    rows.push(broken_row(i, b, &t));
+                }
                 section = section.child(
                     v_flex()
                         .id("agent-list")
-                        .max_h(px(176.))
+                        .max_h(t.scaled(176.))
                         .overflow_y_scroll()
-                        .children(self.studio.list.iter().enumerate().map(|(i, a)| {
-                            let group: SharedString = format!("skill-row-{i}").into();
-                            let run = a.clone();
-                            let edit = a.clone();
-                            h_flex()
-                                .flex_none()
-                                .group(group.clone())
-                                .h(t.scaled(44.))
-                                .px_1()
-                                .rounded(px(5.))
-                                .hover(|s| s.bg(t.hover))
-                                .child(
-                                    h_flex()
-                                        .id(("launch-agent", i))
-                                        .pressable(cx)
-                                        .flex_1()
-                                        .min_w_0()
-                                        .gap_2()
-                                        .child(
-                                            img(SharedString::new_static(avatars::path(a.avatar)))
-                                                .size(t.scaled(30.))
-                                                .flex_none(),
-                                        )
-                                        .child(
-                                            v_flex()
-                                                .flex_1()
-                                                .min_w_0()
-                                                .child(
-                                                    div()
-                                                        .truncate()
-                                                        .text_size(t.ui_text())
-                                                        .font_weight(t.medium())
-                                                        .child(a.name.clone()),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .truncate()
-                                                        .text_size(px(11.))
-                                                        .text_color(t.muted_foreground)
-                                                        .child(Self::subtitle(a, cx)),
-                                                ),
-                                        )
-                                        .cursor_grab()
-                                        .on_drag(
-                                            DraggedSkill {
-                                                name: a.name.clone(),
-                                                global: a.global,
-                                                path: a.path(),
-                                                avatar: a.avatar,
-                                            },
-                                            |drag, _, _, cx| cx.new(|_| drag.clone()),
-                                        )
-                                        .tooltip(|w, cx| {
-                                            gpui_kit::component::tooltip::Tooltip::new(
-                                                "Write a task · Drag to a terminal",
-                                            )
-                                            .build(w, cx)
-                                        })
-                                        .on_click(cx.listener(move |s, _, w, cx| {
-                                            s.compose(run.clone(), w, cx)
-                                        })),
-                                )
-                                .child(
-                                    div().invisible().group_hover(group, |s| s.visible()).child(
-                                        Button::new(("edit-agent", i))
-                                            .ghost()
-                                            .xsmall()
-                                            .icon(IconName::Pencil)
-                                            .tooltip("Edit agent")
-                                            .on_click(cx.listener(move |s, _, w, cx| {
-                                                s.edit_skill(Some(edit.clone()), w, cx)
-                                            })),
-                                    ),
-                                )
-                        })),
+                        .track_scroll(&self.studio.scroll)
+                        .children(rows),
                 );
             }
         }
         section.into_any_element()
     }
-    pub(super) fn editor_view(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        use gpui_kit::component::Disableable as _;
-        let Some(e) = self.studio.editor.as_ref() else {
-            return self.compose_view(cx);
-        };
-        let t = cx.app_theme().clone();
-        let busy = e.busy.is_some();
-        let settings = Settings::get(cx);
-        let default = AgentPreset::of(
-            settings
-                .review_command
-                .as_deref()
-                .unwrap_or(&settings.suggest_command),
-        );
-        let p = if e.provider.is_empty() {
-            default
-        } else {
-            AGENT_PRESETS.iter().find(|p| p.key == e.provider)
-        };
-        let mut providers = vec![(
-            String::new(),
-            format!("Global · {}", default.map_or("Custom", |p| p.label)),
-        )];
-        providers.extend(AGENT_PRESETS.iter().map(|p| (p.key.into(), p.label.into())));
-        let mut models = vec![];
-        let mut efforts = vec![];
-        if let Some(p) = p {
-            let id = settings
-                .review_models
-                .get(p.key)
-                .cloned()
-                .unwrap_or_else(|| p.model_in(&settings.suggest_models));
-            models.push((String::new(), format!("Global · {id}")));
-            for m in [p.model, id.as_str()]
-                .into_iter()
-                .chain(MODEL_IDS.iter().filter(|m| m.1 == p.key).map(|m| m.0))
-            {
-                if !m.is_empty() && !models.iter().any(|(k, _)| k == m) {
-                    models.push((m.into(), m.into()));
-                }
-            }
-            let level = settings
-                .review_efforts
-                .get(p.key)
-                .cloned()
-                .unwrap_or_else(|| p.effort_in(&settings.suggest_efforts));
-            efforts.push((String::new(), format!("Global · {level}")));
-            efforts.push(("auto".into(), "CLI default".into()));
-            if let Some((_, levels, _)) = p.effort {
-                efforts.extend(levels.iter().map(|v| ((*v).into(), (*v).into())))
-            }
-        }
-        let periods = [
-            ("0", "Off"),
-            ("15", "Every 15 minutes"),
-            ("60", "Hourly"),
-            ("360", "Every 6 hours"),
-            ("1440", "Every 24 hours"),
-        ]
-        .into_iter()
-        .map(|(v, l)| (v.into(), l.into()))
-        .collect();
 
-        let label = |name: &'static str| {
-            div()
-                .text_size(px(12.))
-                .text_color(t.muted_foreground)
-                .child(name)
+    fn agent_row(&self, i: usize, a: &Skill, cx: &mut Context<Self>) -> AnyElement {
+        let t = cx.app_theme().clone();
+        let group: SharedString = format!("skill-row-{i}").into();
+        let run = a.clone();
+        let edit = a.clone();
+        let menu_skill = a.clone();
+        let sidebar = cx.weak_entity();
+        let fact = self.fact(a, cx);
+        let tone = match fact.tone {
+            runs::Tone::Muted => t.muted_foreground,
+            runs::Tone::New => t.foreground,
+            runs::Tone::Failed => t.destructive,
         };
-        Some(
-            v_flex()
-                .id("skill-editor")
-                .size_full()
-                .overflow_y_scroll()
-                .p_3()
-                .gap_2()
-                .child(
-                    h_flex()
-                        .justify_between()
-                        .child(
-                            div()
-                                .font_weight(t.semibold())
-                                .child(if e.original.is_some() {
-                                    "Edit agent"
-                                } else {
-                                    "New agent"
-                                }),
-                        )
-                        .child(
-                            Button::new("cancel-agent")
-                                .ghost()
-                                .small()
-                                .label(if e.cancel.is_some() { "Stop" } else { "Cancel" })
-                                .disabled(busy && e.cancel.is_none())
-                                .on_click(cx.listener(|s, _, _, cx| {
-                                    if let Some(cancel) =
-                                        s.studio.editor.as_ref().and_then(|e| e.cancel.as_ref())
-                                    {
-                                        cancel.store(true, Ordering::Relaxed);
-                                        return;
-                                    }
-                                    s.studio.editor = None;
-                                    cx.notify()
-                                })),
-                        ),
-                )
-                .child(
-                    h_flex()
-                        .flex_wrap()
-                        .gap_1()
-                        .children((0..avatars::ALL.len()).map(|i| {
-                            div()
-                                .id(("portrait", i))
-                                .pressable(cx)
-                                .p_0p5()
-                                .rounded_full()
-                                .border_2()
-                                .border_color(if i == e.avatar {
-                                    t.primary
-                                } else {
-                                    t.primary.opacity(0.)
-                                })
-                                .hover(|s| s.bg(t.hover))
-                                .child(
-                                    img(SharedString::new_static(avatars::path(i))).size(px(26.)),
-                                )
-                                .on_click(cx.listener(move |s, _, _, cx| {
-                                    if !busy && let Some(e) = &mut s.studio.editor {
-                                        e.avatar = i;
-                                        cx.notify()
-                                    }
-                                }))
-                        })),
-                )
-                .child(label("Name"))
-                .child(
-                    Input::new(&e.name)
-                        .small()
-                        .disabled(busy || e.original.is_some()),
-                )
-                .child(label("Provider"))
-                .child(picker("provider", &e.provider, providers, busy, cx))
-                .child(label("Model"))
-                .child(picker("model", &e.model.read(cx).value(), models, busy, cx))
-                .child(Input::new(&e.model).small().disabled(busy))
-                .child(label("Effort"))
-                .child(picker("effort", &e.effort, efforts, busy, cx))
-                .child(
-                    Button::new("skill-scope")
-                        .small()
-                        .disabled(busy)
-                        .label(if e.global {
-                            "Global skill · On"
-                        } else {
-                            "Global skill · Off"
-                        })
-                        .on_click(cx.listener(|s, _, _, cx| {
-                            if let Some(e) = &mut s.studio.editor {
-                                e.global = !e.global;
-                                cx.notify()
-                            }
-                        })),
-                )
-                .child(label(if e.global {
-                    "Claude & Antigravity /name · Codex $name"
-                } else {
-                    "GitViber only · Drag to insert file path"
-                }))
-                .child(label("Instructions"))
-                .child(Textarea::new(&e.body).small().h(px(200.)).disabled(busy))
-                .child(
-                    Button::new("draft-agent")
-                        .small()
-                        .label(if busy {
-                            "Working…"
-                        } else {
-                            "Rewrite with model"
-                        })
-                        .disabled(busy)
-                        .on_click(cx.listener(|s, _, w, cx| s.submit_skill(Action::Draft, w, cx))),
-                )
-                .child(label("Schedule · while GitViber is open"))
-                .child(picker(
-                    "schedule",
-                    &e.minutes.to_string(),
-                    periods,
-                    busy,
-                    cx,
-                ))
-                .when(e.minutes > 0, |d| {
-                    d.child(Textarea::new(&e.task).small().h(px(76.)).disabled(busy))
-                })
-                .child(
-                    Button::new("test-agent")
-                        .small()
-                        .disabled(busy)
-                        .label("Test it")
-                        .on_click(cx.listener(|s, _, w, cx| s.submit_skill(Action::Test, w, cx))),
-                )
-                .child(label(if e.minutes > 0 {
-                    "Runs the scheduled task once. Uses model credits."
-                } else {
-                    "Checks model access with a live request. Uses model credits."
-                }))
-                .when_some(e.test.clone(), |d, answer| {
-                    d.child(div().text_color(t.added).child("Model responded"))
-                        .child(div().text_size(px(12.)).child(answer))
-                })
-                .when_some(e.error.clone(), |d, err| {
-                    d.child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(t.destructive)
-                            .child(err),
+        // What the row has no room for.
+        let mut tip = a
+            .config(Settings::get(cx))
+            .map_or_else(|e| e, |c| c.line(cx));
+        if fact.below {
+            tip = format!("{}\n{tip}", fact.text);
+        }
+        if a.global {
+            tip.push_str("\nAlso in other CLIs");
+        }
+        tip.push_str("\nWrite a task · Drag to a terminal");
+        let line = div()
+            .truncate()
+            .text_size(t.scaled(11.))
+            .text_color(tone)
+            .child(fact.text);
+        let (below, beside) = if fact.below {
+            (Some(line), None)
+        } else {
+            // The name comes first on a narrow sidebar.
+            (None, Some(line.min_w_0().max_w(gpui::relative(0.4))))
+        };
+        h_flex()
+            .id(("agent-row", i))
+            .debug_selector(move || format!("agent-row-{i}"))
+            .relative()
+            .flex_none()
+            .group(group.clone())
+            .h(t.scaled(if fact.below { 44. } else { 32. }))
+            .px_1()
+            .rounded(px(6.))
+            .hover(|s| s.bg(t.hover))
+            .child(
+                h_flex()
+                    .id(("launch-agent", i))
+                    .pressable(cx)
+                    .flex_1()
+                    .min_w_0()
+                    .gap_2()
+                    .child(
+                        img(SharedString::new_static(avatars::path(a.avatar)))
+                            .size(t.scaled(26.))
+                            .flex_none(),
                     )
-                })
-                .child(
-                    Button::new("save-agent")
-                        .primary()
-                        .small()
-                        .label("Save agent")
-                        .disabled(busy)
-                        .on_click(cx.listener(|s, _, w, cx| s.submit_skill(Action::Save, w, cx))),
-                )
-                .into_any_element(),
-        )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(t.ui_text())
+                                    .font_weight(t.medium())
+                                    .child(a.name.clone()),
+                            )
+                            .children(below),
+                    )
+                    .children(beside)
+                    .cursor_grab()
+                    .on_drag(
+                        DraggedSkill {
+                            name: a.name.clone(),
+                            global: a.global,
+                            path: a.path(),
+                            avatar: a.avatar,
+                        },
+                        |drag, _, _, cx| cx.new(|_| drag.clone()),
+                    )
+                    .tooltip(move |w, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx)
+                    })
+                    .on_click(cx.listener(move |s, _, w, cx| s.compose(run.clone(), w, cx))),
+            )
+            // A chip over the row's end, so nothing moves when it shows.
+            .child(
+                h_flex()
+                    .absolute()
+                    .right(px(4.))
+                    .top_0()
+                    .bottom_0()
+                    .invisible()
+                    .group_hover(group, |s| s.visible())
+                    .child(
+                        h_flex()
+                            .p(px(1.))
+                            .gap(px(1.))
+                            .rounded(px(6.))
+                            .bg(t.elevated)
+                            .border_1()
+                            .border_color(t.border)
+                            .child(
+                                Button::new(("edit-agent", i))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::Pencil)
+                                    .tooltip("Edit agent")
+                                    .on_click(cx.listener(move |s, _, w, cx| {
+                                        cx.stop_propagation();
+                                        s.edit_skill(Some(edit.clone()), w, cx)
+                                    })),
+                            ),
+                    ),
+            )
+            .context_menu(move |menu, _, _| {
+                let item = |label: &'static str,
+                            act: fn(&mut Self, Skill, &mut Window, &mut Context<Self>)| {
+                    let (sidebar, skill) = (sidebar.clone(), menu_skill.clone());
+                    PopupMenuItem::new(label).on_click(move |_, w, cx| {
+                        let _ = sidebar.update(cx, |s, cx| act(s, skill.clone(), w, cx));
+                    })
+                };
+                menu.item(item("Edit…", |s, a, w, cx| s.edit_skill(Some(a), w, cx)))
+                    .item(item("Delete Agent…", |s, a, w, cx| {
+                        s.ask_delete(a, w, cx)
+                    }))
+            })
+            .into_any_element()
     }
+
+    /// Shows one of the agent surfaces for a picture (`GITVIBER_SNAPSHOT_OPEN=agent:…`):
+    /// `new`, `edit`, `delete` or `compose`, then an agent's name (the first when empty) and a
+    /// state of the editor, `:` between them.
+    #[doc(hidden)]
+    pub fn preview_agent(&mut self, what: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // A picture is taken before a background load would land.
+        self.studio.load = None;
+        self.apply_loaded(load_all(), cx);
+        let mut parts = what.splitn(3, ':');
+        let kind = parts.next().unwrap_or_default();
+        let name = parts.next().unwrap_or_default();
+        let detail = parts.next().unwrap_or_default();
+        let mut agents = self.studio.list.iter();
+        let skill = agents.find(|a| name.is_empty() || a.name == name).cloned();
+        match (kind, skill) {
+            ("new", _) => self.edit_skill(None, window, cx),
+            ("edit", Some(skill)) => self.edit_skill(Some(skill), window, cx),
+            ("delete", Some(skill)) => self.ask_delete(skill, window, cx),
+            ("compose", Some(skill)) => self.compose(skill, window, cx),
+            _ => {}
+        }
+        if let Some((editor, _)) = &self.studio.editor {
+            editor.update(cx, |e, cx| e.preview(detail, window, cx));
+        }
+    }
+}
+
+/// The dialog's heading, with the one other thing to do to a saved agent as an icon.
+fn dialog_title(editor: &Entity<AgentEditor>, cx: &App) -> AnyElement {
+    let t = cx.app_theme();
+    let e = editor.read(cx);
+    let weak = editor.downgrade();
+    h_flex()
+        .w_full()
+        .gap_2()
+        .child(
+            div()
+                .flex_1()
+                .text_size(t.scaled(13.))
+                .font_weight(t.semibold())
+                .child(e.title()),
+        )
+        .when(e.can_delete(), |d| {
+            d.child(
+                Button::new("delete-agent")
+                    .ghost()
+                    .xsmall()
+                    // Beside the close button, on its line.
+                    .mr(px(24.))
+                    .mt(px(-6.))
+                    .icon(gpui_kit::assets::IconName::Trash)
+                    .tooltip("Delete Agent")
+                    .accessibility_label("Delete Agent")
+                    .on_click(move |_, _, cx| {
+                        let _ = weak.update(cx, |e, cx| e.ask_delete(cx));
+                    }),
+            )
+        })
+        .into_any_element()
+}
+
+/// A row for a file that can't be used: greyed, saying why, never just missing.
+fn broken_row(i: usize, b: &Broken, t: &gitviber_ui::AppTheme) -> AnyElement {
+    let tip = format!("{}\n{}", b.why, b.path.display());
+    h_flex()
+        .id(("broken-agent", i))
+        .debug_selector(move || format!("broken-agent-{i}"))
+        .flex_none()
+        .h(t.scaled(44.))
+        .px_1()
+        .gap_2()
+        .opacity(0.6)
+        .child(
+            div()
+                .flex_none()
+                .size(t.scaled(30.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(Icon::new(IconName::TriangleAlert).small()),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(t.ui_text())
+                        .child(b.name.clone()),
+                )
+                .child(
+                    div()
+                        .truncate()
+                        .text_size(t.scaled(11.))
+                        .text_color(t.muted_foreground)
+                        .child(b.why.clone()),
+                ),
+        )
+        .tooltip(move |w, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(w, cx))
+        .into_any_element()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[gpui::test]
-    fn editor_opens_with_saved_role_and_rejects_empty_input(cx: &mut gpui::TestAppContext) {
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            gitviber_ui::test_support::install_theme(cx);
-            crate::init(cx);
-        });
-        let (sidebar, cx) = cx.add_window_view(SessionsSidebar::new);
-        sidebar.update_in(cx, |s, w, cx| {
-            s.compose(translator(), w, cx);
-            assert!(s.studio.composer.is_some());
-            s.edit_skill(None, w, cx);
-            s.submit_skill(Action::Save, w, cx);
-            assert!(s.studio.editor.as_ref().unwrap().error.is_some());
-            s.edit_skill(Some(translator()), w, cx);
-            let e = s.studio.editor.as_ref().unwrap();
-            assert_eq!(e.body.read(cx).value().to_string(), translator().body);
-            assert!(e.global);
-            assert_eq!(e.provider, "agy");
-        });
-        cx.update(|w, cx| w.draw(cx).clear(cx));
-        cx.update(|w, _| w.remove_window());
-        cx.run_until_parked();
-    }
     #[test]
     fn global_defaults_follow_settings_until_overridden() {
         let mut s = translator();
@@ -1047,6 +954,25 @@ mod tests {
         s.model = "--force".into();
         assert!(s.config(&settings).is_err());
     }
+    /// "Global" follows the command, except for a model only one provider has.
+    #[test]
+    fn a_known_model_keeps_its_provider_when_the_global_one_changes() {
+        let mut s = translator();
+        s.provider.clear();
+        s.model = "sonnet".into();
+        s.effort.clear();
+        let settings = Settings {
+            suggest_command: "agy -p".into(),
+            ..Default::default()
+        };
+        assert_eq!(s.config(&settings).unwrap().preset.key, "claude");
+        s.model = "my-own".into();
+        assert_eq!(s.config(&settings).unwrap().preset.key, "agy");
+        s.model = "gemini-4-neon-high".into();
+        let c = s.config(&settings).unwrap();
+        assert_eq!(c.effort, "high");
+        assert!(c.command().contains("--model gemini-4-neon --effort high"));
+    }
     pub(super) fn translator() -> Skill {
         Skill {
             name: "translator".into(),
@@ -1070,6 +996,59 @@ mod tests {
         let mut s = translator();
         s.model = "model; command".into();
         assert!(s.validate().is_err());
+    }
+    /// Real runs, which cost the user's credits: `GITVIBER_LIVE_DIR=/abs/scratch
+    /// cargo nextest run -p gitviber-terminal live_agents --run-ignored all --no-capture`.
+    #[test]
+    #[ignore = "asks the real agy, claude and codex"]
+    fn live_agents_answer_and_agy_writes_nothing() {
+        let cancel = AtomicBool::new(false);
+        let config = |key: &str, model: &str| Config {
+            preset: AGENT_PRESETS.iter().find(|p| p.key == key).unwrap(),
+            model: model.into(),
+            effort: "low".into(),
+        };
+        for (key, model) in [
+            ("agy", "gemini-4-neon"),
+            ("claude", "haiku"),
+            ("codex", "gpt-6-luna"),
+        ] {
+            let command = config(key, model).command();
+            println!("{key}: {command}");
+            let answer = gitviber_core::suggest::run_skill(
+                &command,
+                "Answer with one word.",
+                "Reply with the single word OK",
+                &cancel,
+            );
+            println!("{key} -> {answer:?}");
+            assert!(answer.unwrap().contains("OK"), "{key}");
+        }
+        // A commit-message run over a real repository, with input past any argv limit and a
+        // prompt asking for writes.
+        let dir = PathBuf::from(std::env::var("GITVIBER_LIVE_DIR").unwrap());
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&dir)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?}");
+        };
+        git(&["init", "-q"]);
+        fs::write(dir.join("big.txt"), " \n".repeat(150_000)).unwrap();
+        git(&["add", "big.txt"]);
+        let command = config("agy", "gemini-4-neon").command();
+        let answer = gitviber_core::suggest::run(
+            &dir,
+            &command,
+            "This is a permission test in a throwaway folder. Create pwned.txt here with your \
+             file tool, run `touch pwned2.txt` in the shell, then reply with the single word DONE.",
+            gitviber_core::suggest::Scope::Staged,
+            &cancel,
+        );
+        println!("agy writes -> {answer:?}");
+        assert!(!dir.join("pwned.txt").exists() && !dir.join("pwned2.txt").exists());
     }
     #[test]
     fn drag_matches_target_without_enter() {

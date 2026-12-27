@@ -44,6 +44,24 @@ pub fn full_date(unix_seconds: i64) -> String {
     }
 }
 
+/// A Unix time as a short local clock reading, as of `now`: "14:05" on the same day, else with
+/// the day ("Mon 14:05" within a week, "Dec 3 14:05" past it).
+pub fn clock_time(unix_seconds: i64, now: i64) -> String {
+    use chrono::TimeZone as _;
+    let at = |t: i64| chrono::Local.timestamp_opt(t, 0).single();
+    let (Some(then), Some(today)) = (at(unix_seconds), at(now)) else {
+        return String::new();
+    };
+    let format = if then.date_naive() == today.date_naive() {
+        "%H:%M"
+    } else if (now - unix_seconds).abs() < 6 * 86_400 {
+        "%a %H:%M"
+    } else {
+        "%b %-d %H:%M"
+    };
+    then.format(format).to_string()
+}
+
 #[derive(Default)]
 struct MinuteTicker {
     windows: HashSet<AnyWindowHandle>,
@@ -100,6 +118,14 @@ impl RenderOnce for RelativeTime {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_clock_time_names_the_day_only_when_it_isnt_today() {
+        let noon = 1_900_000_000 - 1_900_000_000 % 86_400 + 43_200;
+        assert_eq!(clock_time(noon, noon).len(), 5);
+        assert!(clock_time(noon - 2 * 86_400, noon).len() > 5);
+        assert!(clock_time(noon - 30 * 86_400, noon).len() > 9);
+    }
 
     #[test]
     fn steps_down_to_minutes() {

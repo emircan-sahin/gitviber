@@ -212,7 +212,7 @@ fn session_command(agent: &ReviewAgent, picked: Option<String>) -> Option<(Strin
     if !preset.session {
         return None;
     }
-    let (model, effort) = if exact.is_some() {
+    let (mut model, mut effort) = if exact.is_some() {
         handoff_model(Some(preset), agent, picked)
     } else {
         let (cmd_model, cmd_effort) = custom_model_effort(&agent.command);
@@ -223,6 +223,18 @@ fn session_command(agent: &ReviewAgent, picked: Option<String>) -> Option<(Strin
             handoff_model(Some(preset), agent, picked)
         }
     };
+    if preset.key == "agy"
+        && let Some(m) = &model
+    {
+        // The effort only as Settings or the command have it: a preset's default doesn't
+        // override a level the model's id names.
+        let own = match exact {
+            Some(_) => agent.efforts.get(preset.key).cloned(),
+            None => effort.clone(),
+        };
+        let (m, e) = preset.model_effort(m, own.as_deref());
+        (model, effort) = (Some(m), Some(e).filter(|e| !e.is_empty()));
+    }
     let mut words = vec![exe];
     if let Some(m) = model {
         words.push(preset.model_flag.into());
@@ -474,7 +486,21 @@ mod tests {
         };
         assert_eq!(
             session_command(&ReviewAgent::from_settings(&agy), None),
-            Some(("agy".into(), "agy --model pro --effort medium".into()))
+            Some((
+                "agy".into(),
+                "agy --model gemini-4-neon --effort medium".into()
+            ))
+        );
+        // An id that names its level keeps it, not the preset's default.
+        let mut high = agy.clone();
+        high.review_models
+            .insert("agy".into(), "gemini-4-neon-high".into());
+        assert_eq!(
+            session_command(&ReviewAgent::from_settings(&high), None),
+            Some((
+                "agy".into(),
+                "agy --model gemini-4-neon --effort high".into()
+            ))
         );
 
         // Non-interactive presets and unknown commands don't launch a session.
