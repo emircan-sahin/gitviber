@@ -1689,17 +1689,22 @@ mod tests {
         for unit in [
             "a ==b ", "#t [x ", "x ^[a ", "`` y ", "<a b ", "[[x ", "$5 [[a ", "[x]( ", "[x](<y ",
         ] {
-            let time = |n: usize| {
-                let line = unit.repeat(n);
-                best(|| {
-                    md(&line);
-                })
-            };
-            let (small, big) = (time(2000), time(8000));
-            assert!(
-                big < small * 9. + 0.005,
-                "{unit:?}: {small:.4}s -> {big:.4}s"
-            );
+            let (short, long) = (unit.repeat(2000), unit.repeat(8000));
+            // In turns, so that a busy machine slows both, and going on until each has had an
+            // undisturbed run: only quadratic work stays over the limit through every round.
+            let (mut small, mut big) = (f64::MAX, f64::MAX);
+            for round in 1.. {
+                small = small.min(best(|| {
+                    md(&short);
+                }));
+                big = big.min(best(|| {
+                    md(&long);
+                }));
+                if round >= 3 && big < small * 9. {
+                    break;
+                }
+                assert!(round < 40, "{unit:?}: {small:.4}s -> {big:.4}s");
+            }
         }
     }
 
