@@ -472,7 +472,11 @@ impl BrowserTab {
             icon_button(
                 "reload",
                 IconName::RotateCw,
-                "Reload (⇧-click: past the cache)",
+                if cfg!(target_os = "macos") {
+                    "Reload (⇧-click: past the cache)"
+                } else {
+                    "Reload (Shift-click: past the cache)"
+                },
             )
             .on_click(cx.listener(|this, e: &ClickEvent, window, cx| {
                 let hard = e.modifiers().shift;
@@ -929,7 +933,11 @@ impl BrowserTab {
                 }
                 // Two lines: a menu's label doesn't wrap.
                 menu.separator()
-                    .label("Still your Mac's browser engine: <meta name=viewport>")
+                    .label(if cfg!(target_os = "macos") {
+                        "Still your Mac's browser engine: <meta name=viewport>"
+                    } else {
+                        "Still this app's browser engine: <meta name=viewport>"
+                    })
                     .label("is ignored, :hover follows your pointer.")
             });
         let viewport = format!(
@@ -1130,7 +1138,11 @@ impl BrowserTab {
                                 .ghost()
                                 .xsmall()
                                 .icon(Icon::new(IconName::FolderOpen))
-                                .tooltip("Show in Finder")
+                                .tooltip(if cfg!(target_os = "macos") {
+                                    "Show in Finder"
+                                } else {
+                                    "Show in Folder"
+                                })
                                 .on_click(move |_, _, _| {
                                     let _ = gitviber_core::launch::reveal(path.clone().into());
                                 }),
@@ -1519,7 +1531,11 @@ impl BrowserTab {
                             None => div()
                                 .text_size(px(11.))
                                 .text_color(t.subtle)
-                                .child("⇧↵ new line")
+                                .child(if cfg!(target_os = "macos") {
+                                    "⇧↵ new line"
+                                } else {
+                                    "Shift+Enter new line"
+                                })
                                 .into_any_element(),
                         })
                         .child(div().flex_1())

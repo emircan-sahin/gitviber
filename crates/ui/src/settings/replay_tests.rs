@@ -102,6 +102,7 @@ fn the_defaults_are_the_pinned_ones() {
     let mut pinned = parse(include_str!("fixtures/defaults.json"));
     if !IS_MAC {
         pinned.insert("codeFont".into(), "JetBrains Mono".into());
+        pinned.insert("voiceModifier".into(), "off".into());
     }
     let now = Settings::default().to_map();
     assert!(!pinned.contains_key(migrate::KEY), "not a setting");

@@ -371,7 +371,11 @@ impl DiffView {
             self.notice(
                 NoticeLevel::Info,
                 "Unsaved changes",
-                Some("Save them with ⌘S, or undo them, first."),
+                Some(if cfg!(target_os = "macos") {
+                    "Save them with ⌘S, or undo them, first."
+                } else {
+                    "Save them with Ctrl+S, or undo them, first."
+                }),
                 cx,
             );
             return false;

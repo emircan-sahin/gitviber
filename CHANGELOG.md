@@ -47,7 +47,8 @@ on GitHub are its section below.
 - **Settings** survive updates: a terminal font, size or theme you chose is no longer reset, and changing one setting no longer rewrites others. A data file that can't be read is set aside instead of being overwritten.
 - **Terminals** from your last run stay on offer until you restore or forget them. A restored agent keeps its resume command until it runs again.
 - **Unsaved text** in files is kept across project switches, quits and crashes, and stays with a note that is moved or deleted. Unsaved text in `.env` files and private keys is never written to disk, so GitViber asks instead.
-- **Quitting** from the Dock, logging out or pressing ⌘Q twice no longer skips the question about unsaved text.
+- **Quitting** by pressing ⌘Q (Ctrl+Q on Linux) twice, or on macOS from the Dock or by logging out, no longer skips the question about unsaved text.
+- **On Linux**, hints name Ctrl, Shift and the file manager instead of Mac keys and Finder, 32-bit microphones work, the GPU reading lets a sleeping card sleep, and dictation's quick key is off by default (Ctrl+Alt+V still works).
 - **Tabs in their own window** save into their own project, even after the main window opens another one. Links and navigation shortcuts work there too.
 - **Worktrees** can't be deleted while another one is inside them. Commits on no branch are kept on a new branch.
 - **Conflicts** you are resolving count as unsaved, and Take Current or Incoming Version can be undone.

@@ -100,11 +100,13 @@ pub fn install(cx: &mut App) {
 }
 
 /// How long macOS waits to hear whether the app ends, while it looks at what runs.
+#[cfg(any(test, target_os = "macos"))]
 const SYSTEM_WAIT: Duration = Duration::from_secs(5);
 
 /// macOS wants the app to end (Dock → Quit, a log out, a shutdown): it goes when there's nothing to
 /// ask. Else macOS hears no at once and the question is asked as for ⌘Q: a log out is called off
 /// rather than held up until somebody answers.
+#[cfg(any(test, target_os = "macos"))]
 fn system_asks(cx: &mut App) {
     match get(cx).phase {
         Phase::Idle => {

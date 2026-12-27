@@ -1065,7 +1065,11 @@ impl GuideView {
             TextareaState::new(window, cx)
                 .auto_grow(3, 16)
                 .submit_on_enter(true)
-                .placeholder("Your question (optional). ↵ asks, ⇧↵ is a new line.")
+                .placeholder(if cfg!(target_os = "macos") {
+                    "Your question (optional). ↵ asks, ⇧↵ is a new line."
+                } else {
+                    "Your question (optional). Enter asks, Shift+Enter is a new line."
+                })
         });
         input.update(cx, |i, cx| i.focus(window, cx));
         let events = cx.subscribe_in(

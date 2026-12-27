@@ -115,6 +115,10 @@ fn from_u16(s: u16) -> f32 {
     (f32::from(s) - 32768.0) / 32768.0
 }
 
+fn from_i32(s: i32) -> f32 {
+    s as f32 / 2_147_483_648.0
+}
+
 /// Lists available microphone input device names (system default first when present).
 pub fn list_input_devices() -> Vec<String> {
     let host = cpal::default_host();
@@ -414,6 +418,17 @@ impl AudioCapture {
                 err_fn,
                 None,
             ),
+            // A raw ALSA device offering 16 and 32 bits is opened with 32.
+            SampleFormat::I32 => device.build_input_stream(
+                config,
+                move |data: &[i32], _| {
+                    if !stop_cb.load(Ordering::Relaxed) {
+                        feed.samples(mixdown(data, channels, from_i32));
+                    }
+                },
+                err_fn,
+                None,
+            ),
             other => {
                 eprintln!("gitviber: voice: unsupported sample format {other:?}");
                 return Err("This microphone's audio format isn't supported.".into());
@@ -458,6 +473,15 @@ mod tests {
         assert_eq!(chunks.len(), 1);
         assert_eq!(chunks[0].pcm_le.len(), CHUNK_SAMPLES * 2);
         assert!(chunks[0].rms > 0.5);
+    }
+
+    #[test]
+    fn thirty_two_bit_samples_fill_the_same_range_as_the_others() {
+        assert_eq!(from_i32(0), 0.0);
+        assert_eq!(from_i32(i32::MIN), -1.0);
+        assert_eq!(from_i32(i32::MAX), 1.0);
+        assert_eq!(from_i32(1 << 30), 0.5);
+        assert_eq!(from_i32(-(1 << 30)), -0.5);
     }
 
     #[test]

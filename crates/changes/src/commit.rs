@@ -829,9 +829,11 @@ impl CommitBox {
                         this.set_fields(&summary, &body, window, cx);
                         if !blank {
                             this.toast(
-                                Toast::info(
-                                    "What you had is replaced; ⌘Z in the fields brings it back.",
-                                )
+                                Toast::info(if cfg!(target_os = "macos") {
+                                    "What you had is replaced; ⌘Z in the fields brings it back."
+                                } else {
+                                    "What you had is replaced; Ctrl+Z in the fields brings it back."
+                                })
                                 .title("Message replaced with the suggestion"),
                                 cx,
                             );

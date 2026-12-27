@@ -937,7 +937,13 @@ settings! {
     /// Preferred input microphone name; empty uses the OS default input device.
     voice_device: String = String::new(),
     voice_trigger: VoiceTriggerSetting = VoiceTriggerSetting::TapToToggle,
-    voice_modifier: VoiceModifierSetting = VoiceModifierSetting::LeftCommand,
+    /// Off outside macOS: a bare Super tap is the desktop's, and a shortcut it takes itself would
+    /// look like a clean tap here and start the microphone.
+    voice_modifier: VoiceModifierSetting = if IS_MAC {
+        VoiceModifierSetting::LeftCommand
+    } else {
+        VoiceModifierSetting::Off
+    },
     /// Off by default: voice never presses Enter to execute a shell command unless opted in.
     voice_auto_submit: bool = false,
     /// Comma- or newline-separated technical terms to bias recognition accuracy.
