@@ -3555,12 +3555,19 @@ mod tests {
         #[gpui_kit::test]
         fn the_rail_names_its_projects_over_the_content_when_pointed_at(cx: &mut TestAppContext) {
             let project = setup("rail", cx);
-            let made = std::process::Command::new("git")
-                .args(["init", "-q"])
-                .current_dir(&project)
-                .status()
-                .is_ok_and(|s| s.success());
-            assert!(made);
+            // With an identity of its own: without one a dialog asks for it over the rail.
+            for args in [
+                &["init", "-q"][..],
+                &["config", "user.name", "Test"],
+                &["config", "user.email", "test@example.com"],
+            ] {
+                let done = std::process::Command::new("git")
+                    .args(args)
+                    .current_dir(&project)
+                    .status()
+                    .is_ok_and(|s| s.success());
+                assert!(done, "git {args:?}");
+            }
             cx.update(|cx| {
                 gitviber_ui::install_core(cx);
                 Settings::update(cx, |s| s.sidebar_projects = true);
