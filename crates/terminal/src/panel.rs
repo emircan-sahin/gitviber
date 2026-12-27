@@ -805,6 +805,15 @@ impl Focusable for TerminalPanel {
     }
 }
 
+/// "Terminal 3", a pane of a split "Terminal 3.2": what a terminal nobody named is told by.
+fn terminal_number(tab: usize, pane: usize, panes: usize) -> String {
+    let mut label = format!("Terminal {}", tab + 1);
+    if panes > 1 {
+        label.push_str(&format!(".{}", pane + 1));
+    }
+    label
+}
+
 fn folder_name(path: &Path) -> String {
     path.file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -2807,11 +2816,7 @@ impl TerminalPanel {
                 });
                 // A plain terminal's number; the list adds where it runs.
                 let subtitle = if agent_name.is_none() && look.is_none() {
-                    let mut label = format!("Terminal {}", tab + 1);
-                    if group_len > 1 {
-                        label.push_str(&format!(".{}", pane + 1));
-                    }
-                    label
+                    terminal_number(tab, pane, group_len)
                 } else {
                     String::new()
                 };
@@ -5605,6 +5610,55 @@ mod tests {
         appearance(Appearance::Dark, cx);
         assert_eq!(writes(), ["\x1b[?997;1n"]);
         assert_eq!(background(cx), dark);
+        panel.update(cx, |p, cx| p.close_all(cx));
+    }
+
+    /// The status bar's tooltip says the user's name or a number, never a title, which a shell
+    /// may set to the command it runs, password and all.
+    #[gpui::test]
+    fn a_sessions_name_is_never_a_title(cx: &mut TestAppContext) {
+        real_shells(cx);
+        gitviber_ui::test_support::config_dir("terminal-session-names");
+        cx.update(|cx| {
+            gitviber_ui::init(cx);
+            gitviber_ui::install_core(cx);
+            crate::init(cx);
+        });
+        let core = Arc::new(Core::new(Arc::new(|_| {})));
+        let dir = std::env::temp_dir();
+        let (panel, cx) = cx.add_window_view(|window, cx| {
+            TerminalPanel::new(
+                core.clone(),
+                dir.clone(),
+                TerminalConfig::default(),
+                TerminalTheme::dark(),
+                window,
+                cx,
+            )
+        });
+        panel.update_in(cx, |p, window, cx| {
+            p.open_terminal(dir.clone(), None, window, cx)
+        });
+        // As a workspace's panel joins them.
+        let weak = panel.downgrade();
+        cx.update(|window, cx| LivePanels::register(weak, window.window_handle(), false, cx));
+        let pane = panel.read_with(cx, |p, _| p.active_pane()).expect("a pane");
+        let names = |cx: &mut VisualTestContext| -> Vec<String> {
+            cx.update(|_, cx| session_shells(cx).into_iter().map(|s| s.name).collect())
+        };
+        // A pane's shell starts with its first layout, on its own thread.
+        let started = (0..100).any(|_| {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            cx.run_until_parked();
+            !names(cx).is_empty()
+        });
+        assert!(started, "a shell");
+        pane.update(cx, |p, _| p.set_title_for_test("mysql -u root -pSECRET shop"));
+        assert_eq!(names(cx), ["Terminal 1"]);
+        let id = panel.read_with(cx, |p, _| *p.panes.keys().next().expect("a pane"));
+        panel.update(cx, |p, cx| p.rename_pane_from_sidebar(id, "db".into(), cx));
+        assert_eq!(names(cx), ["db"]);
         panel.update(cx, |p, cx| p.close_all(cx));
     }
 

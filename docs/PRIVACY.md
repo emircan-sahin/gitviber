@@ -29,7 +29,8 @@ network, your disk and your logins.
 
 The status bar reads how busy your computer's CPU and memory are and how much disk is free. While
 the pointer is on those numbers it also reads the names, CPU and memory of your running programs, to
-list the heaviest. Never their command lines. Nothing of it is written down or sent anywhere.
+list the heaviest. Never their command lines, nor the titles your shells and programs give their
+terminals. Nothing of it is written down or sent anywhere.
 
 ## Your GitHub login
 

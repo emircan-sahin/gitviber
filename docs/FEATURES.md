@@ -703,7 +703,8 @@ worktree.
   so a spike doesn't blink); memory at 90% and 95%, or when the system says it is short of it; disk
   at 85% full, and red at 90% full or under 10 GB free. Hover over CPU and memory for what is using
   the most: the four heaviest apps and terminal sessions, and GitViber. What can't be read (the
-  system's own processes, other users') gets one more line, its CPU only, from 3%.
+  system's own processes, other users') gets one more line, its CPU only, from 3%. A session goes by
+  the name you gave it, else its number, never by a title its shell or program set.
 - **Settings** (`⌘,`) has one search over every setting. Before a new version first runs, GitViber
   copies its settings; Settings → Updates restores one of the last five copies.
 - **Shortcuts.** Most actions have one, every one can be rebound in Settings (`⌘,`), and holding `⌘`

@@ -283,11 +283,26 @@ fn program(pid: u32) -> Option<String> {
     program_name(&name).or_else(|| Some(name.into_owned()))
 }
 
-/// The kernel's short name for it (`comm`), which holds no arguments.
+/// The executable's file name; for another user's process, whose path can't be read, the
+/// kernel's short name (`comm`). Never `comm` where the file is known: a program sets it as it
+/// likes, to what it was asked to do included.
 #[cfg(target_os = "linux")]
 fn program(pid: u32) -> Option<String> {
-    let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
-    program_name(comm.trim())
+    let exe = std::fs::read_link(format!("/proc/{pid}/exe")).ok();
+    match exe.as_deref().and_then(exe_name) {
+        Some(name) => Some(name),
+        None => {
+            let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+            program_name(comm.trim())
+        }
+    }
+}
+
+/// The name of an executable's /proc link, which says so once the file is gone.
+#[cfg(any(target_os = "linux", test))]
+fn exe_name(path: &Path) -> Option<String> {
+    let path = path.to_str()?;
+    program_name(path.strip_suffix(" (deleted)").unwrap_or(path))
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
@@ -958,6 +973,12 @@ mod tests {
         );
         assert_eq!(name("rustc").as_deref(), Some("rustc"));
         assert_eq!(name(""), None);
+        let exe = |path| exe_name(Path::new(path));
+        assert_eq!(
+            exe("/opt/app/devserver (deleted)").as_deref(),
+            Some("devserver")
+        );
+        assert_eq!(exe("/usr/bin/node").as_deref(), Some("node"));
     }
 
     #[test]
