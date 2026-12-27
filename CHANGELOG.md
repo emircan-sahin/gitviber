@@ -75,6 +75,7 @@ on GitHub are its section below.
 - **A setting that couldn't be written**, on a full disk say, is written by the next save instead of being forgotten.
 - **Notices** end above the status bar instead of covering it.
 - **The restore offer** asks "Restore 9 terminals?" and lists their folders a few to a line, without breaking a name.
+- **Dictating while a notice is up** no longer lays the words over it: the pill keeps to its left.
 
 ## [0.1.40] - 2026-12-26
 

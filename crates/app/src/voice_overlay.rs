@@ -23,7 +23,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{
     AnyInputState, EditorState, InputState, SelectAll, TextareaState,
 };
-use gpui_kit::component::{Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, WindowExt as _, h_flex, v_flex};
 use gpui_kit::{
     AnyElement, App, ClipboardItem, Context, Entity, FocusHandle, HighlightStyle,
     InteractiveElement as _, IntoElement, ModifiersChangedEvent, MouseButton, ParentElement as _,
@@ -999,9 +999,16 @@ impl Render for VoiceOverlay {
         if matches!(self.phase, Phase::Idle) {
             return div().into_any_element();
         }
+        // Notices stack in the bottom right corner: the pill and its words keep left of them.
+        let notices = if window.notifications(cx).is_empty() {
+            px(0.)
+        } else {
+            let n = &cx.theme().notification;
+            n.width + n.margins.right + px(8.)
+        };
         let t = cx.app_theme().clone();
         let reduce_motion = cx.reduce_motion();
-        let room = window.viewport_size().width - t.scaled(48.);
+        let room = window.viewport_size().width - notices - t.scaled(48.);
         let width = t.scaled(PREVIEW_WIDTH).min(room);
         let cancel_key = cancel_modifier(Settings::get(cx).voice_modifier);
         // Where the text will go matters only while it is on its way.
@@ -1220,7 +1227,7 @@ impl Render for VoiceOverlay {
                 .absolute()
                 .bottom(t.scaled(38.))
                 .left_0()
-                .right_0()
+                .right(notices)
                 .flex()
                 .flex_col()
                 .items_center()
@@ -2246,6 +2253,42 @@ mod tests {
         assert!(bubble.size.width <= px(PREVIEW_WIDTH).min(window - px(32.)));
         let after = cx.debug_bounds("voice-pill").unwrap();
         assert_eq!(after.origin.y, pill.origin.y, "the pill stays put");
+    }
+
+    /// The pill and its words keep left of the notices in the corner, rather than cover them.
+    #[gpui_kit::test]
+    fn the_pill_and_its_words_keep_clear_of_notices(cx: &mut TestAppContext) {
+        let (host, cx) = open(cx);
+        cx.simulate_resize(size(px(1200.), px(800.)));
+        let v = voice(&host, cx);
+        let words = "Kenar çubuğundaki proje listesini yeniden düzenleyelim. ".repeat(4);
+        listen(&v, &words, "", cx);
+        let centre = |b: gpui_kit::Bounds<gpui_kit::Pixels>| b.left() + b.size.width / 2.;
+        let alone = cx.debug_bounds("voice-pill").unwrap();
+        assert_eq!(
+            centre(alone),
+            px(600.),
+            "centred while nothing is in the way"
+        );
+
+        cx.update(|window, cx| {
+            window.push_notification(
+                gpui_kit::component::notification::Notification::info("Restore 3 terminals?"),
+                cx,
+            )
+        });
+        listen(&v, &words, "", cx);
+        let notices = cx.update(|_, cx| {
+            let n = &gpui_kit::component::Theme::global(cx).notification;
+            px(1200.) - n.margins.right - n.width
+        });
+        for part in ["voice-pill", "voice-live-preview"] {
+            let right = cx.debug_bounds(part).unwrap().right();
+            assert!(
+                right <= notices,
+                "{part} ends at {right:?}, over {notices:?}"
+            );
+        }
     }
 
     /// A modifier event of the macOS monitor: the key code and `NSEvent` flags.
