@@ -145,7 +145,13 @@ fn fade(scroll: ScrollHandle, bg: gpui_kit::Hsla, edge: Edge) -> impl IntoElemen
 
 #[cfg(test)]
 mod tests {
-    use super::keep_places;
+    use std::time::Duration;
+
+    use gpui_kit::{
+        AppContext as _, Context, Modifiers, MouseButton, Render, TestAppContext, VisualTestContext,
+    };
+
+    use super::*;
 
     fn run(places: &mut Vec<String>, recent: &[&str], open: Option<&str>) -> String {
         let recent: Vec<String> = recent.iter().map(|s| s.to_string()).collect();
@@ -191,5 +197,74 @@ mod tests {
         run(&mut places, &["a", "b", "c"], None);
         assert_eq!(run(&mut places, &["a", "c"], None), "a c");
         assert_eq!(run(&mut places, &["d", "a", "c"], None), "a c d");
+    }
+
+    struct Bar;
+    impl Render for Bar {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().flex().flex_col().justify_end().child(
+                div()
+                    .h(px(24.))
+                    .flex()
+                    .child(recent_projects(None, window, cx)),
+            )
+        }
+    }
+
+    fn draw(cx: &mut VisualTestContext) {
+        for _ in 0..3 {
+            cx.run_until_parked();
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+    }
+
+    /// Lets the tooltip's delay run out.
+    fn wait(cx: &mut VisualTestContext) {
+        cx.executor().advance_clock(Duration::from_secs(1));
+        draw(cx);
+    }
+
+    /// The path tooltip goes for the right-click menu, whether it was already showing or
+    /// still on its way, and doesn't come to cover the menu.
+    #[gpui_kit::test]
+    fn no_tooltip_stays_over_a_projects_menu(cx: &mut TestAppContext) {
+        gitviber_ui::test_support::config_dir("status-recent-tooltip");
+        cx.update(|cx| {
+            gitviber_ui::init(cx);
+            UiState::update(cx, |s| s.add_recent_project("/w/app"));
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let bar = cx.new(|_| Bar);
+            gpui_kit::base::Root::new(bar, window, cx)
+        });
+        draw(cx);
+        let item = cx.debug_bounds("recent-project-0").unwrap().center();
+        let away = gpui_kit::point(px(600.), px(20.));
+
+        for shown_first in [true, false] {
+            cx.simulate_mouse_move(away, None, Modifiers::default());
+            draw(cx);
+            cx.simulate_mouse_move(item, None, Modifiers::default());
+            draw(cx);
+            if shown_first {
+                wait(cx);
+                assert!(cx.debug_bounds("tooltip").is_some(), "hovering shows it");
+            }
+            cx.simulate_mouse_down(item, MouseButton::Right, Modifiers::default());
+            cx.simulate_mouse_up(item, MouseButton::Right, Modifiers::default());
+            draw(cx);
+            wait(cx);
+            assert!(
+                cx.debug_bounds("menu-item-Open").is_some(),
+                "the menu opens"
+            );
+            assert!(
+                cx.debug_bounds("tooltip").is_none(),
+                "no tooltip over the menu (shown first: {shown_first})"
+            );
+            cx.simulate_keystrokes("escape");
+            draw(cx);
+            assert!(cx.debug_bounds("menu-item-Open").is_none());
+        }
     }
 }

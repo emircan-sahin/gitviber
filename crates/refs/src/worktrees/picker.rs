@@ -585,6 +585,7 @@ impl WorktreePicker {
         };
         div()
             .id(("worktree-row", i))
+            .debug_selector(move || format!("worktree-row-{i}"))
             .flex()
             .items_center()
             .gap_2()
@@ -1030,6 +1031,7 @@ impl Render for WorktreePicker {
                     .on_click(cx.listener(move |this, _, window, cx| f(this, window, cx)))
             };
         div()
+            .debug_selector(|| "worktree-picker".into())
             .key_context("WorktreePicker")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))

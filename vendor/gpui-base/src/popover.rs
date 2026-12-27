@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use gpui::{
     Anchor, AnyElement, App, Context, DismissEvent, ElementId, EventEmitter, FocusHandle,
@@ -69,6 +69,15 @@ impl PopoverState {
         if self.open {
             self.toggle_open(window, cx);
         }
+    }
+
+    /// The popups opened from inside this popover, such as a row's context
+    /// menu or a select's list, that are open now.
+    fn nested_popups(&self, cx: &App) -> Vec<Weak<bool>> {
+        self.deferred_context
+            .as_ref()
+            .map(|context| GlobalState::deferred_popovers_after(context, cx))
+            .unwrap_or_default()
     }
 
     pub fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -377,8 +386,26 @@ impl RenderOnce for Popover {
                 this.on_mouse_down_out({
                     let state = state.clone();
                     move |_, window, cx| {
-                        state.update(cx, |state, cx| state.dismiss(window, cx));
-                        cx.notify(parent_view_id);
+                        let nested = state.read(cx).nested_popups(cx);
+                        if nested.is_empty() {
+                            state.update(cx, |state, cx| state.dismiss(window, cx));
+                            cx.notify(parent_view_id);
+                            return;
+                        }
+                        // A popup opened from inside is drawn outside these
+                        // bounds. A press outside it too closes it during this
+                        // event, one inside it leaves it open and is not a
+                        // press outside the popover. A menu's owner hears of
+                        // that by an event, so look two turns later.
+                        let state = state.clone();
+                        window.defer(cx, move |window, cx| {
+                            window.defer(cx, move |window, cx| {
+                                if nested.iter().all(|popup| popup.strong_count() == 0) {
+                                    state.update(cx, |state, cx| state.dismiss(window, cx));
+                                    cx.notify(parent_view_id);
+                                }
+                            });
+                        });
                     }
                 })
             });

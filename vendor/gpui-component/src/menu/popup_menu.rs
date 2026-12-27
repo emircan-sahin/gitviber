@@ -12,7 +12,7 @@ use gpui::{
     Styled, WeakEntity, Window, anchored, deferred, div, prelude::FluentBuilder, px, rems,
 };
 use gpui::{ClickEvent, Half, Hsla, MouseDownEvent, OwnedMenuItem, Point, Subscription};
-use gpui_base::TestSupportExt as _;
+use gpui_base::{DeferredPopover, GlobalState, TestSupportExt as _};
 
 use std::rc::Rc;
 
@@ -326,6 +326,9 @@ pub struct PopupMenu {
     /// content mask, so the items container's `overflow_y_scroll` clip never
     /// reaches it, while the scroll offset is still baked into its anchor.
     priority: usize,
+    /// GitViber: this menu's entry among the open popups, held by element state
+    /// so that it goes on the first frame the menu isn't drawn.
+    open_popup: Option<WeakEntity<Option<DeferredPopover>>>,
 
     _subscriptions: Vec<Subscription>,
 }
@@ -351,6 +354,7 @@ impl PopupMenu {
             size: Size::default(),
             submenu_anchor: (Anchor::TopLeft, Pixels::ZERO),
             priority: gpui_base::POPUP_PRIORITY,
+            open_popup: None,
             _subscriptions: vec![],
         }
     }
@@ -1078,6 +1082,10 @@ impl PopupMenu {
     /// The submenu is closed together with its parent, same as macOS menus.
     fn dismiss(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
         self.selected_index = None;
+        // GitViber: a popover around this menu looks right after the press.
+        if let Some(open) = &self.open_popup {
+            _ = open.update(cx, |open, _| open.take());
+        }
         cx.emit(DismissEvent);
 
         // Focus back to the previous focused handle, unless the item's click
@@ -1403,6 +1411,8 @@ impl PopupMenu {
                 ))
                 .child(
                     h_flex()
+                        // GitViber: tests find a row by its label.
+                        .debug_selector(|| format!("menu-item-{label}"))
                         .w_full()
                         .gap_3()
                         .items_center()
@@ -1452,6 +1462,7 @@ impl PopupMenu {
                         ))
                         .child(
                             h_flex()
+                                .debug_selector(|| format!("menu-item-{label}"))
                                 .flex_1()
                                 .gap_2()
                                 .items_center()
@@ -1509,6 +1520,16 @@ struct RenderOptions {
 impl Render for PopupMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.update_submenu_menu_anchor(window);
+
+        // GitViber: a press in a menu opened from a popover must not close it,
+        // and tooltips step aside while a menu is open.
+        let open_popup =
+            window.use_keyed_state(("popup-menu-open", cx.entity_id()), cx, |_, _| None);
+        if open_popup.read(cx).is_none() {
+            let token = GlobalState::register_popup_menu(cx);
+            open_popup.update(cx, |open, _| *open = Some(token));
+        }
+        self.open_popup = Some(open_popup.downgrade());
 
         // Submenus attached via the public `item()` + `PopupMenuItem::submenu()`
         // path (from contexts that only have the menu value, e.g. a table

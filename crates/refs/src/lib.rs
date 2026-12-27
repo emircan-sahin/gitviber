@@ -24,6 +24,8 @@ pub mod names;
 pub mod net;
 pub mod ops;
 pub mod points;
+#[cfg(test)]
+mod popover_tests;
 pub mod project_picker;
 pub mod remote_tags;
 pub mod repo;
