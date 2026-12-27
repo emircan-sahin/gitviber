@@ -979,6 +979,10 @@ impl SessionsSidebar {
             .debug_selector(move || format!("session-row-{pane_id}"))
             .group(row_group)
             .pressable(cx)
+            .named(match entry.state {
+                Some(state) => format!("{}, {state}", entry.title),
+                None => entry.title.clone(),
+            })
             .relative()
             .flex()
             .items_center()

@@ -71,6 +71,7 @@ pub(super) fn recent_projects(open: Option<&str>, window: &mut Window, cx: &mut 
             .rounded(px(3.))
             .hover(|s| s.bg(t.hover).text_color(t.foreground))
             .pressable(cx)
+            .named(name.clone())
             .child(tile)
             .child(div().max_w(t.scaled(120.)).truncate().child(name))
             .tooltip(move |window, cx| {

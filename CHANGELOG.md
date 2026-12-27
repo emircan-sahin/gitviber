@@ -34,6 +34,7 @@ on GitHub are its section below.
 
 ### Fixed
 
+- **Screen readers** get a name for project, session and agent rows.
 - **State marks and arrows** grow with the interface size.
 - **Sidebars grow with the interface size**, so text stays readable when zoomed in, and a narrow Sessions list drops the age before the state.
 - **Project tiles** show the same two letters in the rail, menus and status bar, and numbered projects differ (P1, P2).

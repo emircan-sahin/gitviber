@@ -1,7 +1,7 @@
 //! A clickable div that Tab reaches, as the old app's buttons were.
 
-use gpui_kit::{App, BoxShadow, Div, Hsla, InteractiveElement as _, MouseButton, Stateful};
-use gpui_kit::{Styled as _, point, px};
+use gpui_kit::{App, BoxShadow, Div, Hsla, InteractiveElement as _, MouseButton, Role};
+use gpui_kit::{SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, point, px};
 
 use crate::ActiveAppTheme;
 
@@ -10,6 +10,9 @@ pub trait Pressable {
     /// pointer press leaves focus where it was, as WebKit's buttons did; keys that put focus here
     /// ring it.
     fn pressable(self, cx: &App) -> Self;
+
+    /// What a screen reader calls a row that is one button.
+    fn named(self, name: impl Into<SharedString>) -> Self;
 }
 
 impl Pressable for Stateful<Div> {
@@ -19,6 +22,10 @@ impl Pressable for Stateful<Div> {
             .cursor_pointer()
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .focus_visible(move |s| s.shadow(ring))
+    }
+
+    fn named(self, name: impl Into<SharedString>) -> Self {
+        self.role(Role::Button).aria_label(name.into())
     }
 }
 

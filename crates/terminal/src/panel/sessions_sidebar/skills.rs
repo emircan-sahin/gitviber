@@ -754,6 +754,7 @@ impl SessionsSidebar {
                 h_flex()
                     .id(("launch-agent", i))
                     .pressable(cx)
+                    .named(a.name.clone())
                     .flex_1()
                     .min_w_0()
                     .gap_2()

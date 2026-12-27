@@ -9,7 +9,9 @@ use std::time::Duration;
 use gitviber_ui::actions::{project as project_cmds, workbench};
 use gitviber_ui::memory::Live;
 use gitviber_ui::projects::{DropOn, MadeFolder, Line, Place, Section, home_dir, home_relative, project_name};
-use gitviber_ui::widgets::{DraggedProject, Ends, command_kbd, list_step, project_tile};
+use gitviber_ui::widgets::{
+    DraggedProject, Ends, Pressable as _, command_kbd, list_step, project_tile,
+};
 use gitviber_ui::{ActiveAppTheme as _, AppTheme, UiState};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -726,6 +728,7 @@ impl ProjectRail {
                 });
                 let weak = cx.weak_entity();
                 base.cursor_pointer()
+                    .named(name.clone())
                     .child(wash)
                     .child(cell)
                     .children(words)
@@ -795,6 +798,7 @@ impl ProjectRail {
                 let (main, menu_away) = (self.main.clone(), away);
                 let left = path.clone();
                 base.cursor_pointer()
+                    .named(project_name(&path).to_string())
                     .child(wash)
                     .child(cell(tile.into_any_element(), current, &t))
                     .children(words)
