@@ -282,6 +282,19 @@ impl Ptys {
         for (key, value) in crate::shell::clean_env() {
             cmd.env(key, value);
         }
+        // A test's or a snapshot's shell keeps its history and dotfiles in that process's own home.
+        #[cfg(unix)]
+        if let Some(home) = crate::paths::own_root()
+            .and_then(|_| crate::paths::own_home(std::env::var_os("HOME").map(PathBuf::from)))
+        {
+            std::fs::create_dir_all(&home).map_err(|e| e.to_string())?;
+            // With no startup file zsh opens its first-run questions instead of a prompt.
+            let rc = home.join(".zshrc");
+            if !rc.exists() {
+                let _ = std::fs::write(&rc, "");
+            }
+            cmd.env("HOME", home);
+        }
         // `gitviber .` with nothing installed. The integration adds it again after the user's rc
         // files, should one of them set PATH afresh.
         if let Some(bin) = crate::cli::bin_dir() {
@@ -647,6 +660,39 @@ mod tests {
             )
             .unwrap();
         (spawned.id, told, ended)
+    }
+
+    /// Its history and dotfiles would otherwise land in the developer's own home.
+    #[cfg(unix)]
+    #[test]
+    fn a_tests_shell_gets_a_home_of_its_own() {
+        let ptys = Ptys::default();
+        let dir = std::env::temp_dir();
+        let (tx, out) = mpsc::channel();
+        let output = Box::new(move |bytes: &[u8]| tx.send(bytes.to_vec()).is_ok());
+        let spawned = ptys
+            .spawn(
+                &dir,
+                &dir,
+                200,
+                24,
+                640,
+                384,
+                None,
+                output,
+                Box::new(|_| {}),
+            )
+            .unwrap();
+        let writer = ptys.writer(spawned.id).unwrap();
+        super::write(&writer, b"echo \"home:$HOME:\"\n").unwrap();
+        let home = crate::paths::own_root().unwrap().join("home");
+        let wanted = format!("home:{}:", home.display());
+        let mut seen = String::new();
+        while !seen.contains(&wanted) {
+            let bytes = out.recv_timeout(Duration::from_secs(30)).expect(&seen);
+            seen.push_str(&String::from_utf8_lossy(&bytes));
+        }
+        ptys.kill_all();
     }
 
     #[test]

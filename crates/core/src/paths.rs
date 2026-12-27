@@ -182,6 +182,7 @@ mod tests {
             "/tmp/.mount_GitVibAbc123/usr/bin/gitviber",
             "/r/target/debug/gitviber",
             "/r/target/fast/gitviber",
+            "/r/target/fast-quick/gitviber",
             "/home/me/deps/gitviber",
             "/home/me/out/gitviber",
             "/home/me/examples/gitviber",
