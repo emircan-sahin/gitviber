@@ -795,6 +795,7 @@ pub fn theme_from(s: &Settings, t: &AppTheme) -> TerminalTheme {
             true => s.terminal_minimum_contrast.max(STAND_IN_CONTRAST),
             false => s.terminal_minimum_contrast,
         },
+        stands_in,
     }
 }
 
@@ -5527,6 +5528,7 @@ mod tests {
             (p.selection, p.selection_text, p.ansi)
         );
         assert_eq!(term.minimum_contrast, 1.);
+        assert!(!term.stands_in);
         assert!(app.dark);
 
         // Light: the app's colors, as if it were followed, with a floor under the contrast.
@@ -5535,10 +5537,12 @@ mod tests {
         assert_eq!(term.foreground, app.foreground);
         assert_eq!(term.ansi, ansi_colors(app.id.as_str(), false));
         assert_eq!(term.minimum_contrast, 3.);
+        assert!(term.stands_in);
         assert_eq!(colors(true, gruber, 4.5, cx).0.minimum_contrast, 4.5);
         // Following the app was asked for: nothing stands in, so no floor.
         let (followed, _) = colors(true, TerminalColorTheme::App, 1., cx);
         assert_eq!(followed.minimum_contrast, 1.);
+        assert!(!followed.stands_in);
         assert_eq!(followed.background, term.background);
     }
 

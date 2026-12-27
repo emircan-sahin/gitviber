@@ -54,7 +54,7 @@ pub use config::{
     CursorStyle, DEFAULT_FONT_SIZE, FONT_MAX, FONT_MIN, LINE_HEIGHTS, OptionAsMeta,
     SCROLLBACK_LINES, TerminalConfig, TerminalPalette, TerminalTheme, ansi_colors, preset_palette,
 };
-pub use element::{lift_contrast, terminal_bold_weight};
+pub use element::{terminal_bold_weight, text_color};
 pub use find::FindOptions;
 pub use marks::{CommandEnd, end_text, end_title, format_duration, short_command};
 pub use pane::{FindResult, PaneEvent, TerminalPane};
