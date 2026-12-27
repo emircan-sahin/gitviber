@@ -35,7 +35,7 @@ use crate::pane::{FindResult, LinkCtx, PaneEvent, TerminalPane, new_pane};
 use crate::{CloseFind, FindNext, FindPrev, PANEL_CONTEXT};
 use gitviber_ui::actions::{editor, tab, terminal};
 use gitviber_ui::settings::{OptionKey, TerminalCursor};
-use gitviber_ui::widgets::Toggle as _;
+use gitviber_ui::widgets::{OpenTab, Toggle as _, keep_open_tab_whole};
 use gitviber_ui::workspace::{
     PanelContext, PanelSpec, Project, ProjectEvent, Slot, Workspace, WorkspaceEvent,
 };
@@ -193,6 +193,8 @@ type SplitBounds = Rc<RefCell<HashMap<(u64, Vec<usize>), Bounds<Pixels>>>>;
 
 const HEADER_HEIGHT: f32 = 24.;
 const TOOLBAR_HEIGHT: f32 = 36.;
+/// A tab strip narrower than this has no room for more than a tab's icon, name and state.
+const TIGHT_STRIP: f32 = 140.;
 /// A pane's least room as a divider is dragged.
 const MIN_WIDTH: f32 = 160.;
 const MIN_HEIGHT: f32 = 80.;
@@ -267,8 +269,8 @@ pub struct TerminalPanel {
     strip_scroll: ScrollHandle,
     /// Two-finger horizontal trackpad swipe state for switching panes and tabs.
     swipe: swipe::SwipeState,
-    /// The open tab as last drawn: a newly opened one is scrolled into view.
-    strip_shown: Option<u64>,
+    /// Keeps the open tab whole in the strip.
+    strip_open: OpenTab,
     /// Tabs outside the repo's worktrees, read once each time one leaves them: nothing watches
     /// that folder, so a checkout there while it's outside shows on a new tab.
     outside: HashMap<u64, FolderRepo>,
@@ -884,7 +886,7 @@ impl TerminalPanel {
             strip_focus: cx.focus_handle().tab_stop(true),
             strip_scroll: ScrollHandle::new(),
             swipe: swipe::SwipeState::new(),
-            strip_shown: None,
+            strip_open: OpenTab::default(),
             outside: HashMap::new(),
             outside_reads: HashMap::new(),
             own_window: window.window_handle(),
@@ -1621,10 +1623,12 @@ impl TerminalPanel {
         use gitviber_refs::worktrees::WorktreeEvent;
         let (path, run) = match event {
             WorktreeEvent::Created { command: None, .. } => return,
+            // An empty Run field still asks for the terminal: its Enter alone drew a second
+            // prompt.
             WorktreeEvent::Created {
                 path,
                 command: Some(c),
-            } => (path, Some(format!("{c}\r"))),
+            } => (path, (!c.is_empty()).then(|| format!("{c}\r"))),
             WorktreeEvent::OpenTerminal { path } => (path, None),
             WorktreeEvent::ResumeConversation { path } => {
                 return self.ask_conversation(PathBuf::from(path), window, cx);
@@ -2495,6 +2499,7 @@ impl TerminalPanel {
     }
 
     fn activate_group(&mut self, gid: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.strip_open.show_again();
         self.divider = None;
         self.tabs.active = Some(gid);
         self.apply_dims(cx);
@@ -3238,12 +3243,6 @@ impl TerminalPanel {
         self.read_outside(&listed, cx);
         let look = self.strip_look(listed, cx);
         let strip_focused = self.strip_focus.is_focused(window);
-        if active != self.strip_shown {
-            if let Some(at) = set_groups.iter().position(|(g, _)| Some(*g) == active) {
-                self.strip_scroll.scroll_to_item(at);
-            }
-            self.strip_shown = active;
-        }
         let mut tabs = h_flex()
             .id("terminal-tabs")
             .track_focus(&self.strip_focus)
@@ -3369,6 +3368,15 @@ impl TerminalPanel {
             .items_stretch()
             .bg(t.panel)
             .child(tabs)
+            .child(keep_open_tab_whole(
+                &self.strip_scroll,
+                &self.strip_open,
+                set_groups
+                    .iter()
+                    .enumerate()
+                    .find(|(_, (g, _))| Some(*g) == active)
+                    .map(|(at, (g, _))| (at, (*g).into())),
+            ))
             .child(
                 h_flex()
                     .flex_none()
@@ -3622,8 +3630,19 @@ impl TerminalPanel {
             .filter(|other| other.id != gid)
             .map(|other| (other.id, self.group_title(other.id, cx)))
             .collect();
+        // A tab is no wider than the strip, so the open one can be seen whole in it. In a strip
+        // too narrow for all a tab carries, it's down to its icon, name and state.
+        let room = Some(self.strip_scroll.bounds().size.width)
+            .filter(|w| *w > px(0.) && renaming.is_none());
+        let (tight, widest) = {
+            let app = cx.app_theme();
+            (
+                room.is_some_and(|w| w < app.scaled(TIGHT_STRIP)),
+                app.scaled(256.),
+            )
+        };
         // A split's panes by number, each in its agent's look; else the tab's one dot.
-        let dots = if order.len() > 1 {
+        let dots = if order.len() > 1 && !tight {
             let panes: Vec<_> = order
                 .iter()
                 .enumerate()
@@ -3646,7 +3665,7 @@ impl TerminalPanel {
         } else {
             look.map(|l| attention::look_dot(l, cx))
         };
-        let dots = dots.map(|d| div().flex().h_full().items_center().child(d));
+        let dots = dots.map(|d| div().flex().flex_none().h_full().items_center().child(d));
         let weak = cx.entity().downgrade();
         let alone = count == 1;
         let dragged = reorder::DraggedTerminal::new(gid, at, g.panes.len(), title.clone());
@@ -3678,7 +3697,7 @@ impl TerminalPanel {
             .flex()
             .flex_none()
             .h_full()
-            .max_w(cx.app_theme().scaled(256.))
+            .max_w(room.map_or(widest, |w| w.min(widest)))
             .overflow_hidden()
             .items_center()
             .gap_1p5()
@@ -3958,7 +3977,7 @@ impl TerminalPanel {
                     .child(gitviber_ui::widgets::single_line(&title))
                     .into_any_element(),
             })
-            .when_some(aside, |d, b| {
+            .when_some(aside.filter(|_| !tight), |d, b| {
                 d.child(
                     div()
                         .min_w_0()
@@ -3970,32 +3989,35 @@ impl TerminalPanel {
                 )
             })
             .children(dots)
-            .child(
-                div()
-                    .id(("close-tab", gid))
-                    .size(px(20.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .text_color(t.subtle)
-                    .hover(|s| {
-                        s.bg(t.active).text_color(if active {
-                            t.foreground
-                        } else {
-                            t.chrome_foreground
+            .when(!tight, |d| {
+                d.child(
+                    div()
+                        .id(("close-tab", gid))
+                        .flex_none()
+                        .size(px(20.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .text_color(t.subtle)
+                        .hover(|s| {
+                            s.bg(t.active).text_color(if active {
+                                t.foreground
+                            } else {
+                                t.chrome_foreground
+                            })
                         })
-                    })
-                    .when(!active, |d| {
-                        d.invisible().group_hover("terminal-tab", |s| s.visible())
-                    })
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        cx.stop_propagation();
-                        this.close_group(gid, window, cx);
-                    }))
-                    .child(Icon::new(IconName::X).size(px(12.))),
-            )
+                        .when(!active, |d| {
+                            d.invisible().group_hover("terminal-tab", |s| s.visible())
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.close_group(gid, window, cx);
+                        }))
+                        .child(Icon::new(IconName::X).size(px(12.))),
+                )
+            })
             .context_menu(move |menu, window, cx| {
                 let item = |label: &'static str,
                             f: fn(
@@ -4393,7 +4415,13 @@ impl TerminalPanel {
                             div()
                                 .flex_none()
                                 .relative()
-                                .bg(t.foreground.opacity(0.2))
+                                // Nothing is painted behind the line: on a light app a see-through
+                                // one comes out near black.
+                                .bg(if t.light_app {
+                                    t.border
+                                } else {
+                                    t.foreground.opacity(0.2)
+                                })
                                 .when(row, |d| d.w(px(1.)).h_full())
                                 .when(!row, |d| d.h(px(1.)).w_full())
                                 .child(hit),
@@ -5880,6 +5908,43 @@ mod tests {
             panel.read_with(cx, |p, _| p.strip_scroll.offset()),
             scrolled
         );
+        // Whole again after whatever changes the strip's room or the tab's width: here a
+        // narrower panel, a split (a wider tab, and Zoom in the toolbar) and a rename.
+        let whole = |cx: &mut VisualTestContext, after: &str| {
+            draw(cx);
+            let (tab, strip) = shown(cx);
+            assert!(
+                tab.left() >= strip.left() && tab.right() <= strip.right(),
+                "cut after {after}: {tab:?} in {strip:?}"
+            );
+        };
+        // To the strip's far end again, from where the last tab is in sight.
+        cx.simulate_keystrokes("end");
+        draw(cx);
+        cx.simulate_resize(gpui::size(px(300.), px(300.)));
+        whole(cx, "a narrower panel");
+        panel.update_in(cx, |p, window, cx| p.split(Dir::Row, None, window, cx));
+        whole(cx, "a split");
+        panel.update(cx, |p, cx| {
+            let active = p.tabs.active.expect("a tab");
+            let group = p.tabs.groups.iter_mut().find(|g| g.id == active);
+            group.expect("the open tab").name = Some("a much longer name for it".into());
+            cx.notify();
+        });
+        whole(cx, "a rename");
+        // Scrolled away by hand it stays away, until the tab is picked again.
+        panel.update(cx, |p, cx| {
+            p.strip_scroll.set_offset(gpui::point(px(0.), px(0.)));
+            cx.notify();
+        });
+        draw(cx);
+        assert_eq!(
+            panel.read_with(cx, |p, _| p.strip_scroll.offset()),
+            gpui::point(px(0.), px(0.))
+        );
+        let last = panel.read_with(cx, |p, _| p.tabs.active.expect("a tab"));
+        panel.update_in(cx, |p, window, cx| p.activate_group(last, window, cx));
+        whole(cx, "picking the open tab again");
         panel.update(cx, |p, cx| p.close_all(cx));
         cx.update(|window, _| window.remove_window());
         cx.run_until_parked();
@@ -6156,6 +6221,46 @@ mod tests {
         cx.update(|window, _| window.remove_window());
         cx.run_until_parked();
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A new worktree's terminal with nothing to run types nothing: an Enter at its first
+    /// prompt showed the prompt twice.
+    #[gpui::test]
+    fn a_new_worktrees_terminal_types_only_a_command(cx: &mut TestAppContext) {
+        real_shells(cx);
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            gitviber_ui::test_support::install_theme(cx);
+            crate::init(cx);
+        });
+        let core = Arc::new(Core::new(Arc::new(|_| {})));
+        let dir = std::env::temp_dir();
+        let (panel, cx) = cx.add_window_view(|window, cx| {
+            TerminalPanel::new(
+                core.clone(),
+                dir.clone(),
+                TerminalConfig::default(),
+                TerminalTheme::dark(),
+                window,
+                cx,
+            )
+        });
+        let mut typed = |command: &str| {
+            panel.update_in(cx, |p, window, cx| {
+                let made = gitviber_refs::worktrees::WorktreeEvent::Created {
+                    path: dir.to_string_lossy().into_owned(),
+                    command: Some(command.into()),
+                };
+                p.on_worktree(&made, window, cx);
+                let pane = p.active_pane().expect("its terminal");
+                pane.read(cx).run.clone()
+            })
+        };
+        assert_eq!(typed(""), None);
+        assert_eq!(typed("claude").as_deref(), Some("claude\r"));
+        panel.update(cx, |p, cx| p.close_all(cx));
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
     }
 
     /// The panel under a focusable stand-in for the commit box.

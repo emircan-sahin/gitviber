@@ -71,6 +71,9 @@ on GitHub are its section below.
 - **The top bar** fits a small window and a large interface scale: names shorten, then words give way to icons, so no button is pushed out.
 - **Enter in a dialog** now does what its button does (New branch, New worktree, Clone and the other forms), instead of closing the dialog with nothing done.
 - **Splitting, zooming or resizing a terminal** no longer eats the lines above the prompt or leaves pieces of the prompt behind. It works with zsh, fish and bash 4.4 or later, while the shell waits at its prompt.
+- **The open tab** stays whole in the terminal's and the editor's tab strips: after you pick, open, split or rename a tab, restore your terminals or narrow the panel or window. In a very narrow strip a terminal tab is just its icon, name and state.
+- **A browser tab's address box** no longer shrinks to a few letters in a narrow pane. The buttons that don't fit go into a **…** menu.
+- **A new worktree's terminal** no longer shows its prompt twice when there is nothing to run in it.
 - **The terminal toolbar** stays put when you split: the Zoom button appears at its left, so a second click on Split down no longer closes the new pane.
 - **Deleting an issue** from its tab, swapping sides in Compare and following a markdown link to a line of the same file no longer quit GitViber.
 - **Deleting a worktree** now names the files with typing you haven't saved, which would be out of reach without its folder. Clean up leaves such a worktree alone, and renaming its folder takes the typing along.

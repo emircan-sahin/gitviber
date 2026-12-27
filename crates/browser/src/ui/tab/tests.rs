@@ -93,6 +93,33 @@ fn a_tab_opened_on_a_page_gives_it_the_keys(cx: &mut TestAppContext) {
     });
 }
 
+/// The buttons past the address box's 200 px go into the "…" menu; one that's on stays.
+#[gpui::test]
+fn a_narrow_tab_folds_its_buttons_and_keeps_the_address(cx: &mut TestAppContext) {
+    setup(cx);
+    cx.update(gpui_kit::init);
+    let ws = cx.update(|cx| cx.new(Workspace::new));
+    let (host, cx) = cx.add_window_view(|_, _| Host { tab: None });
+    let tab = cx.update(|window, cx| page_tab(&ws, window, cx));
+    show(&host, Some(&tab), cx);
+    let at = |width: f32, cx: &mut VisualTestContext| {
+        cx.simulate_resize(gpui::size(px(width), px(500.)));
+        frame(cx);
+        frame(cx);
+        let address = cx.debug_bounds("address").expect("the address box");
+        (address.size.width, cx.debug_bounds("tool-more").is_some())
+    };
+    let (address, more) = at(900., cx);
+    assert!(address > px(200.) && !more, "all fit: {address:?}");
+    let (address, more) = at(360., cx);
+    assert!(address >= px(200.) && more, "{address:?}");
+    assert!(cx.debug_bounds("tool-device").is_none(), "folded away");
+    cx.update(|window, cx| tab.update(cx, |t, cx| t.toggle_device(window, cx)));
+    let (address, _) = at(360., cx);
+    assert!(address >= px(200.), "{address:?}");
+    assert!(cx.debug_bounds("tool-device").is_some(), "on, so in sight");
+}
+
 /// A page area with GPUI's focus, in its tab under the app's root, as a browser tab draws it.
 struct Keys {
     page: FocusHandle,

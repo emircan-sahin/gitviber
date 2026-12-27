@@ -241,6 +241,9 @@ reading.
 - Toggling the left or right sidebar (`⌘B` / `⌥⌘B`) while the terminal is maximized opens the
   sidebar beside the full-height terminal; focusing the code view or opening a file or diff tab
   exits maximize.
+- The open tab stays whole in the strip when you pick, open, split or rename a tab or the panel
+  changes width; a strip you scrolled by hand stays until then. In a very narrow one a terminal tab
+  is just its icon, name and state.
 - In the terminal, `⌃⌘T` puts focus on the tab strip: `←` / `→` switch tabs, `⌥←` / `⌥→` move
   one, `⌘W` closes it, `↵` or `⌘R` renames it, and `Space`, `Esc` or `⌃⌘T` again goes back to the
   pane. Two-finger horizontal trackpad swipe over the terminal body steps across horizontal split
@@ -363,6 +366,8 @@ browser).
 ### Tabs
 
 - The ports button beside the address lists every port your worktree's terminals serve.
+- In a narrow pane the address box keeps its room: the buttons that don't fit go into a **…** menu
+  under their names, and one that is on, such as device mode, stays in sight.
 - Each tab is a page of its own, with `⌘F` to find in it, `⌘=` / `⌘−` to zoom it, a switch to show
   it light or dark whatever the app is, and the Web Inspector on `⌥⌘I`.
 - A page out of sight closes after a while to give its memory back, and loads again when you look,

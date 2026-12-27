@@ -199,6 +199,225 @@ fn session_items(
     )
 }
 
+/// The saved sessions menu, read as it opens and filled in once known.
+fn sessions_menu_items(
+    menu: PopupMenu,
+    tab: &WeakEntity<BrowserTab>,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let read_from = tab.clone();
+    cx.spawn_in(window, async move |menu, cx| {
+        let Ok(read) = read_from.update(cx, |tab, cx| tab.read_sessions(cx)) else {
+            return;
+        };
+        let list = read.await;
+        let _ = menu.update_in(cx, |menu, window, cx| {
+            menu.rebuild(window, cx, |menu, window, cx| {
+                session_items(menu, &read_from, Some(&list), window, cx)
+            })
+        });
+    })
+    .detach();
+    session_items(menu, tab, None, window, cx)
+}
+
+/// The ports menu, read as it opens and filled in once known: a dev server just started is
+/// found.
+fn ports_menu_items(
+    menu: PopupMenu,
+    tab: &WeakEntity<BrowserTab>,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let read_from = tab.clone();
+    cx.spawn_in(window, async move |menu, cx| {
+        let Ok(read) = read_from.update_in(cx, |tab, window, cx| tab.read_ports(window, cx)) else {
+            return;
+        };
+        let ports = read.await;
+        let _ = menu.update_in(cx, |menu, window, cx| {
+            menu.rebuild(window, cx, |menu, _, _| {
+                port_items(menu, &read_from, Some(&ports))
+            })
+        });
+    })
+    .detach();
+    port_items(menu, tab, None)
+}
+
+/// Where the tab can go: a split, the main area, a window of its own.
+fn layout_items(
+    menu: PopupMenu,
+    workspace: &WeakEntity<Workspace>,
+    key: &SharedString,
+    in_secondary: bool,
+) -> PopupMenu {
+    let (ws_r, ws_b, ws_m) = (workspace.clone(), workspace.clone(), workspace.clone());
+    let (k_r, k_b, k_m) = (key.clone(), key.clone(), key.clone());
+    menu.label("Dock & Split")
+        .item(
+            PopupMenuItem::new("Split Right")
+                .icon(IconName::Columns2)
+                .on_click(move |_, window, cx| {
+                    let _ = ws_r.update(cx, |ws, cx| {
+                        ws.move_tab_to_secondary(
+                            &k_r,
+                            Some(gitviber_ui::state::SplitAxis::Right),
+                            window,
+                            cx,
+                        );
+                    });
+                }),
+        )
+        .item(
+            PopupMenuItem::new("Split Down")
+                .icon(IconName::Rows2)
+                .on_click(move |_, window, cx| {
+                    let _ = ws_b.update(cx, |ws, cx| {
+                        ws.move_tab_to_secondary(
+                            &k_b,
+                            Some(gitviber_ui::state::SplitAxis::Bottom),
+                            window,
+                            cx,
+                        );
+                    });
+                }),
+        )
+        .when(in_secondary, |m| {
+            m.item(
+                PopupMenuItem::new("Move to Main Area")
+                    .icon(IconName::ArrowLeft)
+                    .on_click(move |_, window, cx| {
+                        let _ = ws_m.update(cx, |ws, cx| {
+                            ws.move_tab_to_primary(&k_m, window, cx);
+                        });
+                    }),
+            )
+        })
+        .separator()
+        .item(
+            PopupMenuItem::new("Pop Out to Window")
+                .icon(IconName::SquareArrowOutUpRight)
+                .on_click(|_, window, cx| {
+                    window.dispatch_action(Box::new(gitviber_ui::actions::tab::PopOut), cx);
+                }),
+        )
+}
+
+/// The least the address box keeps: the tool buttons past its room fold into the "…" menu.
+pub(super) const ADDRESS_MIN: f32 = 200.;
+
+/// A tool button of the address row, and what its entry in the "…" menu is called.
+#[derive(Clone, Copy, PartialEq)]
+enum Tool {
+    Reader,
+    ReaderText,
+    Pick,
+    Console,
+    Zoom,
+    Scheme,
+    Device,
+    Sessions,
+    Ports,
+    Layout,
+    External,
+}
+
+struct ToolButton {
+    tool: Tool,
+    name: SharedString,
+    icon: IconName,
+    /// Stays in sight however narrow the row is.
+    on: bool,
+    width: Pixels,
+    button: AnyElement,
+}
+
+/// Which of `tools` (width, on) go into the menu for the row to fit in `room`: the last first,
+/// none that's on. `more` is the menu button's own width.
+pub(super) fn folded(tools: &[(Pixels, bool)], room: Pixels, more: Pixels) -> Vec<bool> {
+    let mut out = vec![false; tools.len()];
+    let mut used = tools.iter().fold(px(0.), |sum, (width, _)| sum + *width);
+    if used <= room {
+        return out;
+    }
+    used += more;
+    for (i, (width, on)) in tools.iter().enumerate().rev() {
+        if used <= room {
+            break;
+        }
+        if !on {
+            out[i] = true;
+            used -= *width;
+        }
+    }
+    out
+}
+
+/// The "…" menu: the folded buttons by name, in the row's order.
+fn more_items(
+    mut menu: PopupMenu,
+    tools: &[(Tool, SharedString, IconName)],
+    tab: &WeakEntity<BrowserTab>,
+    layout: Option<(WeakEntity<Workspace>, SharedString, bool)>,
+    can_open: bool,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    for (tool, name, icon) in tools {
+        let (tool, tab) = (*tool, tab.clone());
+        let item = |act: fn(&mut BrowserTab, &mut Window, &mut Context<BrowserTab>)| {
+            let tab = tab.clone();
+            PopupMenuItem::new(name.clone())
+                .icon(*icon)
+                .on_click(move |_, window, cx| {
+                    let _ = tab.update(cx, |this, cx| act(this, window, cx));
+                })
+        };
+        let icon_shown = Some(Icon::new(*icon));
+        menu = match tool {
+            Tool::Reader => menu.item(item(|this, window, cx| this.toggle_reader(window, cx))),
+            Tool::Pick => menu.item(item(|this, window, cx| this.set_picking(true, window, cx))),
+            Tool::Console => menu.item(item(|this, _, cx| this.toggle_console(cx))),
+            Tool::Zoom => menu.item(item(|this, window, cx| this.zoom_by(0, window, cx))),
+            Tool::Scheme => menu.item(item(|this, window, cx| this.cycle_scheme(window, cx))),
+            Tool::Device => menu.item(item(|this, window, cx| this.toggle_device(window, cx))),
+            Tool::External => menu
+                .item(item(|this, window, cx| this.open_outside(window, cx)).disabled(!can_open)),
+            Tool::ReaderText => {
+                menu.submenu_with_icon(icon_shown, name.clone(), window, cx, move |sub, _, cx| {
+                    reader_text_items(sub, &tab, cx)
+                })
+            }
+            Tool::Sessions => menu.submenu_with_icon(
+                icon_shown,
+                name.clone(),
+                window,
+                cx,
+                move |sub, window, cx| sessions_menu_items(sub, &tab, window, cx),
+            ),
+            Tool::Ports => menu.submenu_with_icon(
+                icon_shown,
+                name.clone(),
+                window,
+                cx,
+                move |sub, window, cx| ports_menu_items(sub, &tab, window, cx),
+            ),
+            Tool::Layout => {
+                let layout = layout.clone();
+                menu.submenu_with_icon(icon_shown, name.clone(), window, cx, move |sub, _, _| {
+                    match &layout {
+                        Some((ws, key, in_secondary)) => layout_items(sub, ws, key, *in_secondary),
+                        None => sub,
+                    }
+                })
+            }
+        };
+    }
+    menu
+}
+
 /// The ports menu: what this worktree's terminals serve, or that it's being read (None).
 fn port_items(
     mut menu: PopupMenu,
@@ -489,42 +708,10 @@ impl BrowserTab {
             IconName::Lock,
             "Saved sessions (encrypted) & cookie import",
         )
-        .dropdown_menu(move |menu, window, cx| {
-            let tab = weak.clone();
-            cx.spawn_in(window, async move |menu, cx| {
-                let Ok(read) = tab.update(cx, |tab, cx| tab.read_sessions(cx)) else {
-                    return;
-                };
-                let list = read.await;
-                let _ = menu.update_in(cx, |menu, window, cx| {
-                    menu.rebuild(window, cx, |menu, window, cx| {
-                        session_items(menu, &tab, Some(&list), window, cx)
-                    })
-                });
-            })
-            .detach();
-            session_items(menu, &weak, None, window, cx)
-        });
+        .dropdown_menu(move |menu, window, cx| sessions_menu_items(menu, &weak, window, cx));
         let weak = cx.weak_entity();
         let ports_menu = icon_button("ports", IconName::Network, "Ports the terminals serve")
-            .dropdown_menu(move |menu, window, cx| {
-                // Read as it opens, filled in once known: a dev server just started is found.
-                let tab = weak.clone();
-                cx.spawn_in(window, async move |menu, cx| {
-                    let Ok(read) = tab.update_in(cx, |tab, window, cx| tab.read_ports(window, cx))
-                    else {
-                        return;
-                    };
-                    let ports = read.await;
-                    let _ = menu.update_in(cx, |menu, window, cx| {
-                        menu.rebuild(window, cx, |menu, _, _| {
-                            port_items(menu, &tab, Some(&ports))
-                        })
-                    });
-                })
-                .detach();
-                port_items(menu, &weak, None)
-            });
+            .dropdown_menu(move |menu, window, cx| ports_menu_items(menu, &weak, window, cx));
         let console = capture.then(|| {
             let count = if errors > 0 { errors } else { warnings };
             let (icon, tip) = if errors > 0 {
@@ -591,15 +778,247 @@ impl BrowserTab {
                 .dropdown_menu(move |menu, _, cx| reader_text_items(menu, &weak, cx))
         });
         let width = relative(progress.max(0.05) as f32);
+
+        // The tool buttons, in the row's order.
+        let rem = window.rem_size();
+        let gap = px(2.);
+        let square = gpui::rems(1.5).to_pixels(rem) + gap;
+        // A button with a label beside or instead of its icon, by the label's length.
+        let labelled = |chars: usize| gpui::rems(1.75 + 0.5 * chars as f32).to_pixels(rem) + gap;
+        let mut tools = Vec::new();
+        let mut add = |tool, name: &str, icon, on, width, button: AnyElement| {
+            tools.push(ToolButton {
+                tool,
+                name: name.to_string().into(),
+                icon,
+                on,
+                width,
+                button,
+            });
+        };
+        if let Some(button) = reader {
+            let on = reader_next(state.as_ref(), false) == Some(false);
+            let button = button.into_any_element();
+            add(
+                Tool::Reader,
+                "Reader mode",
+                IconName::BookOpenText,
+                on,
+                square,
+                button,
+            );
+        }
+        if let Some(button) = reader_text {
+            let button = button.into_any_element();
+            add(
+                Tool::ReaderText,
+                "Reader text",
+                IconName::ALargeSmall,
+                false,
+                square,
+                button,
+            );
+        }
+        let pick = icon_button(
+            "pick",
+            IconName::Crosshair,
+            if self.picking {
+                "Stop picking"
+            } else {
+                "Pick an element for the agent"
+            },
+        )
+        .tooltip_key_binding(if self.picking {
+            chord_kbd("escape")
+        } else {
+            command_kbd("browser.pick", cx)
+        })
+        .selected(self.picking)
+        .on_click(cx.listener(|this, _, window, cx| {
+            let on = !this.picking;
+            this.set_picking(on, window, cx)
+        }));
+        let on = self.picking;
+        add(
+            Tool::Pick,
+            "Pick an element for the agent",
+            IconName::Crosshair,
+            on,
+            square,
+            pick.into_any_element(),
+        );
+        if let Some(button) = console {
+            let count = if errors > 0 { errors } else { warnings };
+            let (icon, name) = match (errors, warnings) {
+                (0, 0) => (IconName::TriangleAlert, "The page's console".to_string()),
+                (0, _) => (
+                    IconName::TriangleAlert,
+                    format!("Console: {warnings} warnings"),
+                ),
+                _ => (IconName::CircleX, format!("Console: {errors} errors")),
+            };
+            let width = match count {
+                0 => square,
+                n => labelled(n.min(100).to_string().len()),
+            };
+            let open = self.console_open;
+            add(
+                Tool::Console,
+                &name,
+                icon,
+                open,
+                width,
+                button.into_any_element(),
+            );
+        }
+        // Shown only while the page isn't at its actual size.
+        if let Some(button) = zoom {
+            let width = labelled(devices::zoom_label(self.saved.zoom).len());
+            let button = button.into_any_element();
+            add(
+                Tool::Zoom,
+                "Actual Size",
+                IconName::ZoomIn,
+                true,
+                width,
+                button,
+            );
+        }
+        // WPE shows every page light or dark at once, as the app is: no tab of its own.
+        if !cfg!(target_os = "linux") {
+            let set = self.saved.scheme.is_some();
+            let button = icon_button("scheme", scheme.0, scheme.1)
+                .selected(set)
+                .on_click(cx.listener(|this, _, window, cx| this.cycle_scheme(window, cx)))
+                .into_any_element();
+            // In the menu only while unset, where a pick makes the page light.
+            add(
+                Tool::Scheme,
+                "Show page light",
+                scheme.0,
+                set,
+                square,
+                button,
+            );
+        }
+        let device = self.saved.device.is_some();
+        let button = icon_button(
+            "device",
+            IconName::TabletSmartphone,
+            if device {
+                "Leave device mode"
+            } else {
+                "Device mode"
+            },
+        )
+        .tooltip_key_binding(command_kbd("browser.toggleDevice", cx))
+        .selected(device)
+        .debug_selector(|| "tool-device".into())
+        .on_click(cx.listener(|this, _, window, cx| this.toggle_device(window, cx)))
+        .into_any_element();
+        add(
+            Tool::Device,
+            "Device mode",
+            IconName::TabletSmartphone,
+            device,
+            square,
+            button,
+        );
+        add(
+            Tool::Sessions,
+            "Saved sessions & cookie import",
+            IconName::Lock,
+            false,
+            square,
+            sessions_menu.into_any_element(),
+        );
+        add(
+            Tool::Ports,
+            "Ports the terminals serve",
+            IconName::Network,
+            false,
+            square,
+            ports_menu.into_any_element(),
+        );
+        let layout = self.docked_workspace(window, cx).map(|ws| {
+            let key: SharedString = self.key().into();
+            let in_secondary = ws.read(cx).secondary_tabs().get(&key).is_some();
+            (ws.downgrade(), key, in_secondary)
+        });
+        if let Some((ws, key, in_secondary)) = layout.clone() {
+            let button = icon_button("browser-layout", IconName::Columns2, "Move browser tab")
+                .dropdown_menu(move |menu, _, _| layout_items(menu, &ws, &key, in_secondary))
+                .into_any_element();
+            add(
+                Tool::Layout,
+                "Move browser tab",
+                IconName::Columns2,
+                false,
+                square,
+                button,
+            );
+        }
+        let can_open = current != BLANK;
+        let button = icon_button("external", IconName::ExternalLink, "Open in Browser")
+            .disabled(!can_open)
+            .on_click(cx.listener(|this, _, window, cx| this.open_outside(window, cx)))
+            .into_any_element();
+        add(
+            Tool::External,
+            "Open in Browser",
+            IconName::ExternalLink,
+            false,
+            square,
+            button,
+        );
+
+        // What the tools can have: the row less its padding, back, forward, reload, the address
+        // box with its margins and the warnings beside it.
+        let mut room = self.bar_width - px(12.) - square * 3. - px(ADDRESS_MIN) - px(8.);
+        if self.invalid {
+            room -= gpui::rems(5.75).to_pixels(rem) + gap;
+        }
+        if insecure {
+            room -= px(22.) + gap;
+        }
+        // Not measured yet: everything, until the row's width is known.
+        let folded = if self.bar_width > px(0.) {
+            let widths: Vec<(Pixels, bool)> = tools.iter().map(|t| (t.width, t.on)).collect();
+            folded(&widths, room, square)
+        } else {
+            vec![false; tools.len()]
+        };
+        let mut shown = Vec::new();
+        let mut in_menu = Vec::new();
+        for (tool, fold) in tools.into_iter().zip(folded) {
+            if fold {
+                in_menu.push((tool.tool, tool.name, tool.icon));
+            } else {
+                shown.push(tool.button);
+            }
+        }
+        let more = (!in_menu.is_empty()).then(|| {
+            let tab = cx.weak_entity();
+            icon_button("more", IconName::Ellipsis, "More")
+                .debug_selector(|| "tool-more".into())
+                .dropdown_menu(move |menu, window, cx| {
+                    more_items(menu, &in_menu, &tab, layout.clone(), can_open, window, cx)
+                })
+        });
         h_flex()
             .relative()
             .h(t.scaled(34.))
             .overflow_hidden()
             .flex_none()
             .px(px(6.))
-            .gap(px(2.))
+            .gap(gap)
             .border_b_1()
             .border_color(t.border)
+            .child(gitviber_ui::widgets::watch_width(
+                cx.weak_entity(),
+                self.bar_width,
+                |this: &mut BrowserTab, width, _| this.bar_width = width,
+            ))
             .child(
                 icon_button("back", IconName::ArrowLeft, "Back")
                     .disabled(!can_back)
@@ -613,6 +1032,7 @@ impl BrowserTab {
             .child(reload)
             .child(
                 div()
+                    .debug_selector(|| "address".into())
                     .flex_1()
                     .min_w_0()
                     .mx(px(4.))
@@ -653,136 +1073,8 @@ impl BrowserTab {
                         }),
                 )
             })
-            .children(reader)
-            .children(reader_text)
-            .child(
-                icon_button(
-                    "pick",
-                    IconName::Crosshair,
-                    if self.picking {
-                        "Stop picking"
-                    } else {
-                        "Pick an element for the agent"
-                    },
-                )
-                .tooltip_key_binding(if self.picking {
-                    chord_kbd("escape")
-                } else {
-                    command_kbd("browser.pick", cx)
-                })
-                .selected(self.picking)
-                .on_click(cx.listener(|this, _, window, cx| {
-                    let on = !this.picking;
-                    this.set_picking(on, window, cx)
-                })),
-            )
-            .children(console)
-            .children(zoom)
-            // WPE shows every page light or dark at once, as the app is: no tab of its own.
-            .when(!cfg!(target_os = "linux"), |bar| {
-                bar.child(
-                    icon_button("scheme", scheme.0, scheme.1)
-                        .selected(self.saved.scheme.is_some())
-                        .on_click(cx.listener(|this, _, window, cx| this.cycle_scheme(window, cx))),
-                )
-            })
-            .child(
-                icon_button(
-                    "device",
-                    IconName::TabletSmartphone,
-                    if self.saved.device.is_some() {
-                        "Leave device mode"
-                    } else {
-                        "Device mode"
-                    },
-                )
-                .tooltip_key_binding(command_kbd("browser.toggleDevice", cx))
-                .selected(self.saved.device.is_some())
-                .on_click(cx.listener(|this, _, window, cx| this.toggle_device(window, cx))),
-            )
-            .child(sessions_menu)
-            .child(ports_menu)
-            .when_some(self.docked_workspace(window, cx), |bar, ws| {
-                let key: SharedString = self.key().into();
-                let in_secondary = ws.read(cx).secondary_tabs().get(&key).is_some();
-                let ws_weak = ws.downgrade();
-                bar.child(
-                    icon_button("browser-layout", IconName::Columns2, "Move browser tab")
-                        .dropdown_menu(move |menu, _, _| {
-                            let ws_r = ws_weak.clone();
-                            let ws_b = ws_weak.clone();
-                            let ws_m = ws_weak.clone();
-                            let k_r = key.clone();
-                            let k_b = key.clone();
-                            let k_m = key.clone();
-                            menu.label("Dock & Split")
-                                .item(
-                                    PopupMenuItem::new("Split Right")
-                                        .icon(IconName::Columns2)
-                                        .on_click(move |_, window, cx| {
-                                            let _ = ws_r.update(cx, |ws, cx| {
-                                                ws.move_tab_to_secondary(
-                                                    &k_r,
-                                                    Some(gitviber_ui::state::SplitAxis::Right),
-                                                    window,
-                                                    cx,
-                                                );
-                                            });
-                                        }),
-                                )
-                                .item(
-                                    PopupMenuItem::new("Split Down")
-                                        .icon(IconName::Rows2)
-                                        .on_click(move |_, window, cx| {
-                                            let _ = ws_b.update(cx, |ws, cx| {
-                                                ws.move_tab_to_secondary(
-                                                    &k_b,
-                                                    Some(gitviber_ui::state::SplitAxis::Bottom),
-                                                    window,
-                                                    cx,
-                                                );
-                                            });
-                                        }),
-                                )
-                                .when(in_secondary, |m| {
-                                    m.item(
-                                        PopupMenuItem::new("Move to Main Area")
-                                            .icon(IconName::ArrowLeft)
-                                            .on_click(move |_, window, cx| {
-                                                let _ = ws_m.update(cx, |ws, cx| {
-                                                    ws.move_tab_to_primary(&k_m, window, cx);
-                                                });
-                                            }),
-                                    )
-                                })
-                                .separator()
-                                .item(
-                                    PopupMenuItem::new("Pop Out to Window")
-                                        .icon(IconName::SquareArrowOutUpRight)
-                                        .on_click(|_, window, cx| {
-                                            window.dispatch_action(
-                                                Box::new(gitviber_ui::actions::tab::PopOut),
-                                                cx,
-                                            );
-                                        }),
-                                )
-                        }),
-                )
-            })
-            .child(
-                icon_button("external", IconName::ExternalLink, "Open in Browser")
-                    .disabled(current == BLANK)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let url = this.current_url(cx);
-                        if let Err(e) = gitviber_core::launch::open_url(&url) {
-                            this.toast(
-                                Toast::error(e).title("Could not open the link"),
-                                window,
-                                cx,
-                            );
-                        }
-                    })),
-            )
+            .children(shown)
+            .children(more)
             .when(loading, |bar| {
                 bar.child(
                     div()
@@ -795,6 +1087,14 @@ impl BrowserTab {
                 )
             })
             .into_any_element()
+    }
+
+    /// The page in the system's browser.
+    fn open_outside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let url = self.current_url(cx);
+        if let Err(e) = gitviber_core::launch::open_url(&url) {
+            self.toast(Toast::error(e).title("Could not open the link"), window, cx);
+        }
     }
 
     fn handoff_bar(&self, t: &AppTheme, cx: &mut Context<Self>) -> Option<AnyElement> {

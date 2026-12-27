@@ -851,6 +851,7 @@ impl TerminalPanel {
             g.zoomed = g.panes.len() > 1;
         }
         self.focus_pane(id, cx);
+        self.strip_open.show_again();
         self.focus_active(window, cx);
         cx.notify();
     }
