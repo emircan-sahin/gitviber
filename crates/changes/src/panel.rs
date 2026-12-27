@@ -1766,7 +1766,7 @@ impl ChangesPanel {
             let done = Toast::success(text)
                 .title("Stash dropped")
                 .of_project()
-                .action("Undo", move |_, cx| {
+                .undo(move |_, cx| {
                     let (sha, message) = (keep.clone(), message.clone());
                     undo.update(cx, |this, cx| {
                         if crate::core(cx).repo().ok() != repo {
@@ -5432,6 +5432,7 @@ mod tests {
             .iter()
             .find(|t| t.title.as_deref() == Some("Stash dropped"))
             .expect("a toast for the drop");
+        assert!(dropped.autohides());
         let undo = dropped.action.clone().expect("Undo");
         assert_eq!(undo.label, "Undo");
         cx.update(|window, cx| (undo.run)(window, cx));
@@ -5709,6 +5710,7 @@ mod tests {
             Some("Undo".into()),
             "the commit's toast takes it back"
         );
+        assert!(done.is_some_and(|t| t.autohides()), "and goes by itself");
 
         // Another worktree came in while the next one ran (a path past the guard): its box and
         // draft stay, the commit's draft goes, and nothing is pushed.
@@ -5940,6 +5942,7 @@ mod tests {
             .find(|t| t.title.as_deref() == Some("Discarded a.txt"))
             .expect("a done toast");
         assert_eq!(done.message.as_ref(), "The old version is in the Trash.");
+        assert!(done.autohides());
         assert_eq!(
             done.action.as_ref().map(|a| a.label.clone()),
             Some("Undo".into())
@@ -5990,6 +5993,7 @@ mod tests {
             .iter()
             .find(|t| t.title.as_deref() == Some("Discarded lines of a.txt"))
             .expect("a toast for the discard");
+        assert!(done.autohides());
         let undo = done.action.clone().expect("Undo");
         assert_eq!(undo.label, "Undo");
         cx.update(|window, cx| (undo.run)(window, cx));

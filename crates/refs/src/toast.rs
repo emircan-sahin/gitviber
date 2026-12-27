@@ -5,7 +5,7 @@
 use std::rc::Rc;
 
 use gitviber_ui::keymap::{git, requests, view};
-use gitviber_ui::workspace::{Toast, bound_to_project};
+use gitviber_ui::workspace::{Toast, UNDO_FOR, bound_to_project};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{Sizable as _, WindowExt as _};
@@ -104,6 +104,7 @@ impl Note {
             Kind::Error => Notification::error(message),
         }
         .title(self.title);
+        let undo = self.action.as_ref().is_some_and(|a| a.label == "Undo");
         let note = match self.action {
             None => note,
             Some(a) => note.action(move |_, _, cx| {
@@ -142,6 +143,11 @@ impl Note {
         // their button (Retry, Remove lock) is the way forward. The rest go, buttons and all: an
         // Undo is on ⌘Z too, and a "not run" fix is in the top bar.
         let note = note.autohide(self.kind != Kind::Error);
+        let note = if self.kind != Kind::Error && undo {
+            note.hide_after(UNDO_FOR)
+        } else {
+            note
+        };
         let note = if self.of_project {
             bound_to_project(note)
         } else {
