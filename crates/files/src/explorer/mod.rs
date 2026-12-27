@@ -1292,7 +1292,7 @@ impl ExplorerPanel {
                     let mut toast = discarded(&what, paths.len() > 1);
                     if let Some(id) = entry {
                         let ws = this.workspace.clone();
-                        toast = toast.action("Undo", move |_, cx| {
+                        toast = toast.of_project().action("Undo", move |_, cx| {
                             let (core, ws, what) = (undo_core.clone(), ws.clone(), what.clone());
                             cx.spawn(async move |cx| {
                                 let undone = cx

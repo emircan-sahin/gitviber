@@ -29,6 +29,7 @@ on GitHub are its section below.
 
 ### Fixed
 
+- **A notice with an Undo or another action for one project**, such as "Committed · Undo", goes when you open another project or worktree.
 - **Notices** always show their close button. The one about the new keyboard shortcuts goes by itself after 20 seconds and doesn't come back.
 - **Naming a project folder** replaces "New Folder" as you type, and Escape unmakes a folder just created.
 - **Right-click menus in the worktree, branch and project lists** work all over: an item past the list's edge no longer closes the list without running.

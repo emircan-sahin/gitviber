@@ -5,7 +5,7 @@
 use std::rc::Rc;
 
 use gitviber_ui::keymap::{git, requests, view};
-use gitviber_ui::workspace::Toast;
+use gitviber_ui::workspace::{Toast, bound_to_project};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{Sizable as _, WindowExt as _};
@@ -51,6 +51,8 @@ pub struct Note {
     pub action: Option<Action>,
     /// A second way out, smaller, under the detail.
     pub also: Option<Action>,
+    /// Its buttons act on the open project (`Toast::of_project`).
+    pub of_project: bool,
 }
 
 impl Note {
@@ -61,6 +63,7 @@ impl Note {
             detail: None,
             action: None,
             also: None,
+            of_project: false,
         }
     }
     pub fn info(title: impl Into<SharedString>) -> Self {
@@ -139,6 +142,11 @@ impl Note {
         // their button (Retry, Remove lock) is the way forward. The rest go, buttons and all: an
         // Undo is on ⌘Z too, and a "not run" fix is in the top bar.
         let note = note.autohide(self.kind != Kind::Error);
+        let note = if self.of_project {
+            bound_to_project(note)
+        } else {
+            note
+        };
         window.push_notification(note, cx);
     }
 

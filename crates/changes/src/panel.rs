@@ -1765,6 +1765,7 @@ impl ChangesPanel {
             // Its commit is still there: storing it again brings the stash back, on top.
             let done = Toast::success(text)
                 .title("Stash dropped")
+                .of_project()
                 .action("Undo", move |_, cx| {
                     let (sha, message) = (keep.clone(), message.clone());
                     undo.update(cx, |this, cx| {

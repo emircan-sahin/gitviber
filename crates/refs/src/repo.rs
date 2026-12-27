@@ -22,7 +22,7 @@ use gpui_kit::{
 
 use crate::names::Branch;
 use crate::net::{NetActivity, NetOp};
-use crate::toast::{Action, Fixes, Note, git_failed};
+use crate::toast::{Action, Fixes, Kind, Note, git_failed};
 
 #[derive(Default)]
 struct States(HashMap<EntityId, WeakEntity<RepoState>>);
@@ -268,7 +268,10 @@ impl RepoState {
         })
     }
 
-    pub(crate) fn guarded(&self, note: Note, cx: &Context<Self>) -> Note {
+    pub(crate) fn guarded(&self, mut note: Note, cx: &Context<Self>) -> Note {
+        // An error stays through a switch: git's words are still to be read.
+        note.of_project =
+            note.kind != Kind::Error && (note.action.is_some() || note.also.is_some());
         let action = note.action.clone().map(|a| self.guard(a, cx));
         let also = note.also.clone().map(|a| self.guard(a, cx));
         note.action(action).also(also)

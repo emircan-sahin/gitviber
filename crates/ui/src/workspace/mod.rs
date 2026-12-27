@@ -45,7 +45,8 @@ pub use selection::{
 };
 pub use tabs::{ClosedTab, Opened, TabEntry, TabGroup, Tabs};
 pub use toast::{
-    Toast, ToastAction, ToastClosed, ToastKind, ToastRun, escape_html, selectable_text,
+    Toast, ToastAction, ToastClosed, ToastKind, ToastRun, bound_to_project, escape_html,
+    selectable_text,
 };
 pub use viewed::ViewedMarks;
 
@@ -332,6 +333,7 @@ impl Workspace {
             return;
         }
         self.drop_project(cx);
+        toast::drop_project_notices(window, cx);
         let project = cx.new(|cx| Project::new(root, cx));
         self.loading_seen = project.read(cx).is_loading();
         self._project_events = vec![
@@ -375,7 +377,7 @@ impl Workspace {
         &mut self,
         _: &Entity<Project>,
         event: &ProjectEvent,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match event {
@@ -387,6 +389,7 @@ impl Workspace {
                     .unwrap_or_else(|| from.to_string_lossy().into_owned());
                 self.save_snapshot_as(&from, cx);
                 self.clear_tabs();
+                toast::drop_project_notices(window, cx);
                 let to = to.to_string_lossy().into_owned();
                 let snapshot = UiState::get(cx).workspace(&to).cloned().unwrap_or_default();
                 self.restore(snapshot, cx);
@@ -617,6 +620,8 @@ impl Workspace {
             return;
         }
         self.drop_project(cx);
+        // Queued ones; those already up refuse their button.
+        self.toasts.retain(|t| !t.of_project);
         cx.emit(WorkspaceEvent::ProjectChanged);
         cx.notify();
     }
