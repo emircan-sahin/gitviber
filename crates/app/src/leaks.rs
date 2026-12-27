@@ -64,6 +64,16 @@ fn dialogs_windows_and_the_overlay_give_their_entities_back(cx: &mut TestAppCont
         drop(view);
         let _ = any.update(cx, |_, window, _| window.remove_window());
         cx.run_until_parked();
+        // The project rail, drawn, then its window closed.
+        let rail: AnyWindowHandle = cx
+            .add_window(|window, cx| {
+                let rail = cx.new(|cx| crate::projects::ProjectRail::new(window, cx));
+                gpui_kit::base::Root::new(rail, window, cx)
+            })
+            .into();
+        draw(rail, cx);
+        let _ = rail.update(cx, |_, window, _| window.remove_window());
+        cx.run_until_parked();
         // The overlays and Sessions sidebar, created and dropped cleanly.
         let _ = window.update(cx, |_, window, cx| {
             let ws = cx.new(Workspace::new);

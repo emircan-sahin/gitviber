@@ -123,6 +123,8 @@ pub fn top_bar(
     ctx: &PanelContext,
     drawn: bool,
     terminal_news: Option<Look>,
+    // The project rail has its column, and Settings at its foot.
+    rail: bool,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
@@ -195,12 +197,14 @@ pub fn top_bar(
             view::ToggleExplorer,
             shown(Slot::Right),
         ))
-        .child(bar.icon_button(
-            "settings",
-            IconName::SlidersHorizontal,
-            "workbench.openSettings",
-            workbench::OpenSettings,
-        ));
+        .children((!rail).then(|| {
+            bar.icon_button(
+                "settings",
+                IconName::SlidersHorizontal,
+                "workbench.openSettings",
+                workbench::OpenSettings,
+            )
+        }));
     TitleBar::new()
         .h(t.scaled(40.).max(windows::TOP_BAR_HEIGHT))
         .pl(left_pad)

@@ -14,8 +14,8 @@ pub struct Limits {
 }
 
 pub const LEFT: Limits = Limits {
-    base: 320.,
-    min: 240.,
+    base: 280.,
+    min: 220.,
     max_share: 0.45,
 };
 pub const RIGHT: Limits = Limits {
@@ -339,7 +339,7 @@ mod tests {
             fit_sides(1480., Some(Some(320.)), Some(Some(260.))),
             (Some(320.), Some(260.))
         );
-        assert_eq!(fit_sides(1480., Some(None), None), (Some(320.), None));
+        assert_eq!(fit_sides(1480., Some(None), None), (Some(280.), None));
     }
 
     #[test]
@@ -355,7 +355,7 @@ mod tests {
 
     #[test]
     fn sizes_stay_inside_their_limits() {
-        assert_eq!(fit_sides(1480., Some(Some(50.)), None).0, Some(240.));
+        assert_eq!(fit_sides(1480., Some(Some(50.)), None).0, Some(220.));
         assert_eq!(fit_sides(1000., Some(Some(900.)), None).0, Some(450.));
     }
 
@@ -395,7 +395,7 @@ mod tests {
     #[test]
     fn dragging_under_half_the_min_closes() {
         assert_eq!(dragged(100., LEFT, 1480., 0.), None);
-        assert_eq!(dragged(200., LEFT, 1480., 0.), Some(240.));
+        assert_eq!(dragged(200., LEFT, 1480., 0.), Some(220.));
         assert_eq!(dragged(499.76, LEFT, 1480., 0.), Some(500.));
         assert_eq!(dragged(2000., LEFT, 1480., 0.), Some(666.));
     }
@@ -406,7 +406,7 @@ mod tests {
         assert_eq!(dragged(600., LEFT, 1000., 260.), Some(380.));
         assert_eq!(dragged(600., RIGHT, 1000., 320.), Some(320.));
         // No room past the min: the min.
-        assert_eq!(dragged(600., LEFT, 900., 400.), Some(240.));
+        assert_eq!(dragged(600., LEFT, 900., 400.), Some(220.));
     }
 
     #[test]

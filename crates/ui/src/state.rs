@@ -173,7 +173,9 @@ pub struct SavedProjects {
     pub gone: Vec<String>,
 }
 
-const RECENT_PROJECTS: usize = 20;
+/// How many projects the list keeps besides those the user arranged or gave a look to
+/// (`ProjectOrg::kept`), which stay until removed.
+const RECENT_PROJECTS: usize = 200;
 pub(crate) const RECENT_COMMANDS: usize = 30;
 /// Agent worktrees come and go; keep only the most recently used.
 pub(crate) const SAVED_WORKSPACES: usize = 30;
@@ -193,19 +195,22 @@ impl UiState {
         self.project_org.assign_colors(&self.recent_projects);
     }
 
-    /// Only loose projects fall off the end: a pinned or filed one stays until removed.
+    /// The oldest ones past the cap fall off the end, never a kept one or the one just opened.
     fn cap_recent_projects(&mut self) {
-        while self.recent_projects.len() > RECENT_PROJECTS {
-            let Some(at) = self
-                .recent_projects
-                .iter()
-                .rposition(|p| !self.project_org.organized(p))
-                .filter(|at| *at > 0)
-            else {
-                break;
-            };
-            let gone = self.recent_projects.remove(at);
-            self.project_org.forget(&gone);
+        let mut over = self
+            .recent_projects
+            .iter()
+            .filter(|p| !self.project_org.kept(p))
+            .count()
+            .saturating_sub(RECENT_PROJECTS);
+        let mut at = self.recent_projects.len();
+        while over > 0 && at > 1 {
+            at -= 1;
+            if !self.project_org.kept(&self.recent_projects[at]) {
+                let gone = self.recent_projects.remove(at);
+                self.project_org.forget(&gone);
+                over -= 1;
+            }
         }
     }
 
@@ -442,17 +447,31 @@ mod tests {
         let f = s.project_org.new_folder("Work");
         s.project_org
             .move_to("/p/filed", crate::projects::Place::Folder(f));
-        for i in 0..30 {
+        s.add_recent_project("/p/icon");
+        s.project_org.icons.insert("/p/icon".into(), 7);
+        s.add_recent_project("/p/red");
+        s.project_org.set_color("/p/red", Some("red"));
+        let total = RECENT_PROJECTS + 10;
+        for i in 0..total {
             s.add_recent_project(&format!("/p/{i}"));
         }
-        assert_eq!(s.recent_projects.len(), RECENT_PROJECTS);
-        assert!(
-            s.recent_projects
-                .ends_with(&["/p/filed".into(), "/p/pinned".into()])
-        );
+        // The cap counts only the ones the user didn't arrange or give a look.
+        assert_eq!(s.recent_projects.len(), RECENT_PROJECTS + 4);
+        assert!(s.project_org.icons.contains_key("/p/icon"));
+        assert_eq!(s.project_org.swatch_of("/p/red").key, "red");
+        assert!(s.recent_projects.ends_with(&[
+            "/p/red".into(),
+            "/p/icon".into(),
+            "/p/filed".into(),
+            "/p/pinned".into()
+        ]));
         // The ones that fell off took their colors with them.
         assert!(!s.project_org.colors.contains_key("/p/0"));
-        assert!(s.project_org.colors.contains_key("/p/29"));
+        assert!(
+            s.project_org
+                .colors
+                .contains_key(&format!("/p/{}", total - 1))
+        );
         s.relocate_project("/p/pinned", "/q/pinned");
         assert_eq!(s.project_org.pinned, ["/q/pinned"]);
         // Located where it already was: it stays in the list.
@@ -460,6 +479,7 @@ mod tests {
         assert!(s.recent_projects.contains(&"/q/pinned".to_string()));
         s.clear_recent_projects(&[]);
         assert_eq!(s.recent_projects, ["/p/filed", "/q/pinned"]);
+        assert!(s.project_org.colored.is_empty());
         s.forget_project("/q/pinned");
         assert_eq!(s.recent_projects, ["/p/filed"]);
         assert!(s.project_org.pinned.is_empty());

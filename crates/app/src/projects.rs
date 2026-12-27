@@ -1,17 +1,21 @@
-//! The saved projects, as the welcome screen and the left panel list them (Settings → Appearance
-//! → Projects in the sidebar), in the top bar picker's arrangement with its folders open: a click
-//! or ↵ opens one, a drag reorders, hover actions and a right-click menu (also ⇧F10) do the
-//! rest, ⌫ removes one. A folder that was moved sinks below
-//! the others and offers Locate….
+//! The saved projects: the welcome screen lists them flat, in the top bar picker's arrangement
+//! with its folders open (a click or ↵ opens one, a drag reorders, hover actions and a
+//! right-click menu, also ⇧F10, do the rest, ⌫ removes one; a folder that was moved sinks
+//! below the others and offers Locate…), and the rail at the window's left edge (`rail`,
+//! Settings → Appearance → Project rail) keeps them a click away.
 
+mod detect;
 mod icons;
+mod rail;
+pub use rail::{ProjectRail, WIDTH as RAIL_WIDTH};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gitviber_core::api;
 use gitviber_ui::actions::{project as project_cmds, terminal as term_cmds};
-use gitviber_ui::projects::{DropOn, Place, home_dir, home_relative, project_name};
+use gitviber_ui::projects::{DropOn, Place, ProjectOrg, home_dir, home_relative, project_name};
 use gitviber_ui::widgets::{DraggedProject, Ends, list_step, project_tile};
 use gitviber_ui::workspace::{
     SavedProjectHooks, Slot, Toast, forget_project, set_saved_project_hooks,
@@ -19,13 +23,13 @@ use gitviber_ui::workspace::{
 use gitviber_ui::{ActiveAppTheme, UiState, Workspace};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Global,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, PathPromptOptions,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Task, Window, div,
-    prelude::FluentBuilder as _, px, rems,
+    AnyElement, App, AppContext as _, AsyncApp, ClipboardItem, Context, Entity, FocusHandle,
+    Global, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
+    PathPromptOptions, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Task, Window, div, prelude::FluentBuilder as _, px, rems,
 };
 
 use crate::help::{open_url, toast};
@@ -38,17 +42,46 @@ struct Info {
 
 /// What each saved folder is now, asked when a list of them is drawn: the first time, after the
 /// list changed, and after a window came forward, so a moved folder shows up soon. Never while
-/// no list shows: each folder is a git call.
+/// no list shows.
+///
+/// Whether a folder is there is a `stat`; where it lives on GitHub is a git call, so that answer
+/// is kept and asked again only when old, however often the app comes forward.
 #[derive(Default)]
 struct Infos {
     by_path: HashMap<String, Info>,
     asked: Vec<String>,
+    /// When each folder's remote was last read.
+    remote_at: HashMap<String, Instant>,
     /// A window came forward since the last ask.
     stale: bool,
     _task: Option<Task<()>>,
 }
 
 impl Global for Infos {}
+
+/// How many folders are looked at at once: a dead network mount holds up its own lane only.
+const LANES: usize = 4;
+const REMOTE_AGE: Duration = Duration::from_secs(30 * 60);
+
+/// `paths` dealt into `LANES` lanes.
+fn lanes(paths: &[String]) -> Vec<Vec<String>> {
+    (0..LANES)
+        .map(|i| paths.iter().skip(i).step_by(LANES).cloned().collect())
+        .filter(|l: &Vec<String>| !l.is_empty())
+        .collect()
+}
+
+/// The folders whose remote hasn't been read, or was read long ago.
+fn remotes_due(paths: &[String], read: &HashMap<String, Instant>, now: Instant) -> Vec<String> {
+    paths
+        .iter()
+        .filter(|p| {
+            read.get(*p)
+                .is_none_or(|at| now.duration_since(*at) >= REMOTE_AGE)
+        })
+        .cloned()
+        .collect()
+}
 
 /// A window came forward: a folder moved meanwhile is asked about when a list is drawn next.
 pub fn mark_stale(cx: &mut App) {
@@ -60,40 +93,77 @@ fn refresh(force: bool, cx: &mut App) {
     if !gitviber_ui::has_core(cx) {
         return;
     }
-    let list = UiState::get(cx).recent_projects.clone();
-    let infos = cx.default_global::<Infos>();
-    if !force && !infos.stale && infos.asked == list {
+    // Compared before it's copied: this runs on every draw of a list.
+    let infos = cx.try_global::<Infos>();
+    let list = &UiState::get(cx).recent_projects;
+    if !force && infos.is_some_and(|i| !i.stale && i.asked == *list) {
         return;
     }
+    let list = list.clone();
+    let now = Instant::now();
+    let infos = cx.default_global::<Infos>();
     infos.stale = false;
     infos.asked = list.clone();
+    let due = remotes_due(&list, &infos.remote_at, now);
+    infos.remote_at.extend(due.iter().map(|p| (p.clone(), now)));
     let core = gitviber_ui::core(cx);
-    let asked = cx.background_spawn(async move {
-        let info = api::repo::project_info(&core, list.clone()).unwrap_or_default();
-        list.into_iter()
-            .zip(info)
-            .map(|(p, i)| {
-                (
-                    p,
-                    Info {
-                        exists: i.exists,
-                        github: i.github,
-                    },
-                )
-            })
-            .collect::<HashMap<_, _>>()
-    });
     let task = cx.spawn(async move |cx| {
-        let found = asked.await;
-        cx.update(|cx| {
-            let infos = cx.default_global::<Infos>();
-            if infos.by_path != found {
-                infos.by_path = found;
-                cx.refresh_windows();
+        let cx: &AsyncApp = cx;
+        let there = lanes(&list).into_iter().map(|lane| async move {
+            let found = cx
+                .background_spawn(async move {
+                    lane.into_iter()
+                        .map(|p| {
+                            let exists = std::path::Path::new(&p).is_dir();
+                            (p, exists)
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .await;
+            cx.update(|cx| {
+                note(cx, found, |info, exists| {
+                    info.exists = exists;
+                    if !exists {
+                        info.github = None;
+                    }
+                })
+            });
+        });
+        futures::future::join_all(there).await;
+        let remotes = lanes(&due).into_iter().map(|lane| {
+            let core = core.clone();
+            async move {
+                for path in lane {
+                    let (core, asked) = (core.clone(), path.clone());
+                    let github = cx
+                        .background_spawn(async move { api::repo::project_github(&core, asked) })
+                        .await;
+                    cx.update(|cx| note(cx, vec![(path, github)], |info, g| info.github = g));
+                }
             }
         });
+        futures::future::join_all(remotes).await;
     });
     cx.default_global::<Infos>()._task = Some(task);
+}
+
+/// Takes what was found into each folder's info, drawing again only if it changed.
+fn note<T>(cx: &mut App, found: Vec<(String, T)>, set: impl Fn(&mut Info, T)) {
+    let infos = cx.default_global::<Infos>();
+    let mut changed = false;
+    for (path, value) in found {
+        let was = infos.by_path.get(&path).cloned();
+        let mut info = was.clone().unwrap_or(Info {
+            exists: true,
+            github: None,
+        });
+        set(&mut info, value);
+        changed |= was.as_ref() != Some(&info);
+        infos.by_path.insert(path, info);
+    }
+    if changed {
+        cx.refresh_windows();
+    }
 }
 
 fn info(path: &str, cx: &App) -> Option<Info> {
@@ -113,6 +183,9 @@ fn forget(path: &str, cx: &mut App) {
 
 /// How the ui crate's views (the refs picker, the not-found warning) open and locate a project.
 pub fn install(cx: &mut App) {
+    // Each saved project's picture, now and as they're added.
+    cx.observe_global::<UiState>(detect::look_for_new).detach();
+    detect::look_for_new(cx);
     set_saved_project_hooks(
         cx,
         SavedProjectHooks {
@@ -122,12 +195,175 @@ pub fn install(cx: &mut App) {
     );
 }
 
-fn toggle_pin(path: &str, cx: &mut App) {
-    UiState::update(cx, |s| s.project_org.toggle_pin(path));
+/// Changes the arrangement and stores it.
+fn arrange(cx: &mut App, f: impl FnOnce(&mut ProjectOrg, &[String])) {
+    UiState::update(cx, |s| {
+        let recent = s.recent_projects.clone();
+        f(&mut s.project_org, &recent)
+    });
+}
+
+/// Makes a folder holding the project, its name ready to type.
+pub type NewFolder = Rc<dyn Fn(String, &mut Window, &mut App)>;
+
+/// A saved project's right-click menu, wherever one is listed. `main`: the window's project,
+/// by its main folder; `away`: set while the window is in one of its worktrees. Without
+/// `new_folder` the list shows no folders, so the menu has none.
+pub fn project_menu(
+    menu: PopupMenu,
+    path: &str,
+    main: Option<&str>,
+    away: Option<&Away>,
+    new_folder: Option<NewFolder>,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let found = info(path, cx);
+    let missing = found.as_ref().is_some_and(|i| !i.exists);
+    let github = found.and_then(|i| i.github);
+    let current = main == Some(path);
+    let away = away.filter(|_| current);
+    let p = path.to_string();
+    let org = &UiState::get(cx).project_org;
+    let place = org.place_of(path);
+    let folders: Vec<(u64, String)> = org.folders.iter().map(|f| (f.id, f.name.clone())).collect();
+
+    let mut m = menu;
+    if missing {
+        let l = p.clone();
+        m = m.item(
+            PopupMenuItem::new("Locate…")
+                .icon(IconName::FolderSearch)
+                .on_click(move |_, _, cx| locate(&l, cx)),
+        );
+    } else {
+        let terminal = terminal_dir(&p, away);
+        let (o, r) = (p.clone(), p.clone());
+        let open_label: SharedString =
+            away.map_or_else(|| "Open".into(), |a| a.open_label().into());
+        m = m
+            .item(
+                PopupMenuItem::new(open_label)
+                    .icon(IconName::FolderOpen)
+                    // Opening the open project does nothing, unless the window is away.
+                    .disabled(current && away.is_none())
+                    .on_click(move |_, _, cx| open_project(&o, cx)),
+            )
+            .item(
+                PopupMenuItem::new("New Terminal")
+                    .icon(IconName::SquareTerminal)
+                    .on_click(move |_, window, cx| terminal_in(&terminal, window, cx)),
+            )
+            .item(
+                PopupMenuItem::new(crate::menus::reveal_label())
+                    .icon(IconName::FolderSearch)
+                    .on_click(move |_, _, cx| reveal(&r, cx)),
+            );
+        if let Some(repo) = github {
+            m = m.item(
+                PopupMenuItem::new("Open on GitHub")
+                    .icon(IconName::ExternalLink)
+                    .on_click(move |_, _, cx| open_url(format!("https://github.com/{repo}"), cx)),
+            );
+        }
+    }
+
+    let pinned = place == Place::Pinned;
+    let pin = p.clone();
+    m = m.separator().item(
+        PopupMenuItem::new(if pinned { "Unpin" } else { "Pin" })
+            .icon(if pinned {
+                IconName::PinOff
+            } else {
+                IconName::Pin
+            })
+            .on_click(move |_, _, cx| arrange(cx, |o, _| o.toggle_pin(&pin))),
+    );
+    if let Some(new_folder) = new_folder {
+        if !folders.is_empty() {
+            let filed = p.clone();
+            m = m.submenu_with_icon(
+                Some(Icon::new(IconName::Folder)),
+                "Move to Folder",
+                window,
+                cx,
+                move |mut sub, _, _| {
+                    for (id, name) in &folders {
+                        let (id, p) = (*id, filed.clone());
+                        sub = sub.item(
+                            PopupMenuItem::new(name.clone())
+                                .checked(place == Place::Folder(id))
+                                .on_click(move |_, _, cx| {
+                                    arrange(cx, |o, _| o.move_to(&p, Place::Folder(id)))
+                                }),
+                        );
+                    }
+                    if matches!(place, Place::Folder(_)) {
+                        let p = filed.clone();
+                        sub = sub.separator().item(
+                            PopupMenuItem::new("Remove from Folder").on_click(move |_, _, cx| {
+                                arrange(cx, |o, _| o.move_to(&p, Place::Loose))
+                            }),
+                        );
+                    }
+                    sub
+                },
+            );
+        }
+        let with = p.clone();
+        m = m.item(
+            PopupMenuItem::new("New Folder with This…")
+                .icon(IconName::FolderPlus)
+                .on_click(move |_, window, cx| new_folder(with.clone(), window, cx)),
+        );
+    }
+
+    let pictured = p.clone();
+    m = m.separator().submenu_with_icon(
+        Some(Icon::new(IconName::Image)),
+        "Icon",
+        window,
+        cx,
+        move |sub, _, _| {
+            let (auto, choose, site) = (pictured.clone(), pictured.clone(), pictured.clone());
+            sub.item(
+                PopupMenuItem::new("Automatic").on_click(move |_, _, cx| detect::again(&auto, cx)),
+            )
+            .item(
+                PopupMenuItem::new("Choose Image…")
+                    .on_click(move |_, _, cx| icons::choose(choose.clone(), cx)),
+            )
+            .item(
+                PopupMenuItem::new("From Website…")
+                    .on_click(move |_, window, cx| icons::website(site.clone(), window, cx)),
+            )
+        },
+    );
+    m = gitviber_refs::project_picker::color_submenu(m, path, window, cx);
+
+    let (cp, cn, f) = (p.clone(), p.clone(), p);
+    m.separator()
+        .item(
+            PopupMenuItem::new("Copy Path")
+                .icon(IconName::Copy)
+                .on_click(move |_, _, cx| copy(&cp, "Path copied", cx)),
+        )
+        .item(
+            PopupMenuItem::new("Copy Name")
+                .icon(IconName::Copy)
+                .on_click(move |_, _, cx| copy(project_name(&cn), "Name copied", cx)),
+        )
+        .separator()
+        .item(
+            PopupMenuItem::new("Remove from List")
+                .icon(IconName::X)
+                .disabled(current)
+                .on_click(move |_, _, cx| forget(&f, cx)),
+        )
 }
 
 /// In the main window, once git says what it is; a gone one says so (open_repo).
-fn open_project(path: &str, cx: &mut App) {
+pub fn open_project(path: &str, cx: &mut App) {
     crate::open_repo::open_saved(PathBuf::from(path), cx);
 }
 
@@ -325,7 +561,6 @@ pub fn list(
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
-    let rail = compact && max_h.is_none();
     refresh(false, cx);
     let keys = window.use_keyed_state(SharedString::from(format!("{id}-keys")), cx, |_, cx| Keys {
         focus: cx.focus_handle().tab_stop(true),
@@ -351,10 +586,8 @@ pub fn list(
     let rows = shown.clone().into_iter().enumerate().map(|(i, path)| {
         let keyed = key_at == Some(i);
         let name = project_name(&path).to_string();
-        let i_info = info(&path, cx);
-        // Unknown until project_info answers: taken as there rather than flash every row dimmed.
-        let missing = i_info.as_ref().is_some_and(|i| !i.exists);
-        let github = i_info.and_then(|i| i.github);
+        // Unknown until it's looked at: taken as there rather than flash every row dimmed.
+        let missing = info(&path, cx).is_some_and(|i| !i.exists);
         let is_current = current.as_deref() == Some(path.as_str());
         let away = away.clone().filter(|_| is_current);
         // Opening the open project does nothing, unless the window is in one of its worktrees.
@@ -364,12 +597,9 @@ pub fn list(
             Some(a) => format!("In worktree {}", a.folder),
             None => home_relative(&path, home.as_deref()),
         };
-        let open_label: SharedString = away
-            .as_ref()
-            .map_or_else(|| "Open".into(), |a| a.open_label().into());
         let (open, drop_to, clicked) = (path.clone(), path.clone(), path.clone());
         let keys_c = keys.downgrade();
-        let pinned = org.place_of(&path) == Place::Pinned;
+        let (main, menu_away) = (current.clone(), away.clone());
         let actions = (!compact).then(|| {
             let mut buttons: Vec<AnyElement> = Vec::new();
             let action = |id: &str, icon: IconName, tip: &'static str| {
@@ -438,17 +668,10 @@ pub fn list(
             .flex()
             .items_center()
             .gap(px(if compact { 8. } else { 10. }))
-            .h(t.scaled(if rail {
-                44.
-            } else if compact {
-                28.
-            } else {
-                42.
-            }))
+            .h(t.scaled(if compact { 28. } else { 42. }))
             .overflow_hidden()
-            .when(!rail, |d| d.px_2())
-            .when(rail, |d| d.justify_center().relative())
-            .rounded(px(if rail { 9. } else { 3. }))
+            .px_2()
+            .rounded(px(3.))
             .border_1()
             .border_color(if keyed && ring {
                 t.ring
@@ -459,63 +682,43 @@ pub fn list(
             .when(!here, |d| d.cursor_pointer())
             .when(!is_current, |d| d.hover(|s| s.bg(t.hover)))
             .when(keyed && !here, |d| d.bg(t.hover))
-            .when(rail, |d| {
-                d.child(
-                    project_tile(&path, t.scaled(31.).into(), cx)
-                        .rounded(px(9.))
-                        .text_size(t.scaled(14.)),
-                )
-                .when(is_current, |d| {
-                    d.child(
+            .child(div().when(missing, |d| d.opacity(0.45)).child(project_tile(
+                &path,
+                if compact { 16. } else { 24. },
+                cx,
+            )))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
                         div()
-                            .absolute()
-                            .left_0()
-                            .w(px(3.))
-                            .h(px(20.))
-                            .rounded_full()
-                            .bg(t.primary),
+                            .whitespace_nowrap()
+                            .truncate()
+                            .text_size(rems(0.78125))
+                            .font_weight(t.medium())
+                            .when(missing, |d| d.text_color(t.muted_foreground))
+                            .child(name.clone()),
                     )
-                })
-            })
-            .when(!rail, |d| {
-                d.child(div().when(missing, |d| d.opacity(0.45)).child(project_tile(
-                    &path,
-                    if compact { 16. } else { 24. },
-                    cx,
-                )))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .child(
+                    .when(!compact, |d| {
+                        // The middle goes: a path's start says where, its end which one.
+                        d.child(
                             div()
+                                .overflow_hidden()
                                 .whitespace_nowrap()
-                                .truncate()
-                                .text_size(rems(0.78125))
-                                .font_weight(t.medium())
-                                .when(missing, |d| d.text_color(t.muted_foreground))
-                                .child(name.clone()),
+                                .text_ellipsis_middle()
+                                .text_size(rems(0.65625))
+                                .text_color(if missing { t.conflict } else { t.subtle })
+                                .child(detail.clone()),
                         )
-                        .when(!compact, |d| {
-                            // The middle goes: a path's start says where, its end which one.
-                            d.child(
-                                div()
-                                    .overflow_hidden()
-                                    .whitespace_nowrap()
-                                    .text_ellipsis_middle()
-                                    .text_size(rems(0.65625))
-                                    .text_color(if missing { t.conflict } else { t.subtle })
-                                    .child(detail.clone()),
-                            )
-                        }),
-                )
-                .when(is_current, |d| {
-                    d.child(Icon::new(IconName::Check).small().text_color(t.primary))
-                })
-                .children(actions)
+                    }),
+            )
+            .when(is_current, |d| {
+                d.child(Icon::new(IconName::Check).small().text_color(t.primary))
             })
+            .children(actions)
             .when(compact, |d| {
                 let detail = detail.clone();
                 d.tooltip(move |window, cx| {
@@ -546,90 +749,9 @@ pub fn list(
                     s.project_org.drop_on(&from, DropOn::Before(to), &recent)
                 });
             })
-            .context_menu(move |menu, _, _| {
-                let p = path.clone();
-                let choose = p.clone();
-                let site = p.clone();
-                let reset = p.clone();
-                let mut m = menu
-                    .item(
-                        PopupMenuItem::new("Choose Project Image…")
-                            .on_click(move |_, _, cx| icons::choose(choose.clone(), cx)),
-                    )
-                    .item(
-                        PopupMenuItem::new("Use Website Icon…")
-                            .on_click(move |_, w, cx| icons::website(site.clone(), w, cx)),
-                    )
-                    .item(
-                        PopupMenuItem::new("Use Initial")
-                            .on_click(move |_, _, cx| icons::reset(&reset, cx)),
-                    )
-                    .separator();
-                if missing {
-                    let l = p.clone();
-                    m = m.item(
-                        PopupMenuItem::new("Locate…")
-                            .icon(IconName::FolderSearch)
-                            .on_click(move |_, _, cx| locate(&l, cx)),
-                    );
-                } else {
-                    let tm = terminal_dir(&p, away.as_ref());
-                    let (o, r) = (p.clone(), p.clone());
-                    m = m
-                        .item(
-                            PopupMenuItem::new(open_label.clone())
-                                .icon(IconName::FolderOpen)
-                                .disabled(here)
-                                .on_click(move |_, _, cx| open_project(&o, cx)),
-                        )
-                        .item(
-                            PopupMenuItem::new("New Terminal")
-                                .icon(IconName::SquareTerminal)
-                                .on_click(move |_, window, cx| terminal_in(&tm, window, cx)),
-                        )
-                        .item(
-                            PopupMenuItem::new(crate::menus::reveal_label())
-                                .icon(IconName::FolderSearch)
-                                .on_click(move |_, _, cx| reveal(&r, cx)),
-                        );
-                    if let Some(repo) = github.clone() {
-                        m = m.item(
-                            PopupMenuItem::new("Open on GitHub")
-                                .icon(IconName::ExternalLink)
-                                .on_click(move |_, _, cx| {
-                                    open_url(format!("https://github.com/{repo}"), cx)
-                                }),
-                        );
-                    }
-                }
-                let (cp, cn, top, f) = (p.clone(), p.clone(), p.clone(), p.clone());
-                m.separator()
-                    .item(
-                        PopupMenuItem::new("Copy Path")
-                            .icon(IconName::Copy)
-                            .on_click(move |_, _, cx| copy(&cp, "Path copied", cx)),
-                    )
-                    .item(
-                        PopupMenuItem::new("Copy Name")
-                            .icon(IconName::Copy)
-                            .on_click(move |_, _, cx| copy(project_name(&cn), "Name copied", cx)),
-                    )
-                    .separator()
-                    .item(
-                        PopupMenuItem::new(if pinned { "Unpin" } else { "Pin" })
-                            .icon(if pinned {
-                                IconName::PinOff
-                            } else {
-                                IconName::Pin
-                            })
-                            .on_click(move |_, _, cx| toggle_pin(&top, cx)),
-                    )
-                    .item(
-                        PopupMenuItem::new("Remove from List")
-                            .icon(IconName::X)
-                            .disabled(is_current)
-                            .on_click(move |_, _, cx| forget(&f, cx)),
-                    )
+            .context_menu(move |menu, window, cx| {
+                let (main, away) = (main.as_deref(), menu_away.as_ref());
+                project_menu(menu, &path, main, away, None, window, cx)
             })
             .into_any_element()
     });
@@ -642,7 +764,6 @@ pub fn list(
         .track_focus(&focus)
         .track_scroll(&scroll)
         .overflow_y_scroll()
-        .when(rail, |d| d.flex_1().min_h_0())
         .when_some(max_h, |d, h| d.max_h(px(h)))
         .flex()
         .flex_col()
@@ -662,54 +783,37 @@ pub fn list(
         .into_any_element()
 }
 
-pub fn rail(
-    main: String,
-    away: Option<Away>,
-    chip: Option<AnyElement>,
-    window: &mut Window,
-    cx: &mut App,
-) -> AnyElement {
-    let t = cx.app_theme().clone();
-    div()
-        .flex()
-        .flex_col()
-        .items_center()
-        .flex_none()
-        .w(t.scaled(52.))
-        .py_2()
-        .px_1()
-        .gap_2()
-        .bg(t.chrome(t.sidebar))
-        .border_r_1()
-        .border_color(t.border)
-        .children(chip)
-        .child(list(
-            "project-rail",
-            Some(main),
-            away,
-            true,
-            None,
-            window,
-            cx,
-        ))
-        .child(
-            Button::new("open-project-rail")
-                .ghost()
-                .small()
-                .icon(IconName::Plus)
-                .tooltip("Open project")
-                .on_click(|_, w, cx| {
-                    w.dispatch_action(Box::new(gitviber_ui::actions::file::OpenRepo), cx)
-                }),
-        )
-        .into_any_element()
-}
-
 #[cfg(test)]
 mod tests {
     use gpui_kit::BorrowAppContext as _;
 
     use super::*;
+
+    #[test]
+    fn remotes_are_read_once_and_again_only_when_old() {
+        let list: Vec<String> = ["/a", "/b", "/c"].map(String::from).into();
+        let now = Instant::now();
+        let mut read = HashMap::new();
+        assert_eq!(remotes_due(&list, &read, now), list);
+        read.insert("/a".to_string(), now);
+        read.insert("/b".to_string(), now);
+        // Coming back to the app a minute later asks only about the new one.
+        let later = now + Duration::from_secs(60);
+        assert_eq!(remotes_due(&list, &read, later), ["/c"]);
+        assert_eq!(remotes_due(&list, &read, now + REMOTE_AGE), list);
+    }
+
+    #[test]
+    fn folders_are_dealt_into_a_few_lanes() {
+        let many: Vec<String> = (0..10).map(|i| format!("/p{i}")).collect();
+        let dealt = lanes(&many);
+        assert_eq!(dealt.len(), LANES);
+        let mut all: Vec<String> = dealt.concat();
+        all.sort();
+        assert_eq!(all, many);
+        assert_eq!(lanes(&many[..2]).len(), 2);
+        assert!(lanes(&[]).is_empty());
+    }
 
     #[test]
     fn gone_folders_sink() {

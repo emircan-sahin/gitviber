@@ -927,6 +927,8 @@ settings! {
     open_in_hide_builtins: bool = false,
     /// Move the project switcher to a vertical rail beside the workspace.
     sidebar_projects: bool = false,
+    /// With it: the rail is hidden until the pointer reaches the left edge.
+    project_rail_on_hover: bool = false,
     /// Opt-in voice dictation powered by the user's own Gemini API key (stored encrypted, never here).
     voice_enabled: bool = false,
     voice_style: VoiceStyleSetting = VoiceStyleSetting::Smart,
@@ -972,6 +974,11 @@ fn keep_presets(map: &mut BTreeMap<String, String>, efforts: bool) {
 }
 
 impl Settings {
+    /// The project rail keeps its column, so the top bar leaves the project to it.
+    pub fn rail_docked(&self) -> bool {
+        self.sidebar_projects && !self.project_rail_on_hover
+    }
+
     /// Keeps every value in range, as the old app's load did.
     pub fn normalize(&mut self) {
         let d = Settings::default();

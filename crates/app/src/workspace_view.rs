@@ -16,8 +16,8 @@ use gitviber_ui::widgets::{
     is_outside_viewport, set_drag_outside,
 };
 use gitviber_ui::workspace::{
-    ChangesOf, PanelContext, ProjectEvent, Registry, Selection, Slot, TabGroup, Toast, Workspace,
-    WorkspaceEvent, clear_recent_projects,
+    ChangesOf, LeftPanelAsked, PanelContext, ProjectEvent, Registry, Selection, Slot, TabGroup,
+    Toast, Workspace, WorkspaceEvent, clear_recent_projects,
 };
 use gitviber_ui::{ActiveAppTheme, Settings, UiState, theme, windows};
 use gpui_kit::Focusable as _;
@@ -90,6 +90,8 @@ drag_preview!(
 pub struct WorkspaceView {
     workspace: Entity<Workspace>,
     sessions_sidebar: Entity<gitviber_terminal::SessionsSidebar>,
+    /// The project rail at the left edge, while it's on.
+    rail: Entity<crate::projects::ProjectRail>,
     overlay: Entity<ShortcutOverlay>,
     voice: Entity<VoiceOverlay>,
     open_in: Entity<OpenInButton>,
@@ -97,6 +99,8 @@ pub struct WorkspaceView {
     strip: StripKeys,
     /// The sidebars' header tabs, which scroll sideways when the panel is narrow: a double click
     /// on the divider widens it to show them.
+    /// The Git side was asked for in a folder without Git, which otherwise shows Sessions.
+    folder_git: bool,
     header_tabs: [ScrollHandle; 2],
     /// Their active panel as last drawn: a new one is scrolled into view.
     header_drawn: [Option<&'static str>; 2],
@@ -238,11 +242,19 @@ impl WorkspaceView {
             window,
             |this, _, e: &WorkspaceEvent, window, cx| {
                 if *e == WorkspaceEvent::ProjectChanged {
+                    this.folder_git = false;
                     this.follow_project(window, cx);
                 }
             },
         ));
+        // Whoever asked, a command, a commit's link or "Sign in…": Sessions gives way.
+        subs.push(
+            cx.subscribe_in(&workspace, window, |this, _, _: &LeftPanelAsked, _, cx| {
+                this.git_side(cx)
+            }),
+        );
         let sessions_sidebar = cx.new(|cx| gitviber_terminal::SessionsSidebar::new(window, cx));
+        let rail = cx.new(|cx| crate::projects::ProjectRail::new(window, cx));
         let overlay = cx.new(|_| ShortcutOverlay::new(workspace.clone()));
         let voice = cx.new(|cx| VoiceOverlay::new(window, cx));
         subs.push(cx.observe(&voice, |_, _, cx| cx.notify()));
@@ -273,12 +285,14 @@ impl WorkspaceView {
         let mut this = Self {
             workspace,
             sessions_sidebar,
+            rail,
             overlay,
             voice,
             open_in,
             focus,
             strip: StripKeys::new(cx),
             header_tabs: [ScrollHandle::new(), ScrollHandle::new()],
+            folder_git: false,
             header_drawn: [None; 2],
             sizes: layout::saved(UiState::get(cx).panels.clone()),
             center_split_ratio: layout::fit_split_ratio(UiState::get(cx).center_split_ratio),
@@ -482,23 +496,36 @@ impl WorkspaceView {
 
     /// ⌃1–⌃4 in the classic preset, ⌃⇧G Changes in the VS Code one.
     fn show_left(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if UiState::get(cx).left_mode != gitviber_ui::state::LeftSidebarMode::Git {
-            UiState::update_later(cx, |s| {
-                s.left_mode = gitviber_ui::state::LeftSidebarMode::Git;
-            });
-        }
+        // Before the focus toggle, which may give focus back without asking for the panel.
+        self.git_side(cx);
         self.workspace.update(cx, |ws, cx| {
             ws.focus_panel(Slot::Left, Some(id), window, cx);
         });
     }
 
+    /// The left sidebar on its Git side, from here on.
+    fn git_side(&mut self, cx: &mut Context<Self>) {
+        self.folder_git = true;
+        if UiState::get(cx).left_mode != gitviber_ui::state::LeftSidebarMode::Git {
+            UiState::update_later(cx, |s| {
+                s.left_mode = gitviber_ui::state::LeftSidebarMode::Git;
+            });
+        }
+        cx.notify();
+    }
+
     /// ⌃5 / Alt+5: switches the left sidebar to Sessions mode and focuses it.
     fn show_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.folder_git = false;
         if UiState::get(cx).left_mode != gitviber_ui::state::LeftSidebarMode::Sessions {
             UiState::update_later(cx, |s| {
                 s.left_mode = gitviber_ui::state::LeftSidebarMode::Sessions;
             });
         }
+        self.focus_sessions(window, cx);
+    }
+
+    fn focus_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.workspace.update(cx, |ws, cx| {
             ws.set_open(Slot::Left, true, cx);
         });
@@ -507,8 +534,19 @@ impl WorkspaceView {
         cx.notify();
     }
 
+    /// The side the left sidebar shows: the one last picked, but Sessions in a folder without
+    /// Git, which has nothing for the Git side, until that side is asked for.
     fn effective_left_mode(&self, cx: &App) -> gitviber_ui::state::LeftSidebarMode {
-        UiState::get(cx).left_mode
+        let folder = self
+            .workspace
+            .read(cx)
+            .project()
+            .is_some_and(|p| p.read(cx).is_folder());
+        if folder && !self.folder_git {
+            gitviber_ui::state::LeftSidebarMode::Sessions
+        } else {
+            UiState::get(cx).left_mode
+        }
     }
 
     #[cfg(feature = "snapshot")]
@@ -566,6 +604,7 @@ impl WorkspaceView {
                     d.child(div().w(px(5.5)).h(px(5.5)).rounded_full().bg(t.primary))
                 })
                 .on_click(cx.listener(move |this, _, window, cx| {
+                    this.folder_git = target == LeftSidebarMode::Git;
                     UiState::update_later(cx, |s| s.left_mode = target);
                     if target == LeftSidebarMode::Sessions {
                         let handle = this.sessions_sidebar.focus_handle(cx);
@@ -616,6 +655,57 @@ impl WorkspaceView {
         Settings::update(cx, f);
     }
 
+    #[cfg(feature = "snapshot")]
+    pub fn open_rail_for_snapshot(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.rail
+            .update(cx, |r, cx| r.open_for_snapshot(window, cx));
+    }
+
+    /// The project rail: its column, or, hidden until pointed at, a strip over the left edge.
+    fn render_rail(
+        &mut self,
+        project: &Entity<gitviber_ui::Project>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = project.read(cx);
+        let main = p
+            .main_worktree()
+            .unwrap_or(p.root())
+            .to_string_lossy()
+            .into_owned();
+        let root = p.root().to_string_lossy().into_owned();
+        let away = gitviber_refs::RepoState::existing(project, cx)
+            .and_then(|s| crate::projects::away_of(&root, &main, &s.read(cx).worktrees));
+        let docked = Settings::get(cx).rail_docked();
+        self.rail.update(cx, |r, cx| r.sync(main, away, docked, cx));
+        // Drawn again only when it changes, not at every frame a terminal asks for.
+        let view = AnyView::from(self.rail.clone())
+            .cached(StyleRefinement::default().flex_1().min_h_0().w_full());
+        if !docked {
+            return div()
+                .flex()
+                .flex_col()
+                .absolute()
+                .left_0()
+                .top_0()
+                .bottom_0()
+                .w(px(4.))
+                .child(view)
+                .into_any_element();
+        }
+        let t = cx.app_theme().clone();
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .w(t.scaled(crate::projects::RAIL_WIDTH))
+            .bg(t.chrome(t.sidebar))
+            .border_r_1()
+            .border_color(t.border)
+            .child(view)
+            .into_any_element()
+    }
+
     fn side_header(
         &mut self,
         slot: Slot,
@@ -650,9 +740,10 @@ impl WorkspaceView {
                     .flex()
                     .flex_none()
                     .items_center()
-                    .gap(px(5.))
+                    .gap(px(3.))
                     .h_full()
-                    .px_2()
+                    // All four tabs fit the narrowest sidebar, a Changes count included.
+                    .px(px(4.))
                     .whitespace_nowrap()
                     .text_size(gpui_kit::rems(0.75))
                     .font_weight(if is_active { t.semibold() } else { t.medium() })
@@ -671,8 +762,8 @@ impl WorkspaceView {
                             div()
                                 .absolute()
                                 .bottom_0()
-                                .left_1p5()
-                                .right_1p5()
+                                .left_1()
+                                .right_1()
                                 .h(px(2.))
                                 .rounded_full()
                                 .bg(t.primary),
@@ -738,7 +829,7 @@ impl WorkspaceView {
             .justify_between()
             .h(t.scaled(if is_left { 30. } else { 40. }))
             .overflow_hidden()
-            .px_2()
+            .px(px(if is_left { 5. } else { 8. }))
             .border_b_1()
             .border_color(t.border)
             .child(
@@ -930,7 +1021,8 @@ impl WorkspaceView {
                     .flex_1()
                     .min_h_0()
                     .when(sessions_mode, |d| {
-                        d.child(cached(self.sessions_sidebar.clone().into()))
+                        d.debug_selector(|| "sessions-side".into())
+                            .child(cached(self.sessions_sidebar.clone().into()))
                     })
                     .when(!sessions_mode, |d| {
                         d.children(panel.map(|p| cached(p.view())))
@@ -1513,7 +1605,9 @@ impl Render for WorkspaceView {
         let news = self
             .terminal_news
             .filter(|_| !self.workspace.read(cx).is_open(Slot::Bottom));
-        let top = top_bar(&ctx, self.drawn, news, window, cx);
+        // A rail with its column shows Settings at its foot.
+        let docked = Settings::get(cx).rail_docked() && ctx.project.is_some();
+        let top = top_bar(&ctx, self.drawn, news, docked, window, cx);
         self.drawn = true;
         let status = status_bar(&ctx, &self.open_in, &self.voice, window, cx);
         let viewport = window.viewport_size();
@@ -1551,26 +1645,14 @@ impl Render for WorkspaceView {
             self.save_sizes(cx);
         }
         self.drawn_sides = (None, None);
-        let rail = if Settings::get(cx).sidebar_projects
-            && let Some(project) = ctx.project.as_ref()
-        {
-            let p = project.read(cx);
-            let main = p
-                .main_worktree()
-                .unwrap_or(p.root())
-                .to_string_lossy()
-                .into_owned();
-            let root = p.root().to_string_lossy().into_owned();
-            let away = gitviber_refs::RepoState::existing(project, cx)
-                .and_then(|s| crate::projects::away_of(&root, &main, &s.read(cx).worktrees));
-            let chip = gitviber_refs::project_picker::project_chip(&ctx, window, cx);
-            Some(crate::projects::rail(main, away, chip, window, cx))
-        } else {
-            None
-        };
+        let rail = ctx
+            .project
+            .as_ref()
+            .filter(|_| Settings::get(cx).sidebar_projects)
+            .map(|project| self.render_rail(project, cx));
         let available = f32::from(viewport.width)
-            - if rail.is_some() {
-                f32::from(t.scaled(52.))
+            - if docked {
+                f32::from(t.scaled(crate::projects::RAIL_WIDTH))
             } else {
                 0.
             };
@@ -1859,6 +1941,7 @@ impl Render for WorkspaceView {
             .child(top)
             .child(if let Some(rail) = rail {
                 div()
+                    .relative()
                     .flex()
                     .flex_1()
                     .min_h_0()
@@ -2020,7 +2103,7 @@ impl WorkspaceView {
             }))
             .on_action(cx.listener(|this, _: &view::FocusGitPanel, w, cx| {
                 if this.effective_left_mode(cx) == gitviber_ui::state::LeftSidebarMode::Sessions {
-                    this.show_sessions(w, cx);
+                    this.focus_sessions(w, cx);
                 } else {
                     this.workspace.update(cx, |ws, cx| {
                         ws.focus_panel(Slot::Left, None, w, cx);
@@ -2958,7 +3041,7 @@ mod tests {
         ) {
             let project = setup("report", cx);
             let cx = &mut launch(Some(project), (1200., 800.), cx);
-            assert_eq!(drawn(cx), [Some(320.), Some(260.), None]);
+            assert_eq!(drawn(cx), [Some(LEFT.base), Some(260.), None]);
             keys(cx, "secondary-b");
             for size in [(1600., 1000.), (2400., 1350.), (3008., 1692.)] {
                 resize(cx, size);
@@ -2968,7 +3051,7 @@ mod tests {
             keys(cx, "secondary-b");
             assert_eq!(
                 drawn(cx),
-                [Some(320.), Some(260.), None],
+                [Some(LEFT.base), Some(260.), None],
                 "back at its width"
             );
         }
@@ -2982,7 +3065,7 @@ mod tests {
             keys(cx, "secondary-j");
             let shown = drawn(cx);
             let bottom = layout::bottom_base(column(START.1));
-            assert_eq!(shown, [Some(320.), Some(260.), Some(bottom)]);
+            assert_eq!(shown, [Some(LEFT.base), Some(260.), Some(bottom)]);
             let toggles: [(&str, Box<dyn gpui_kit::Action>); 3] = [
                 ("secondary-b", Box::new(view::ToggleGitPanel)),
                 ("alt-secondary-b", Box::new(view::ToggleExplorer)),
@@ -3054,7 +3137,7 @@ mod tests {
             // A double click fits it to its header's tabs, from its base up.
             double_click(cx, L);
             let fit = drawn(cx)[L].unwrap();
-            assert!((320. ..500.).contains(&fit), "{fit}");
+            assert!((LEFT.base..500.).contains(&fit), "{fit}");
             drag(cx, L, &[(330., y), (500., y)]);
             // Never past its share of the window, nor into the right side's room.
             drag(cx, L, &[(900., y), (1400., y)]);
@@ -3152,6 +3235,19 @@ mod tests {
                     .collect()
             });
             let last = ids.len() - 1;
+            assert!(
+                shown(0) && shown(last),
+                "all four fit the narrowest sidebar"
+            );
+            // Larger text, and they don't.
+            cx.update(|window, cx| {
+                Settings::update(cx, |s| s.ui_scale = 1.5);
+                gitviber_ui::theme::refresh(cx);
+                window.set_rem_size(px(16. * 1.5));
+                window.refresh();
+            });
+            draw(cx);
+            assert_eq!(drawn(cx)[L], Some(LEFT.min));
             assert!(shown(0) && !shown(last), "the last tab is cut off");
             let ws = workspace(cx);
             for at in [last, 0, last] {
@@ -3159,7 +3255,7 @@ mod tests {
                 draw(cx);
                 assert!(shown(at), "{} scrolled into view", ids[at]);
             }
-            assert!(super::wheel(&tabs, 60., cx) > 0.);
+            assert!(super::wheel(&tabs, 600., cx) > 0.);
             assert!(shown(0));
         }
 
@@ -3205,7 +3301,7 @@ mod tests {
             let ws = workspace(cx);
             cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_project(project, window, cx)));
             draw(cx);
-            assert_eq!(drawn(cx), [Some(320.), Some(260.), None]);
+            assert_eq!(drawn(cx), [Some(LEFT.base), Some(260.), None]);
             keys(cx, "alt-secondary-b");
             cx.update(|window, cx| {
                 ws.update(cx, |ws, cx| {
@@ -3226,7 +3322,7 @@ mod tests {
                 })
             });
             draw(cx);
-            assert_eq!(drawn(cx), [Some(320.), None, None]);
+            assert_eq!(drawn(cx), [Some(LEFT.base), None, None]);
             cx.update(|_, cx| ws.update(cx, |ws, cx| ws.close_project(cx)));
             resize(cx, (2400., 1350.));
             assert_eq!(drawn(cx), [None, None, None]);
@@ -3320,12 +3416,17 @@ mod tests {
                 assert_eq!(active, Some("changes"));
                 assert!(ws.read_with(cx, |ws, _| ws.built_panel("changes").is_some()));
                 assert!(open(cx)[L]);
-                assert_eq!(drawn(cx)[L], Some(320.), "the left side stays");
+                assert_eq!(drawn(cx)[L], Some(LEFT.base), "the left side stays");
             };
 
             let p = project(cx);
             assert!(cx.update(|_, cx| p.read(cx).is_folder()));
-            assert_eq!(drawn(cx)[L], Some(320.), "the folder's git init side");
+            // A folder opens in Sessions; the Git command brings its git init side.
+            assert!(cx.debug_bounds("sessions-side").is_some());
+            cx.dispatch_action(view::Changes);
+            draw(cx);
+            assert!(cx.debug_bounds("sessions-side").is_none());
+            assert_eq!(drawn(cx)[L], Some(LEFT.base), "the folder's git init side");
             // Initialize Repository: the empty state's last line, under the side's middle.
             let side = bounds(cx, L).expect("drawn");
             let mut y = side.center().y;
@@ -3354,6 +3455,159 @@ mod tests {
             draw(cx);
             assert!(cx.update(|_, cx| p.read(cx).is_repo()));
             changes_shown(cx);
+        }
+
+        /// With the sidebar on Sessions, asking for a Git panel showed nothing and left focus on
+        /// a field that wasn't drawn.
+        #[gpui_kit::test]
+        fn asking_for_a_git_panel_brings_the_sidebar_back_from_sessions(cx: &mut TestAppContext) {
+            use gitviber_ui::actions::{changes, history};
+            use gitviber_ui::state::LeftSidebarMode;
+
+            let project = setup("sessions-side", cx);
+            let made = std::process::Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(&project)
+                .status()
+                .is_ok_and(|s| s.success());
+            assert!(made);
+            cx.update(|cx| {
+                gitviber_ui::install_core(cx);
+                gitviber_changes::init(cx);
+                gitviber_history::init(cx);
+            });
+            let cx = &mut launch(Some(project), START, cx);
+            // The commands act on the window in front.
+            cx.update(|window, _| window.activate_window());
+            cx.run_until_parked();
+            let ws = workspace(cx);
+            let sessions = |cx: &mut VisualTestContext| {
+                cx.update(|window, cx| {
+                    UiState::update(cx, |s| s.left_mode = LeftSidebarMode::Sessions);
+                    window.refresh();
+                });
+                draw(cx);
+            };
+            let mode = |cx: &mut VisualTestContext| cx.update(|_, cx| UiState::get(cx).left_mode);
+            let brought = |cx: &mut VisualTestContext, panel: &str| {
+                draw(cx);
+                assert_eq!(mode(cx), LeftSidebarMode::Git, "{panel}");
+                let active = ws.read_with(cx, |ws, cx| ws.active_panel(Slot::Left, cx));
+                assert_eq!(active, Some(panel));
+                assert!(open(cx)[L], "{panel}");
+                let inside = cx.update(|window, cx| {
+                    ws.read(cx)
+                        .slot_focus(Slot::Left)
+                        .contains_focused(window, cx)
+                });
+                assert!(inside, "focus reached the {panel} panel");
+            };
+
+            sessions(cx);
+            cx.dispatch_action(changes::FocusMessage);
+            brought(cx, "changes");
+
+            sessions(cx);
+            cx.dispatch_action(history::Search);
+            brought(cx, "history");
+
+            // A commit's link in a terminal, with the sidebar hidden too.
+            sessions(cx);
+            cx.update(|window, cx| {
+                ws.update(cx, |ws, cx| ws.hide(Slot::Left, window, cx));
+                gitviber_refs::hooks::show_commit("0123456".into(), window, cx);
+            });
+            draw(cx);
+            assert_eq!(mode(cx), LeftSidebarMode::Git);
+            assert!(open(cx)[L]);
+
+            // What "Sign in…" on a GitHub error does, the panel built already.
+            cx.update(|window, cx| Workspace::ensure_panel(&ws, "pulls", window, cx));
+            sessions(cx);
+            cx.update(|window, cx| {
+                ws.update(cx, |ws, cx| {
+                    ws.show_panel("pulls", cx);
+                    ws.focus_slot(Slot::Left, window, cx);
+                });
+            });
+            brought(cx, "pulls");
+
+            // A panel built or read in the background leaves Sessions up.
+            sessions(cx);
+            cx.update(|window, cx| Workspace::ensure_panel(&ws, "issues", window, cx));
+            draw(cx);
+            assert_eq!(mode(cx), LeftSidebarMode::Sessions);
+        }
+
+        /// Pointed at, the rail names its projects over the content and nothing under it moves;
+        /// passing over it opens nothing. Hidden until pointed at, it takes no room.
+        #[gpui_kit::test]
+        fn the_rail_names_its_projects_over_the_content_when_pointed_at(cx: &mut TestAppContext) {
+            let project = setup("rail", cx);
+            let made = std::process::Command::new("git")
+                .args(["init", "-q"])
+                .current_dir(&project)
+                .status()
+                .is_ok_and(|s| s.success());
+            assert!(made);
+            cx.update(|cx| {
+                gitviber_ui::install_core(cx);
+                Settings::update(cx, |s| s.sidebar_projects = true);
+            });
+            let cx = &mut launch(Some(project), START, cx);
+            let point_at = |x: f32, cx: &mut VisualTestContext| {
+                cx.simulate_mouse_move(point(px(x), px(130.)), None, Modifiers::none());
+                cx.run_until_parked();
+            };
+            let wait = |ms: u64, cx: &mut VisualTestContext| {
+                cx.executor()
+                    .advance_clock(std::time::Duration::from_millis(ms));
+                draw(cx);
+            };
+            let open =
+                |cx: &mut VisualTestContext| cx.debug_bounds("project-rail-overlay").is_some();
+            draw(cx);
+            let tile = cx.debug_bounds("rail-current").expect("the open project");
+            let panel = bounds(cx, L).expect("drawn");
+
+            point_at(20., cx);
+            wait(60, cx);
+            assert!(!open(cx), "not at once");
+            wait(80, cx);
+            assert!(open(cx));
+            assert_eq!(
+                cx.debug_bounds("rail-current"),
+                Some(tile),
+                "tiles stay put"
+            );
+            assert_eq!(bounds(cx, L), Some(panel), "nothing is laid out again");
+
+            point_at(600., cx);
+            wait(100, cx);
+            assert!(open(cx), "a moment to come back");
+            wait(250, cx);
+            assert!(!open(cx));
+
+            point_at(20., cx);
+            wait(60, cx);
+            point_at(600., cx);
+            wait(300, cx);
+            assert!(!open(cx), "passing over");
+
+            cx.update(|window, cx| {
+                Settings::update(cx, |s| s.project_rail_on_hover = true);
+                window.refresh();
+            });
+            draw(cx);
+            assert!(cx.debug_bounds("rail-current").is_none(), "no column");
+            let wider = bounds(cx, L).expect("drawn");
+            assert!(wider.origin.x < panel.origin.x);
+            point_at(20., cx);
+            wait(300, cx);
+            assert!(!open(cx), "only the edge opens it");
+            point_at(1., cx);
+            wait(150, cx);
+            assert!(open(cx));
         }
 
         /// A repo git can't open shows what git said on both sides, not a skeleton for ever.
@@ -3392,7 +3646,7 @@ mod tests {
             }
             cx.update(|_, cx| ws.update(cx, |ws, cx| ws.set_terminal_maximized(false, cx)));
             draw(cx);
-            assert_eq!(drawn(cx), [Some(320.), Some(260.), height]);
+            assert_eq!(drawn(cx), [Some(LEFT.base), Some(260.), height]);
         }
 
         #[gpui_kit::test]
@@ -3424,11 +3678,11 @@ mod tests {
                 cx.update(|_, cx| ws.read(cx).terminal_maximized()),
                 "Cmd+B must not exit maximized terminal"
             );
-            assert_eq!(drawn(cx), [Some(320.), None, full_height]);
+            assert_eq!(drawn(cx), [Some(LEFT.base), None, full_height]);
             assert!(cx.debug_bounds("center").is_none());
             let left_b = bounds(cx, L).expect("left sidebar drawn");
             let term_b = bounds(cx, B).expect("terminal drawn");
-            assert_eq!(f32::from(term_b.size.width), START.0 - 320.);
+            assert_eq!(f32::from(term_b.size.width), START.0 - LEFT.base);
             assert_eq!(term_b.left(), left_b.right());
             assert_eq!(
                 cx.update(|window, cx| ws.read(cx).focused_part(window, cx)),
@@ -3440,7 +3694,7 @@ mod tests {
             cx.update(|_, cx| ws.update(cx, |ws, cx| ws.show_panel("history", cx)));
             draw(cx);
             assert!(cx.update(|_, cx| ws.read(cx).terminal_maximized()));
-            assert_eq!(drawn(cx), [Some(320.), None, full_height]);
+            assert_eq!(drawn(cx), [Some(LEFT.base), None, full_height]);
 
             // ⌘B again closes the left sidebar while keeping the terminal maximized.
             keys(cx, "secondary-b");
@@ -3479,7 +3733,7 @@ mod tests {
             // Asking for the code view (⌘1) leaves maximized mode and restores the normal layout.
             keys(cx, "secondary-1");
             assert!(!cx.update(|_, cx| ws.read(cx).terminal_maximized()));
-            assert_eq!(drawn(cx), [Some(320.), Some(260.), normal_height]);
+            assert_eq!(drawn(cx), [Some(LEFT.base), Some(260.), normal_height]);
             assert_eq!(open(cx), [true, true, true]);
         }
 
@@ -3513,12 +3767,12 @@ mod tests {
             draw(cx);
             keys(cx, "secondary-b");
             assert!(cx.update(|_, cx| ws.read(cx).terminal_maximized()));
-            assert_eq!(drawn(cx), [Some(320.), None, Some(column(START.1))]);
+            assert_eq!(drawn(cx), [Some(LEFT.base), None, Some(column(START.1))]);
 
             // Resizing while maximized with left sidebar open keeps terminal full-height.
             resize(cx, (1200., 760.));
             assert!(cx.update(|_, cx| ws.read(cx).terminal_maximized()));
-            assert_eq!(drawn(cx), [Some(320.), None, Some(column(760.))]);
+            assert_eq!(drawn(cx), [Some(LEFT.base), None, Some(column(760.))]);
 
             // Opening a file selection (as clicking in the sidebar does) exits maximized mode so
             // the file tab is visible, while keeping the left sidebar open.
@@ -3537,7 +3791,7 @@ mod tests {
             draw(cx);
             assert!(!cx.update(|_, cx| ws.read(cx).terminal_maximized()));
             assert!(cx.debug_bounds("center").is_some());
-            assert_eq!(drawn(cx)[L], Some(320.));
+            assert_eq!(drawn(cx)[L], Some(LEFT.base));
         }
 
         /// ⌘B ⌘J show a panel leaving focus where it is, unless nothing has it, and hide it

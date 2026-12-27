@@ -356,11 +356,25 @@ pub fn appearance(w: &SettingsWindow, cx: &App) -> Page {
             |s| s.ui_font_weight.to_string(),
             |s, v| s.ui_font_weight = v.parse().unwrap_or(s.ui_font_weight),
         ),
-        switch(
-            "Projects in the sidebar",
-            "Move the project picker to the far left. Right-click a project to choose an image or website icon.",
-            |s| s.sidebar_projects,
-            |s, v| s.sidebar_projects = v,
+        segmented(
+            "project-rail",
+            "Project rail",
+            "Your projects in a column at the window's left edge. On hover: hidden until the pointer gets there.",
+            [("always", "Always"), ("hover", "On hover"), ("off", "Off")]
+                .map(|(v, l)| (v.to_string(), l.to_string()))
+                .to_vec(),
+            |s| {
+                match (s.sidebar_projects, s.project_rail_on_hover) {
+                    (false, _) => "off",
+                    (true, true) => "hover",
+                    (true, false) => "always",
+                }
+                .to_string()
+            },
+            |s, v| {
+                s.sidebar_projects = v != "off";
+                s.project_rail_on_hover = v == "hover";
+            },
         ),
     ]);
     let mut page = Page::new().groups([

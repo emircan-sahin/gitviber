@@ -30,7 +30,7 @@ use crate::ui::connect::{ConnectView, gate_view};
 use crate::ui::dialogs::CreateIssueDialog;
 use crate::ui::labels::LabelPicker;
 use crate::ui::list::{
-    ListControls, ListPanel, filter_tabs, find_box, narrow_bar, selected_labels,
+    ListControls, ListPanel, filter_tabs, find_box, narrow_bar, selected_labels, watch_list_width,
 };
 use crate::ui::pulls_panel::{main_of, use_project};
 use crate::ui::rows::{ROW, RowKey, Rows, focus_page, row_key};
@@ -62,6 +62,30 @@ impl ListPanel for IssuesPanel {
 
     fn focus_rows(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.rows[0].focus.focus(window, cx);
+    }
+
+    fn pick_labels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let repos = std::iter::once(None)
+            .chain(self.upstream(cx).map(Some))
+            .collect();
+        let weak = cx.weak_entity();
+        let hint = (self.controls.labels.len() > 1).then(|| "Issues with all of them".into());
+        LabelPicker::open(
+            repos,
+            self.controls.labels.clone(),
+            hint,
+            std::rc::Rc::new(move |labels, window, cx| {
+                weak.update(cx, |this, cx| {
+                    this.controls.labels = labels;
+                    this.narrowed(window, cx);
+                    cx.notify();
+                })
+                .ok();
+            }),
+            None,
+            window,
+            cx,
+        );
     }
 }
 
@@ -223,30 +247,6 @@ impl IssuesPanel {
 
     fn create(&self, target: Target, repo: String, window: &mut Window, cx: &mut App) {
         CreateIssueDialog::open(self.ctx.workspace.clone(), target, repo, window, cx);
-    }
-
-    fn pick_labels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let repos = std::iter::once(None)
-            .chain(self.upstream(cx).map(Some))
-            .collect();
-        let weak = cx.weak_entity();
-        let hint = (self.controls.labels.len() > 1).then(|| "Issues with all of them".into());
-        LabelPicker::open(
-            repos,
-            self.controls.labels.clone(),
-            hint,
-            std::rc::Rc::new(move |labels, window, cx| {
-                weak.update(cx, |this, cx| {
-                    this.controls.labels = labels;
-                    this.narrowed(window, cx);
-                    cx.notify();
-                })
-                .ok();
-            }),
-            None,
-            window,
-            cx,
-        );
     }
 
     /// A key on a pane's rows (see `rows`).
@@ -765,21 +765,6 @@ impl Render for IssuesPanel {
                     .items_center()
                     .gap(px(2.))
                     .child(
-                        Button::new("pick-labels")
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::Tag)
-                            .label(if self.controls.labels.is_empty() {
-                                "Label".to_string()
-                            } else {
-                                format!("Label {}", self.controls.labels.len())
-                            })
-                            .tooltip("Filter by label")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.pick_labels(window, cx)),
-                            ),
-                    )
-                    .child(
                         Button::new("refresh")
                             .ghost()
                             .xsmall()
@@ -794,8 +779,8 @@ impl Render for IssuesPanel {
                             Button::new("new-issue")
                                 .small()
                                 .icon(IconName::Plus)
-                                .label("New")
                                 .tooltip("New issue")
+                                .accessibility_label("New issue")
                                 .disabled(origin.is_none())
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     this.create(None, repo.clone(), window, cx)
@@ -878,6 +863,8 @@ impl Render for IssuesPanel {
         div()
             .id("issues-panel")
             .track_focus(&self.focus)
+            .relative()
+            .child(watch_list_width(&self.controls, cx))
             .on_action(cx.listener(|this, _: &editor::Find, window, cx| {
                 this.controls.open_find(window, cx);
                 cx.notify();

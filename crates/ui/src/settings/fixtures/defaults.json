@@ -92,6 +92,7 @@
   "openInCustom": [],
   "openInHideBuiltins": false,
   "sidebarProjects": false,
+  "projectRailOnHover": false,
   "voiceEnabled": false,
   "voiceStyle": "smart",
   "voiceLanguage": "auto",

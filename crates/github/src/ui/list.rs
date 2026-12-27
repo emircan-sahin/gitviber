@@ -3,16 +3,18 @@
 //! filters the rows loaded. The chips, labels and author are kept per repository.
 
 use gitviber_ui::AppTheme;
-use gitviber_ui::widgets::CountBadge;
+use gitviber_ui::widgets::{CountBadge, watch_width};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Icon, Sizable as _};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Div, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, KeyDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px, rems,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, FocusHandle,
+    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    prelude::FluentBuilder as _, px, rems,
 };
 
 use crate::logic::narrow::{Choice, Filter, ListKind, Narrow, Scope, compact_count, scopes_for};
@@ -27,6 +29,8 @@ pub trait ListPanel: 'static + Sized {
     fn narrowed(&mut self, window: &mut Window, cx: &mut Context<Self>);
     /// Where ↓ and ↵ in the filter box go: the rows.
     fn focus_rows(&mut self, window: &mut Window, cx: &mut Context<Self>);
+    /// The label filter's picker.
+    fn pick_labels(&mut self, window: &mut Window, cx: &mut Context<Self>);
 }
 
 pub struct ListControls {
@@ -42,6 +46,8 @@ pub struct ListControls {
     pub find_open: bool,
     pub needle: String,
     pub tabs_focus: FocusHandle,
+    /// The panel's, as last drawn: a narrow one says its filters in one row.
+    pub width: Pixels,
     _find: Vec<Subscription>,
 }
 
@@ -84,6 +90,7 @@ impl ListControls {
             find_open: false,
             needle: String::new(),
             tabs_focus: cx.focus_handle(),
+            width: px(0.),
             _find: vec![sub],
         }
     }
@@ -180,6 +187,18 @@ fn change<P: ListPanel>(
     })
 }
 
+/// The panel is drawn, and narrower than `width` at scale 1.
+fn narrower(c: &ListControls, width: f32, t: &AppTheme) -> bool {
+    c.width > px(0.) && c.width < t.scaled(width)
+}
+
+/// What a list's root draws to learn its width.
+pub fn watch_list_width<P: ListPanel>(c: &ListControls, cx: &mut Context<P>) -> impl IntoElement {
+    watch_width(cx.weak_entity(), c.width, |this: &mut P, width, _| {
+        this.controls().width = width
+    })
+}
+
 /// Open / Closed / All, each with its count when known (Closed is All less Open, so uncounted).
 /// One tab stop: ←/→ pick the neighbour.
 pub fn filter_tabs<P: ListPanel>(
@@ -189,6 +208,8 @@ pub fn filter_tabs<P: ListPanel>(
 ) -> gpui_kit::Stateful<Div> {
     let t = theme(cx);
     let value = c.filter;
+    // The counts give way before a word is cut.
+    let narrow = narrower(c, 270., &t);
     let tabs: Vec<AnyElement> = Filter::ALL
         .into_iter()
         .map(|f| {
@@ -208,7 +229,7 @@ pub fn filter_tabs<P: ListPanel>(
                 .h(t.scaled(22.))
                 .overflow_hidden()
                 .whitespace_nowrap()
-                .px(px(6.))
+                .px(px(5.))
                 .rounded(px(3.))
                 .cursor_pointer()
                 .text_size(rems(0.72))
@@ -218,7 +239,7 @@ pub fn filter_tabs<P: ListPanel>(
                     d.text_color(t.subtle).hover(move |s| s.text_color(hover))
                 })
                 .child(f.label())
-                .when_some(count, |d, n| {
+                .when_some(count.filter(|_| !narrow), |d, n| {
                     d.child(CountBadge::new(compact_count(n)).active(on))
                 })
                 .on_click(change(cx, move |c, _| c.filter = f))
@@ -272,6 +293,7 @@ fn chip(
     let hover = t.hover;
     div()
         .id(id)
+        .debug_selector(|| id.into())
         .flex_none()
         .h(t.scaled(22.))
         .overflow_hidden()
@@ -300,9 +322,118 @@ fn chip(
         .child(label.into())
 }
 
+/// The label filter: a tag alone, tinted with how many are picked beside it.
+fn label_chip<P: ListPanel>(c: &ListControls, t: &AppTheme, cx: &mut Context<P>) -> AnyElement {
+    let picked = c.labels.len();
+    let tint = if picked > 0 {
+        t.primary
+    } else {
+        t.muted_foreground
+    };
+    Button::new("pick-labels")
+        .ghost()
+        .xsmall()
+        .icon(Icon::new(IconName::Tag).text_color(tint))
+        .when(picked > 0, |b| b.label(picked.to_string()))
+        .tooltip("Filter by label")
+        .accessibility_label("Filter by label")
+        .on_click(cx.listener(|this: &mut P, _, window, cx| this.pick_labels(window, cx)))
+        .into_any_element()
+}
+
+/// Draft and Ready: at most one on.
+fn draft_chips<P: ListPanel>(choice: Choice, t: &AppTheme, cx: &mut Context<P>) -> [AnyElement; 2] {
+    [
+        ("chip-draft", "Draft", true),
+        ("chip-ready", "Ready", false),
+    ]
+    .map(|(id, label, value)| {
+        let on = choice.draft == Some(value);
+        chip(id, label, on, None, t)
+            .on_click(change(cx, move |c, cx| {
+                c.set_choice(
+                    Choice {
+                        draft: (!on).then_some(value),
+                        ..choice
+                    },
+                    cx,
+                )
+            }))
+            .into_any_element()
+    })
+}
+
+/// A narrow list's scope: one button that shows the choice and offers the others.
+fn scope_menu<P: ListPanel>(
+    c: &ListControls,
+    me_off: Option<&'static str>,
+    cx: &mut Context<P>,
+) -> AnyElement {
+    let (kind, choice, author) = (c.kind, c.choice, c.author.is_some());
+    let current = scopes_for(kind)
+        .find(|s| choice.scope == Some(s.id))
+        .map_or("All", |s| s.label);
+    let panel = cx.weak_entity();
+    let menu = Button::new("scope-menu")
+        .outline()
+        .xsmall()
+        .label(current)
+        .dropdown_caret(true)
+        .dropdown_menu(move |mut menu, _, _| {
+            let pick = |scope: Option<Scope>| {
+                let panel = panel.clone();
+                move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                    let _ = panel.update(cx, |this, cx| {
+                        let c = this.controls();
+                        let choice = c.choice;
+                        c.set_choice(Choice { scope, ..choice }, cx);
+                        if scope.is_none() {
+                            c.author = None;
+                        }
+                        this.narrowed(window, cx);
+                        cx.notify();
+                    });
+                }
+            };
+            menu = menu.item(
+                PopupMenuItem::new("All")
+                    .checked(choice.scope.is_none() && !author)
+                    .on_click(pick(None)),
+            );
+            for s in scopes_for(kind) {
+                menu = menu.item(
+                    PopupMenuItem::new(s.label)
+                        .checked(choice.scope == Some(s.id))
+                        .disabled(me_off.is_some())
+                        .on_click(pick(Some(s.id))),
+                );
+            }
+            match me_off {
+                Some(why) => menu.separator().item(PopupMenuItem::label(why)),
+                None => menu,
+            }
+        });
+    div()
+        .debug_selector(|| "scope-menu".into())
+        .child(menu)
+        .into_any_element()
+}
+
+fn chip_row() -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .flex_wrap()
+        .items_center()
+        .gap(px(4.))
+        .px(px(8.))
+        .py(px(6.))
+        .border_b_1()
+}
+
 /// The chips under a list's header: All, then whose work it is, and for pull requests drafts or
-/// those ready. One scope at a time; Draft and Ready toggle. `me_off`: why the ones that name the
-/// account are off.
+/// those ready, and the label filter. One scope at a time; Draft and Ready toggle. `me_off`: why
+/// the ones that name the account are off.
 pub fn narrow_bar<P: ListPanel>(
     c: &ListControls,
     me_off: Option<&'static str>,
@@ -310,6 +441,32 @@ pub fn narrow_bar<P: ListPanel>(
 ) -> Div {
     let t = theme(cx);
     let choice = c.choice;
+    let author = c.author.as_ref().map(|author| {
+        removable(
+            "chip-author",
+            div()
+                .min_w_0()
+                .whitespace_nowrap()
+                .truncate()
+                .child(gitviber_ui::widgets::single_line(&format!(
+                    "Author: {author}"
+                )))
+                .into_any_element(),
+            change(cx, |c, cx| c.set_author(None, cx)),
+            &t,
+        )
+    });
+    if narrower(c, 340., &t) {
+        let mut row = vec![scope_menu(c, me_off, cx)];
+        row.extend(author);
+        if c.kind == ListKind::Pulls {
+            row.extend(draft_chips(choice, &t, cx));
+        }
+        return chip_row()
+            .border_color(t.border)
+            .children(row)
+            .child(div().ml_auto().child(label_chip(c, &t, cx)));
+    }
     let mut chips: Vec<AnyElement> = vec![
         chip(
             "chip-all",
@@ -346,21 +503,7 @@ pub fn narrow_bar<P: ListPanel>(
         }
         chips.push(el.into_any_element());
     }
-    if let Some(author) = &c.author {
-        chips.push(removable(
-            "chip-author",
-            div()
-                .min_w_0()
-                .whitespace_nowrap()
-                .truncate()
-                .child(gitviber_ui::widgets::single_line(&format!(
-                    "Author: {author}"
-                )))
-                .into_any_element(),
-            change(cx, |c, cx| c.set_author(None, cx)),
-            &t,
-        ));
-    }
+    chips.extend(author);
     if c.kind == ListKind::Pulls {
         chips.push(
             div()
@@ -370,51 +513,10 @@ pub fn narrow_bar<P: ListPanel>(
                 .bg(t.border)
                 .into_any_element(),
         );
-        let draft = choice.draft;
-        chips.push(
-            chip("chip-draft", "Draft", draft == Some(true), None, &t)
-                .on_click(change(cx, move |c, cx| {
-                    c.set_choice(
-                        Choice {
-                            draft: if draft == Some(true) {
-                                None
-                            } else {
-                                Some(true)
-                            },
-                            ..choice
-                        },
-                        cx,
-                    )
-                }))
-                .into_any_element(),
-        );
-        chips.push(
-            chip("chip-ready", "Ready", draft == Some(false), None, &t)
-                .on_click(change(cx, move |c, cx| {
-                    c.set_choice(
-                        Choice {
-                            draft: if draft == Some(false) {
-                                None
-                            } else {
-                                Some(false)
-                            },
-                            ..choice
-                        },
-                        cx,
-                    )
-                }))
-                .into_any_element(),
-        );
+        chips.extend(draft_chips(choice, &t, cx));
     }
-    div()
-        .flex()
-        .flex_none()
-        .flex_wrap()
-        .items_center()
-        .gap(px(4.))
-        .px(px(8.))
-        .py(px(6.))
-        .border_b_1()
+    chips.push(label_chip(c, &t, cx));
+    chip_row()
         .border_color(t.border)
         .children(chips)
         // The dimmed chips' reason, said where it's seen rather than only on hover.
@@ -593,4 +695,65 @@ pub fn find_box<P: ListPanel>(c: &ListControls, cx: &mut Context<P>) -> Option<D
                     })),
             ),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::{Render, TestAppContext, size};
+
+    use super::*;
+
+    struct Host(ListControls);
+
+    impl ListPanel for Host {
+        fn controls(&mut self) -> &mut ListControls {
+            &mut self.0
+        }
+        fn narrowed(&mut self, _: &mut Window, _: &mut Context<Self>) {}
+        fn focus_rows(&mut self, _: &mut Window, _: &mut Context<Self>) {}
+        fn pick_labels(&mut self, _: &mut Window, _: &mut Context<Self>) {}
+    }
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .relative()
+                .size_full()
+                .child(watch_list_width(&self.0, cx))
+                .child(narrow_bar(&self.0, None, cx))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn a_narrow_list_says_its_filters_in_one_row(cx: &mut TestAppContext) {
+        gitviber_ui::test_support::config_dir("github-narrow-list");
+        cx.update(|cx| {
+            gitviber_ui::init(cx);
+            crate::store::init(cx);
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            Host(ListControls::new(
+                ListKind::Pulls,
+                "/repo".into(),
+                window,
+                cx,
+            ))
+        });
+        let at = |width: f32, cx: &mut gpui_kit::VisualTestContext| {
+            cx.simulate_resize(size(px(width), px(400.)));
+            // The width is learnt in one frame and used in the next.
+            for _ in 0..2 {
+                cx.update(|window, _| window.refresh());
+                cx.run_until_parked();
+            }
+            (
+                cx.debug_bounds("scope-menu").is_some(),
+                cx.debug_bounds("chip-all").is_some(),
+                cx.debug_bounds("chip-draft").is_some(),
+            )
+        };
+        assert_eq!(at(400., cx), (false, true, true));
+        assert_eq!(at(280., cx), (true, false, true));
+        assert_eq!(at(400., cx), (false, true, true));
+    }
 }

@@ -11,6 +11,7 @@ mod project_tile;
 mod relative_time;
 mod skeleton;
 mod toggle;
+mod watch_width;
 
 pub use badges::{
     ChangeKind, CountBadge, LineCounts, Look, PathLabel, StatusDot, StatusLetter, StatusPill,
@@ -32,6 +33,7 @@ pub use relative_time::{
 };
 pub use skeleton::PanelSkeleton;
 pub use toggle::{Toggle, segmented};
+pub use watch_width::watch_width;
 
 pub(crate) fn init(cx: &mut gpui_kit::App) {
     keycaps::init(cx);

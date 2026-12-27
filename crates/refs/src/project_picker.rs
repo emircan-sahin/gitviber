@@ -34,6 +34,7 @@ mod chip;
 mod menu;
 
 pub use chip::{ProjectChip, project_chip, switch_project};
+pub use menu::color_submenu;
 use menu::project_menu;
 
 /// The row the keys act on, by what it shows, so a change of the list keeps it.
@@ -440,7 +441,6 @@ impl ProjectPicker {
             t.subtle
         };
         let org = &UiState::get(cx).project_org;
-        let color = org.colors.get(path).cloned();
         let folders: Vec<(u64, String)> =
             org.folders.iter().map(|f| (f.id, f.name.clone())).collect();
         let (hover, click, drop_to) = (path.to_string(), path.to_string(), path.to_string());
@@ -506,17 +506,7 @@ impl ProjectPicker {
                 });
             })
             .context_menu(move |menu, window, cx| {
-                project_menu(
-                    menu,
-                    &path,
-                    place,
-                    current,
-                    color.as_deref(),
-                    &folders,
-                    &weak,
-                    window,
-                    cx,
-                )
+                project_menu(menu, &path, place, current, &folders, &weak, window, cx)
             })
             .into_any_element()
     }
