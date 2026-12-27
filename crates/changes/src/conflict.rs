@@ -621,7 +621,7 @@ impl ConflictView {
                 self.resolve_whole(self.whole_pick, window, cx);
             } else {
                 let why = Toast::info("Pick the side of the file to keep.");
-                self.toast(why.title("Mark resolved not run"), window, cx);
+                self.toast(why.title("Not marked resolved yet"), window, cx);
             }
             return;
         }
@@ -641,7 +641,7 @@ impl ConflictView {
                 "blocks have"
             }
         ));
-        self.toast(why.title("Mark resolved not run"), window, cx);
+        self.toast(why.title("Not marked resolved yet"), window, cx);
     }
 
     /// Resolved: the tab goes on to the next conflicted file in Changes.

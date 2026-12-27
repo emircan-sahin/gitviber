@@ -662,7 +662,7 @@ impl Render for ProjectPicker {
                     .child(action(
                         "project-open",
                         IconName::Plus,
-                        "Open repository…",
+                        "Open Project…",
                         Keycaps::command("file.openRepo", cx),
                         Box::new(file::OpenRepo),
                     ))

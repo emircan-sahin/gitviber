@@ -94,7 +94,7 @@ pub static COMMANDS: &[Command] = &[
         General,
         &["cmd+/"],
     ),
-    cmd::<file::OpenRepo>("file.openRepo", "Open Repository", General, &["cmd+o"]),
+    cmd::<file::OpenRepo>("file.openRepo", "Open Project", General, &["cmd+o"]),
     cmd::<file::CloneRepo>("file.cloneRepo", "Clone Repository", General, &[]),
     cmd::<file::SwitchProject>("file.switchProject", "Switch Project", General, &[]),
     // The file watcher refreshes on its own; this is for changes it can't see.

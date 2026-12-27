@@ -117,7 +117,7 @@ pub fn no_project(window: &mut Window, cx: &mut App) -> AnyElement {
                                         .gap_2()
                                         .w_full()
                                         .child(Icon::new(IconName::FolderOpen).small())
-                                        .child("Open repository")
+                                        .child("Open Project…")
                                         .child(div().ml_auto().child(open_keys)),
                                 )
                                 .on_click(|_, window, cx| {

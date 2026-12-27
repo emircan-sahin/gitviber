@@ -2587,7 +2587,7 @@ impl ChangesPanel {
                                 if filtering {
                                     format!("Discard {} shown…", discardable.len())
                                 } else {
-                                    "Discard".into()
+                                    "Discard all…".into()
                                 },
                             )
                             .on_click(cx.listener(
@@ -3447,10 +3447,12 @@ impl ChangesPanel {
                 }
             )
         } else if left > 0 {
-            format!(
-                "{left} {} left. Resolve them, then continue.",
-                if left == 1 { "conflict" } else { "conflicts" }
-            )
+            let (what, them) = if left == 1 {
+                ("conflict", "it")
+            } else {
+                ("conflicts", "them")
+            };
+            format!("{left} {what} left. Resolve {them}, then continue.")
         } else {
             "All conflicts resolved. Continue to finish.".into()
         };
@@ -6317,7 +6319,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(
             last_toast(&ws, cx).as_deref(),
-            Some("Mark resolved not run")
+            Some("Not marked resolved yet")
         );
         // ⇧F7: back to block 1, whose side a key replaces, and the cursor stays; F7: block 2.
         // Were F7 and ⇧F7 no-ops, block 2 would take both keys and block 1 keep incoming. They
