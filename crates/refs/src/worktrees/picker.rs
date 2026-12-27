@@ -3,7 +3,7 @@
 //! worktree by; the folder comes second. Each one's changes are counted as the picker opens,
 //! a few at a time, never before.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use gitviber_core::api;
 use gitviber_ui::keymap::worktree as wt_actions;
@@ -961,6 +961,12 @@ impl Render for WorktreePicker {
         );
         let branches = self.state.read(cx).branches.clone();
         let offer = main_back_offer(&self.list, &branches);
+        let typed: HashSet<String> = self
+            .list
+            .iter()
+            .filter(|w| !gitviber_ui::kept_edits::under(&w.path, cx).is_empty())
+            .map(|w| w.path.clone())
+            .collect();
         let merged: Vec<Cleanable> = cleanable(
             &self.list,
             &self.states,
@@ -973,6 +979,7 @@ impl Render for WorktreePicker {
                 })
             },
             |p| hooks::terminals_in(p, cx),
+            |p| typed.contains(p),
         );
         let rows: Vec<AnyElement> = self
             .list

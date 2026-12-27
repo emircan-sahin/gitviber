@@ -14,6 +14,7 @@ use crate::text::{Bar, BarKind};
 
 mod edits;
 mod oldbugs;
+mod open_from_tab;
 
 struct Host(Option<AnyView>);
 
@@ -233,10 +234,9 @@ fn file_tabs_opened_and_closed_give_their_entities_back(cx: &mut TestAppContext)
         cx.run_until_parked();
         let open = cx.update(|_, cx| ws.read(cx).tabs().len());
         assert_eq!(open, 1);
-        cx.update(|window, cx| {
-            ws.update(cx, |ws, cx| ws.close_active_tab(cx));
-            window.draw(cx).clear(cx);
-        });
+        cx.update(|_, cx| ws.update(cx, |ws, cx| ws.close_active_tab(cx)));
+        // Drawn once the close has run, as the app draws.
+        cx.update(|window, cx| window.draw(cx).clear(cx));
         cx.run_until_parked();
     }
     cx.update(|_, cx| cx.assert_no_new_leaks(&snapshot));

@@ -2640,6 +2640,7 @@ impl PullView {
                     let hover = t.hover;
                     div()
                         .id(("file", ix))
+                        .debug_selector(move || format!("pull-file-{ix}"))
                         .flex()
                         .items_center()
                         .gap(px(8.))
@@ -3549,6 +3550,34 @@ mod tests {
         draw(cx);
         assert!(shown(281, cx));
         assert_eq!(finder.read_with(cx, |f, _| f.state()), (Some(1), 2, None));
+    }
+
+    /// A file of a pull request's page opens while the page is being updated.
+    #[gpui_kit::test]
+    fn a_click_on_a_file_opens_it_from_the_pull_requests_own_tab(cx: &mut TestAppContext) {
+        use gitviber_ui::test_support::{center_window, opens_from_tab, settle};
+        use gitviber_ui::workspace::Selection;
+        setup(cx);
+        let ws = cx.update(|cx| cx.new(Workspace::new));
+        let cx = center_window(&ws, cx);
+        let sel = Selection::Pull {
+            pull: Arc::new(crate::ui::core_pull(&pull(1))),
+        };
+        cx.update(|window, cx| ws.update(cx, |ws, cx| assert!(ws.open(sel, false, window, cx))));
+        // The read finds no repository; the page is filled as it would have.
+        settle(cx);
+        let view = cx.update(|_, cx| {
+            let tab = ws.read(cx).tabs().active().unwrap();
+            tab.item.view().unwrap().downcast::<PullView>().unwrap()
+        });
+        view.update(cx, |v, cx| {
+            fill(v);
+            cx.notify();
+        });
+        opens_from_tab(&ws, "pr-file:1@def..abc:src/f0.rs", cx, |cx| {
+            let at = cx.debug_bounds("pull-file-0").expect("the files show");
+            cx.simulate_click(at.center(), Default::default());
+        });
     }
 
     fn open_page(cx: &mut TestAppContext) -> (Entity<PullView>, &mut VisualTestContext) {

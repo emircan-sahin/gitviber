@@ -2257,6 +2257,7 @@ impl DiffView {
             .when(open_file && self.source.file.status != "D", |el| {
                 el.child(
                     Button::new("open-file")
+                        .debug_selector(|| "open-file".into())
                         .xsmall()
                         .icon(Lucide::FileCode)
                         .map(|b| labeled(b, "Open file", compact))

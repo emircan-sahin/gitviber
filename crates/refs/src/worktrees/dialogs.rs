@@ -1122,7 +1122,7 @@ impl CleanUp {
         }
     }
 
-    fn blocked(&self, c: &Cleanable, cx: &App) -> Option<String> {
+    fn blocked(&self, c: &Cleanable, cx: &mut App) -> Option<String> {
         let w = &c.worktree;
         if w.locked {
             return Some(format!(
@@ -1137,6 +1137,10 @@ impl CleanUp {
             0 => {}
             1 => return Some("A terminal runs in it".into()),
             n => return Some(format!("{n} terminals run in it")),
+        }
+        // Typed since the list was made.
+        if !gitviber_ui::kept_edits::under(&w.path, cx).is_empty() {
+            return Some("Unsaved typing in it: remove it from its row to drop it".into());
         }
         match self.states.get(&w.path) {
             Some(Read::Failed(e)) => return Some(e.clone()),
@@ -1160,7 +1164,7 @@ impl CleanUp {
         None
     }
 
-    fn chosen(&self, cx: &App) -> Vec<Cleanable> {
+    fn chosen(&self, cx: &mut App) -> Vec<Cleanable> {
         self.list
             .iter()
             .filter(|c| {
@@ -1327,7 +1331,8 @@ impl Render for CleanUp {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.app_theme().clone();
         let chosen = self.chosen(cx).len();
-        let rows = self.list.clone().into_iter().enumerate().map(|(i, c)| {
+        let mut rows = Vec::new();
+        for (i, c) in self.list.clone().into_iter().enumerate() {
             let w = c.worktree.clone();
             let why = self.blocked(&c, cx);
             let read = self.states.contains_key(&w.path);
@@ -1339,7 +1344,7 @@ impl Render for CleanUp {
                     None => "Looking for ignored files…".into(),
                 });
             let path = w.path.clone();
-            div()
+            let row = div()
                 .flex()
                 .items_start()
                 .gap_2()
@@ -1395,8 +1400,9 @@ impl Render for CleanUp {
                                 })
                                 .child(line),
                         ),
-                )
-        });
+                );
+            rows.push(row);
+        }
         let label = if chosen > 1 {
             format!("Remove {}", plural(chosen, "worktree"))
         } else {

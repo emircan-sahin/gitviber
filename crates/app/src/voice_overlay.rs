@@ -127,6 +127,11 @@ enum Phase {
         /// Why it is offered when that isn't the target's doing: something broke off.
         warning: Option<String>,
     },
+    /// A finished transcript just dismissed, held to be offered again by Undo.
+    Dismissed {
+        text: String,
+        warning: Option<String>,
+    },
     Error {
         message: String,
         open_settings: bool,
@@ -252,7 +257,11 @@ impl VoiceOverlay {
     pub fn is_cancellable(&self) -> bool {
         !matches!(
             self.phase,
-            Phase::Idle | Phase::Inserted { .. } | Phase::Cancelled { .. } | Phase::Silent { .. }
+            Phase::Idle
+                | Phase::Inserted { .. }
+                | Phase::Cancelled { .. }
+                | Phase::Dismissed { .. }
+                | Phase::Silent { .. }
         )
     }
 
@@ -708,8 +717,17 @@ impl VoiceOverlay {
         }
     }
 
-    /// Cancels an active dictation, or dismisses what is shown. A long one is held for Undo.
+    /// Cancels an active dictation, or dismisses what is shown. A long one, or a finished
+    /// transcript not yet copied, is held for Undo.
     pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        if let Phase::TranscriptReady { text, warning } = &mut self.phase {
+            let (text, warning) = (std::mem::take(text), warning.take());
+            // Its recording is done with.
+            self.discard(cx);
+            self.phase = Phase::Dismissed { text, warning };
+            self.expire_undo(cx);
+            return;
+        }
         let long = match &self.phase {
             Phase::Listening { started, .. } => started.elapsed() > UNDO_AFTER,
             Phase::Finalizing { recorded, .. } => *recorded > UNDO_AFTER,
@@ -742,10 +760,18 @@ impl VoiceOverlay {
             interim,
         };
         // In the polling's place: what the session says waits for Undo.
+        self.expire_undo(cx);
+    }
+
+    /// Lets what is held for Undo go after `UNDO_FOR`.
+    fn expire_undo(&mut self, cx: &mut Context<Self>) {
         self.poll_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(UNDO_FOR).await;
             let _ = this.update(cx, |this, cx| {
-                if matches!(this.phase, Phase::Cancelled { .. }) {
+                if matches!(
+                    this.phase,
+                    Phase::Cancelled { .. } | Phase::Dismissed { .. }
+                ) {
                     this.discard(cx);
                 }
             });
@@ -765,6 +791,13 @@ impl VoiceOverlay {
 
     /// Finishes a cancelled dictation as if Stop had been pressed, into the same target.
     fn undo_cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Phase::Dismissed { text, warning } = &mut self.phase {
+            let (text, warning) = (std::mem::take(text), warning.take());
+            self.poll_task = None;
+            self.phase = Phase::TranscriptReady { text, warning };
+            cx.notify();
+            return;
+        }
         let Phase::Cancelled {
             transcript,
             interim,
@@ -1057,14 +1090,18 @@ impl Render for VoiceOverlay {
                     .child("No speech heard")
                     .into_any_element(),
             ),
-            Phase::Cancelled { .. } => (
+            Phase::Cancelled { .. } | Phase::Dismissed { .. } => (
                 None,
                 h_flex()
                     .items_center()
                     .gap_2()
                     .text_size(rems(BODY_REMS))
                     .text_color(t.muted_foreground)
-                    .child("Cancelled")
+                    .child(if matches!(self.phase, Phase::Cancelled { .. }) {
+                        "Cancelled"
+                    } else {
+                        "Dismissed"
+                    })
                     .child("·")
                     .child(
                         Button::new("voice-undo")
@@ -2109,6 +2146,39 @@ mod tests {
             v.show_final(String::new());
         });
         assert_eq!(shown(cx), ("Bir subagent.".into(), String::new()));
+    }
+
+    /// Escape reaches the overlay before the terminal or editor, often meant for them: the
+    /// finished text it dismisses can be had back for a while.
+    #[gpui_kit::test]
+    fn a_dismissed_transcript_can_be_undone(cx: &mut TestAppContext) {
+        let (host, cx) = open(cx);
+        let v = voice(&host, cx);
+        let dismiss = |cx: &mut VisualTestContext| {
+            v.update(cx, |v, cx| {
+                v.offer("Bir subagent.", Some("It broke off.".into()));
+                cx.notify();
+            });
+            cx.run_until_parked();
+            assert!(v.update(cx, |v, cx| v.handle_escape(cx)));
+            cx.run_until_parked();
+            // The next Esc is the terminal's.
+            assert!(v.read_with(cx, |v, _| !v.is_cancellable()));
+        };
+        dismiss(cx);
+        v.update_in(cx, |v, window, cx| v.undo_cancel(window, cx));
+        v.read_with(cx, |v, _| {
+            assert!(matches!(
+                &v.phase,
+                Phase::TranscriptReady { text, warning: Some(w) }
+                    if text == "Bir subagent." && w == "It broke off."
+            ));
+        });
+        dismiss(cx);
+        cx.executor().advance_clock(UNDO_FOR);
+        cx.run_until_parked();
+        assert!(v.read_with(cx, |v, _| matches!(v.phase, Phase::Idle)));
+        assert!(cx.debug_bounds("voice-pill").is_none());
     }
 
     #[gpui_kit::test]

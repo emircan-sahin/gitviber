@@ -1316,7 +1316,8 @@ fn ask_remove(
         }
     };
     let terminals = crate::hooks::terminals_in(&w.path, cx);
-    let question = removal_question(&w, &check, terminals);
+    let kept = gitviber_ui::kept_edits::under(&w.path, cx);
+    let question = removal_question(&w, &check, terminals, &kept);
     let agreed = git::Agreed {
         uncommitted: check.uncommitted.ok(),
         force: w.locked,
@@ -1360,8 +1361,14 @@ fn listed<T: AsRef<str>>(names: &[T]) -> String {
     }
 }
 
-/// What deleting (or pruning) `w` asks: everything `check` found that goes with it.
-fn removal_question(w: &Worktree, check: &git::RemovalCheck, terminals: usize) -> Ask {
+/// What deleting (or pruning) `w` asks: everything `check` found that goes with it, and the
+/// files in `kept`, whose typing was never saved.
+fn removal_question(
+    w: &Worktree,
+    check: &git::RemovalCheck,
+    terminals: usize,
+    kept: &[String],
+) -> Ask {
     let name = folder_name(&w.path);
     let reason = w.lock_reason.as_deref();
     let mut text = vec![match (w.prunable, w.locked) {
@@ -1396,6 +1403,12 @@ fn removal_question(w: &Worktree, check: &git::RemovalCheck, terminals: usize) -
         Err(e) => text.push(format!(
             "Checking it for uncommitted changes failed, so there may be work in it. Git checks once more and won't delete it if it finds any.\n{e}"
         )),
+    }
+    if !kept.is_empty() {
+        text.push(format!(
+            "What you typed and haven't saved in {} is lost too.",
+            listed(kept)
+        ));
     }
     if let Some(branch) = &check.kept_on {
         let n = check.commits;
@@ -1443,7 +1456,7 @@ fn removal_question(w: &Worktree, check: &git::RemovalCheck, terminals: usize) -
         text.push(losses.join("\n"));
     }
     let question = Ask::new(title, text.join("\n\n"), ok);
-    if w.prunable && !w.locked {
+    if w.prunable && !w.locked && kept.is_empty() {
         question
     } else {
         question.danger()
@@ -1493,7 +1506,7 @@ fn go_remove(
         after_yes(rx, window, cx, move |win, cx| with(&weak, win, cx, |s, win, cx| go_remove(s, w, agreed, None, win, cx)));
         true
     });
-    let path = w.path.clone();
+    let (path, gone) = (w.path.clone(), w.path);
     let rx = run(
         state,
         action,
@@ -1501,9 +1514,13 @@ fn go_remove(
         window,
         cx,
     );
-    if let Some(then) = then {
-        after_yes(rx, window, cx, then);
-    }
+    // Only once it's gone: a removal git refused leaves the typing where it was.
+    after_yes(rx, window, cx, move |window, cx| {
+        gitviber_ui::kept_edits::drop_under(&gone, cx);
+        if let Some(then) = then {
+            then(window, cx);
+        }
+    });
 }
 
 /// git keeps a branch for a worktree whose folder is gone until it's pruned, and refuses to
@@ -1811,7 +1828,7 @@ mod tests {
             uncommitted,
             ignored: Ok(vec![".env".into(), "node_modules/".into()]),
         };
-        let q = removal_question(&w, &check(Ok(2), 6), 0);
+        let q = removal_question(&w, &check(Ok(2), 6), 0, &[]);
         assert_eq!(
             q.message.as_ref(),
             "Delete worktree agent and its folder?\n\n\
@@ -1819,9 +1836,19 @@ mod tests {
              Its 6 commits on no branch will be kept on a new one, agent.\n\
              Files git ignores go too: .env, node_modules/."
         );
+        // Typing never saved goes with the folder: the files are named.
+        let typed: Vec<String> = ["a.rs", "b.rs", "c.rs", "d.rs"].map(String::from).into();
+        let q = removal_question(&w, &check(Ok(0), 0), 0, &typed);
+        assert!(
+            q.message.contains(
+                "What you typed and haven't saved in a.rs, b.rs, c.rs and 1 more is lost too."
+            ),
+            "{}",
+            q.message
+        );
         // A failed check says so; it never reads as "nothing to lose".
         let failed = check(Err("index file corrupt".into()), 0);
-        let q = removal_question(&w, &failed, 0);
+        let q = removal_question(&w, &failed, 0, &[]);
         assert!(
             q.message.contains("uncommitted changes failed"),
             "{}",

@@ -444,13 +444,18 @@ impl Workspace {
         if self.switch_refused(cx) {
             return;
         }
-        let again = root.clone();
-        if self.settle_first(cx, move |ws, cx| {
-            ws.update(cx, |ws, cx| ws.switch_worktree_settled(again, cx))
-        }) {
-            return;
+        if settle_edits(cx).is_none() {
+            return self.switch_worktree_settled(root, cx);
         }
-        self.switch_worktree_settled(root, cx);
+        // Asking looks at every tab, and a tab's own button may be what asked: after this update.
+        cx.defer_weak(move |ws, cx| {
+            let again = root.clone();
+            if !ws.settle_first(cx, move |ws, cx| {
+                ws.update(cx, |ws, cx| ws.switch_worktree_settled(again, cx))
+            }) {
+                ws.switch_worktree_settled(root, cx);
+            }
+        });
     }
 
     fn switch_worktree_settled(&mut self, root: PathBuf, cx: &mut Context<Self>) {
@@ -968,25 +973,62 @@ impl Workspace {
             handle: Some(handle),
             selection: Some(selection),
         };
-        // A preview worked in stays: replacing it would lose, unasked, edits it keeps nowhere.
-        let app: &App = cx;
-        let worked_in = self.tabs.tabs().iter().find(|t| {
-            let kept = t.item.handle.as_ref().is_none_or(|h| h.keeps_edits(app));
-            t.preview && !kept && t.item.is_dirty(app)
-        });
-        if let Some(key) = worked_in.map(|t| t.key.clone()) {
-            self.tabs.pin(&key);
-        }
         match beside {
-            Some(beside) => self.tabs.open_beside(key.clone(), beside, tab),
-            None => self.tabs.open(key.clone(), preview, tab),
-        };
+            Some(beside) => {
+                self.keep_worked_in_preview(&key, cx);
+                self.tabs.open_beside(key.clone(), beside, tab);
+            }
+            None => self.place(key.clone(), preview, tab, cx),
+        }
         if self.leave_maximized() {
             self.changed(WorkspaceEvent::LayoutChanged, cx);
         }
         self.shown_now(&key, window, cx);
         self.changed(WorkspaceEvent::TabsChanged, cx);
         true
+    }
+
+    /// `Tabs::open` for a key no tab has, except that the preview tab it would replace stays
+    /// until `settle_preview` has looked at it.
+    fn place(
+        &mut self,
+        key: SharedString,
+        preview: bool,
+        tab: impl FnOnce() -> Tab,
+        cx: &mut Context<Self>,
+    ) {
+        self.keep_worked_in_preview(&key, cx);
+        self.tabs.open_keeping(key, preview, tab);
+    }
+
+    /// Looks at the preview tab once this update is over, before anything is drawn. Not now: the
+    /// preview may be the very tab asking for `new`, and gpui can't read a view being updated.
+    fn keep_worked_in_preview(&mut self, new: &SharedString, cx: &mut Context<Self>) {
+        let Some(old) = self.tabs.tabs().iter().rfind(|t| t.preview) else {
+            return;
+        };
+        let (old, new) = (old.key.clone(), new.clone());
+        cx.defer_weak(move |ws, cx| ws.settle_preview(&old, &new, cx));
+    }
+
+    /// A preview worked in stays, its typing kept on disk or not: replaced, it would go with
+    /// its dot, and nothing else says the file is unsaved. Else `new`, when it's a preview too,
+    /// takes its place.
+    fn settle_preview(&mut self, old: &str, new: &str, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(old).filter(|t| t.preview) else {
+            return;
+        };
+        if tab.item.is_dirty(cx) {
+            self.tabs.pin(old);
+        } else if self.tabs.get(new).is_some_and(|t| t.preview)
+            && self.tabs.active_key().is_none_or(|k| k.as_ref() != old)
+        {
+            self.tabs.take_place(new, old);
+            self.shown.retain(|k| k.as_ref() != old);
+        } else {
+            return;
+        }
+        self.changed(WorkspaceEvent::TabsChanged, cx);
     }
 
     /// The tab showing `selection`, when one is open (in Primary or Secondary).
@@ -1047,10 +1089,11 @@ impl Workspace {
             self.tabs.open(key.clone(), preview, || unreachable!());
         } else {
             let handle = TabHandle::new(build(window, cx));
-            self.tabs.open(key.clone(), preview, || Tab {
+            let tab = || Tab {
                 handle: Some(handle),
                 selection: None,
-            });
+            };
+            self.place(key.clone(), preview, tab, cx);
         }
         self.shown_now(&key, window, cx);
         self.changed(WorkspaceEvent::TabsChanged, cx);
@@ -1072,10 +1115,15 @@ impl Workspace {
             self.changed(WorkspaceEvent::TabsChanged, cx);
             return;
         }
-        self.tabs.open(key, preview, || Tab {
+        let tab = || Tab {
             handle: Some(item),
             selection: None,
-        });
+        };
+        if self.tabs.get(&key).is_some() {
+            self.tabs.open(key, preview, tab);
+        } else {
+            self.place(key, preview, tab, cx);
+        }
         self.changed(WorkspaceEvent::TabsChanged, cx);
     }
 
@@ -1298,6 +1346,13 @@ impl Workspace {
         }
         self.shown.retain(|k| k != key);
         self.shown.insert(0, key.clone());
+        // After this update: the tab to let go may be the one that asked for this.
+        if self.shown.len() > LIVE_TABS {
+            cx.defer_weak(Self::release_views);
+        }
+    }
+
+    fn release_views(&mut self, cx: &mut Context<Self>) {
         let primary_active = self.tabs.active_key().cloned();
         let secondary_active = self.secondary_tabs.active_key().cloned();
         let app: &App = cx;
@@ -1386,21 +1441,37 @@ impl Workspace {
         self.secondary_tabs.get(&key)?.item.view()
     }
 
-    fn focus_primary_active(&self, window: &mut Window, cx: &mut App) {
-        let handle = self.tabs.active().and_then(|t| t.item.focus_handle(cx));
-        handle
-            .unwrap_or_else(|| self.center_focus.clone())
-            .focus(window, cx);
+    fn focus_primary_active(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_tab_soon(false, window, cx);
     }
 
-    fn focus_secondary_active(&self, window: &mut Window, cx: &mut App) {
-        let handle = self
-            .secondary_tabs
-            .active()
-            .and_then(|t| t.item.focus_handle(cx));
-        handle
-            .unwrap_or_else(|| self.secondary_focus.clone())
-            .focus(window, cx);
+    fn focus_secondary_active(&self, window: &mut Window, cx: &mut Context<Self>) {
+        self.focus_tab_soon(true, window, cx);
+    }
+
+    /// Focus goes into a pane's active tab once this update is over: that view may be the one
+    /// being updated, which gpui can't read. Until then the pane itself holds focus, so a caller
+    /// that focuses something else meanwhile keeps it.
+    fn focus_tab_soon(&self, secondary: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let pane = if secondary {
+            self.secondary_focus.clone()
+        } else {
+            self.center_focus.clone()
+        };
+        pane.focus(window, cx);
+        cx.defer_in(window, move |ws, window, cx| {
+            if !pane.is_focused(window) {
+                return;
+            }
+            let tabs = if secondary {
+                &ws.secondary_tabs
+            } else {
+                &ws.tabs
+            };
+            if let Some(handle) = tabs.active().and_then(|t| t.item.focus_handle(cx)) {
+                handle.focus(window, cx);
+            }
+        });
     }
 
     /// Extracts a live tab from either Primary or Secondary without dropping its view (used for
@@ -1689,7 +1760,14 @@ impl Workspace {
 
     /// Closes `keys`. Non-closable tabs are skipped; tabs with unsaved edits stay open when a
     /// close guard is set: it's handed them to ask about, and closes them with `force_close_tabs`.
+    /// Once this update is over, as every close: a tab may be closing itself, and gpui can't read
+    /// a view while it's being updated.
     pub fn close_tabs(&mut self, keys: &[SharedString], cx: &mut Context<Self>) {
+        let keys = keys.to_vec();
+        cx.defer_weak(move |ws, cx| ws.close_tabs_now(&keys, cx));
+    }
+
+    fn close_tabs_now(&mut self, keys: &[SharedString], cx: &mut Context<Self>) {
         let app: &App = cx;
         let keys: Vec<SharedString> = keys
             .iter()
@@ -1738,6 +1816,8 @@ impl Workspace {
     }
 
     /// Closes `keys` whatever they hold: for a close guard once it asked, or after saving.
+    /// At once, unlike `close_tabs`: what asked saves or quits right after. Not for a tab's own
+    /// handler.
     pub fn force_close_tabs(&mut self, keys: &[SharedString], cx: &mut Context<Self>) {
         let app: &App = cx;
         let mut again = Vec::new();
@@ -1791,19 +1871,24 @@ impl Workspace {
     }
 
     pub fn close_active_tab(&mut self, cx: &mut Context<Self>) {
-        let app: &App = cx;
-        if let Some(tab) = self.tabs.active()
-            && !tab.item.hidden(app)
-            && tab.item.closable(app)
-        {
-            let key = tab.key.clone();
-            self.close_tabs(&[key], cx);
-        }
+        let Some(key) = self.tabs.active_key().cloned() else {
+            return;
+        };
+        cx.defer_weak(move |ws, cx| {
+            let app: &App = cx;
+            if ws.tabs.get(&key).is_some_and(|t| !t.item.hidden(app)) {
+                ws.close_tabs_now(&[key], cx);
+            }
+        });
     }
 
     /// Close Others, to the Left, to the Right, All, around the active tab (visible, closable tabs
     /// only — hidden agent tabs stay untouched).
     pub fn close_group(&mut self, which: TabGroup, cx: &mut Context<Self>) {
+        cx.defer_weak(move |ws, cx| ws.close_group_now(which, cx));
+    }
+
+    fn close_group_now(&mut self, which: TabGroup, cx: &mut Context<Self>) {
         let app: &App = cx;
         let keys = match which {
             TabGroup::All => self
@@ -1824,7 +1909,7 @@ impl Workspace {
                     .group_matching(at, which, |t| !t.hidden(app) && t.closable(app))
             }
         };
-        self.close_tabs(&keys, cx);
+        self.close_tabs_now(&keys, cx);
     }
 
     pub fn can_reopen_tab(&self) -> bool {
@@ -1896,14 +1981,10 @@ impl Workspace {
         }
     }
 
-    fn focus_active_tab(&self, window: &mut Window, cx: &mut App) {
-        if !self.center_focus.contains_focused(window, cx) {
-            return;
+    fn focus_active_tab(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.center_focus.contains_focused(window, cx) {
+            self.focus_primary_active(window, cx);
         }
-        let handle = self.tabs.active().and_then(|t| t.item.focus_handle(cx));
-        handle
-            .unwrap_or_else(|| self.center_focus.clone())
-            .focus(window, cx);
     }
 
     // MARK: Panels
@@ -2114,10 +2195,7 @@ impl Workspace {
         if self.leave_maximized() {
             self.changed(WorkspaceEvent::LayoutChanged, cx);
         }
-        let handle = self.tabs.active().and_then(|t| t.item.focus_handle(cx));
-        handle
-            .unwrap_or_else(|| self.center_focus.clone())
-            .focus(window, cx);
+        self.focus_primary_active(window, cx);
     }
 
     /// Focuses the active tab in the Secondary split (or the secondary region itself).
@@ -2125,13 +2203,7 @@ impl Workspace {
         if let Some(key) = self.secondary_tabs.active_key().cloned() {
             self.ensure_secondary_built(&key, window, cx);
         }
-        let handle = self
-            .secondary_tabs
-            .active()
-            .and_then(|t| t.item.focus_handle(cx));
-        handle
-            .unwrap_or_else(|| self.secondary_focus.clone())
-            .focus(window, cx);
+        self.focus_secondary_active(window, cx);
     }
 
     /// Which part holds focus now, in F6 order.
@@ -2455,6 +2527,20 @@ impl Part {
     ];
 }
 
+trait DeferWeak {
+    /// Runs `f` on the workspace once the current update is over, when no view is being updated.
+    fn defer_weak(&mut self, f: impl FnOnce(&mut Workspace, &mut Context<Workspace>) + 'static);
+}
+
+impl DeferWeak for Context<'_, Workspace> {
+    fn defer_weak(&mut self, f: impl FnOnce(&mut Workspace, &mut Context<Workspace>) + 'static) {
+        let this = self.weak_entity();
+        self.defer(move |cx| {
+            _ = this.update(cx, f);
+        });
+    }
+}
+
 pub(crate) fn init(cx: &mut App) {
     cx.default_global::<Registry>();
     cx.default_global::<Windows>();
@@ -2639,10 +2725,15 @@ mod tests {
                 }
                 assert_eq!(ws.tabs().len(), 1);
                 ws.close_tab("same", cx);
+                weak
+            })
+        });
+        // A close runs after the update that asked for it.
+        cx.update(|_, cx| {
+            ws.update(cx, |ws, _| {
                 assert!(ws.tabs().is_empty());
                 // It has no selection: nothing can build it again, so ⇧⌘T doesn't apply.
                 assert!(!ws.can_reopen_tab());
-                weak
             })
         });
         assert_eq!(built.get(), 0);
@@ -2698,6 +2789,11 @@ mod tests {
                 ));
                 assert_eq!(ws.tabs().len(), 2);
                 ws.close_tab("file::src/b.rs", cx);
+            })
+        });
+        // A close runs after the update that asked for it.
+        cx.update(|window, cx| {
+            ws.update(cx, |ws, cx| {
                 assert!(ws.can_reopen_tab());
                 ws.reopen_closed_tab(window, cx);
                 assert_eq!(ws.tabs().len(), 2);
@@ -2812,6 +2908,12 @@ mod tests {
                 for i in 1..=LIVE_TABS {
                     ws.open(file_tab(&format!("f{i}")), false, window, cx);
                 }
+                first
+            })
+        });
+        // Views are let go after the update that showed another.
+        cx.update(|_, cx| {
+            ws.update(cx, |ws, _| {
                 let built = ws
                     .tabs()
                     .tabs()
@@ -2820,7 +2922,6 @@ mod tests {
                     .count();
                 assert_eq!(built, LIVE_TABS);
                 assert!(ws.tabs().get("file::f0").unwrap().item.handle().is_none());
-                first
             })
         });
         cx.run_until_parked();
@@ -2840,20 +2941,24 @@ mod tests {
                     ws.open(file_tab(&format!("h{i}")), false, window, cx);
                 }
                 ws.go_to_tab(0, window, cx);
-                // Each close hands over to a neighbour that the view then draws.
-                for _ in 0..(LIVE_TABS + 4) {
-                    ws.close_active_tab(cx);
-                    assert!(ws.active_view(window, cx).is_some());
-                    let built = ws
-                        .tabs()
-                        .tabs()
-                        .iter()
-                        .filter(|t| t.item.handle().is_some())
-                        .count();
-                    assert!(built <= LIVE_TABS, "{built} views built");
-                }
             })
         });
+        // Each close hands over to a neighbour that the view then draws.
+        for _ in 0..(LIVE_TABS + 4) {
+            cx.update(|_, cx| ws.update(cx, |ws, cx| ws.close_active_tab(cx)));
+            cx.update(|window, cx| {
+                ws.update(cx, |ws, cx| assert!(ws.active_view(window, cx).is_some()))
+            });
+            let built = cx.update(|_, cx| {
+                ws.read(cx)
+                    .tabs()
+                    .tabs()
+                    .iter()
+                    .filter(|t| t.item.handle().is_some())
+                    .count()
+            });
+            assert!(built <= LIVE_TABS, "{built} views built");
+        }
     }
 
     /// An agent's page out of the strip.
@@ -2887,6 +2992,11 @@ mod tests {
                 let page = cx.new(|_| AgentPage);
                 ws.add_tab("agent", page, None, cx);
                 ws.close_active_tab(cx);
+            })
+        });
+        // A close runs after the update that asked for it.
+        cx.update(|window, cx| {
+            ws.update(cx, |ws, cx| {
                 assert_eq!(
                     ws.tabs().active_key(),
                     Some(&key("a")),
@@ -2897,12 +3007,22 @@ mod tests {
                 let order: Vec<_> = ws.tabs().tabs().iter().map(|t| t.key.clone()).collect();
                 assert_eq!(order, [key("a"), key("p"), "agent".into(), key("c")]);
                 ws.close_active_tab(cx);
+            })
+        });
+        // A close runs after the update that asked for it.
+        cx.update(|_, cx| {
+            ws.update(cx, |ws, cx| {
                 assert_eq!(
                     ws.tabs().active_key(),
                     Some(&key("a")),
                     "back to its opener"
                 );
                 ws.close_tabs(&[key("a"), key("c")], cx);
+            })
+        });
+        // A close runs after the update that asked for it.
+        cx.update(|_, cx| {
+            ws.update(cx, |ws, _| {
                 assert!(
                     ws.tabs().active_key().is_none(),
                     "only the agent's page is left"
@@ -2955,16 +3075,31 @@ mod tests {
                 assert_eq!(visible(ws, cx), ["pinned".into(), key("b"), key("a")]);
                 // Close Others keeps active ("b"), non-closable ("pinned"), and hidden ("agent").
                 ws.close_group(TabGroup::Others, cx);
+            })
+        });
+        // A close runs after the update that asked for it.
+        cx.update(|_, cx| {
+            ws.update(cx, |ws, cx| {
                 let all: Vec<_> = ws.tabs().tabs().iter().map(|t| t.key.clone()).collect();
                 assert_eq!(all, ["pinned".into(), key("b"), "agent".into()]);
                 // Close All closes visible closable ("b"), keeping "pinned" and hidden "agent".
                 ws.close_group(TabGroup::All, cx);
+            })
+        });
+        // A close runs after the update that asked for it.
+        cx.update(|window, cx| {
+            ws.update(cx, |ws, cx| {
                 let all: Vec<_> = ws.tabs().tabs().iter().map(|t| t.key.clone()).collect();
                 assert_eq!(all, ["pinned", "agent"]);
                 // Closing a non-closable active tab is ignored.
                 ws.activate_tab("pinned", window, cx);
                 ws.close_active_tab(cx);
                 ws.close_tab("pinned", cx);
+            })
+        });
+        // A close runs after the update that asked for it.
+        cx.update(|_, cx| {
+            ws.update(cx, |ws, _| {
                 assert!(ws.tabs().get("pinned").is_some());
             })
         });
@@ -3131,6 +3266,11 @@ mod tests {
 
                 // Closing a tab in Secondary pushes it onto the reopen stack.
                 ws.close_secondary_tab(&key("p0"), cx);
+            })
+        });
+        // A close runs after the update that asked for it.
+        cx.update(|window, cx| {
+            ws.update(cx, |ws, cx| {
                 assert!(!ws.has_secondary());
                 assert!(ws.can_reopen_tab());
                 ws.reopen_closed_tab(window, cx);
@@ -3150,6 +3290,11 @@ mod tests {
                     let path = format!("s{i}");
                     ws.activate_secondary_tab(&key(&path), window, cx);
                 }
+            })
+        });
+        // Views are let go after the update that showed another.
+        cx.update(|window, cx| {
+            ws.update(cx, |ws, cx| {
                 let built = ws.all_tabs().filter(|t| t.item.handle().is_some()).count();
                 assert!(
                     built <= LIVE_TABS + 2,
@@ -3525,6 +3670,11 @@ mod tests {
                 ws.open_tab("edited", false, |_, cx| cx.new(|_| Edited), window, cx);
                 ws.open_tab("plain", false, |_, cx| cx.new(|_| Doc), window, cx);
                 ws.close_group(TabGroup::All, cx);
+            })
+        });
+        // A close runs after the update that asked for it.
+        cx.update(|_, cx| {
+            ws.update(cx, |ws, cx| {
                 assert_eq!(ws.tabs().len(), 1);
                 assert_eq!(ws.dirty_tabs(cx), vec![SharedString::from("edited")]);
             })
@@ -3553,8 +3703,151 @@ mod tests {
         }
     }
 
+    /// A preview with unsaved typing stays, kept on disk or not: replaced, its dot would go
+    /// with it, and nothing else says the file is unsaved.
+    #[gpui_kit::test]
+    fn a_preview_with_typing_stays_when_the_next_one_opens(cx: &mut TestAppContext) {
+        setup(cx);
+        let (host, cx) = cx.add_window_view(|_, cx| Host(cx.new(Workspace::new)));
+        let ws = host.read_with(cx, |h, _| h.0.clone());
+        cx.update(|window, cx| {
+            ws.update(cx, |ws, cx| {
+                let root = PathBuf::from("/tmp/gitviber-project-kept");
+                ws.open_project(root, window, cx);
+                ws.open_tab("kept", true, |_, cx| cx.new(|_| Kept), window, cx);
+                ws.open_tab("next", true, |_, cx| cx.new(|_| Doc), window, cx);
+            })
+        });
+        cx.update(|_, cx| {
+            let tabs: Vec<(String, bool)> = ws
+                .read(cx)
+                .tabs()
+                .tabs()
+                .iter()
+                .map(|t| (t.key.to_string(), t.preview))
+                .collect();
+            assert_eq!(tabs, [("kept".into(), false), ("next".into(), true)]);
+        });
+    }
+
     type Waiting =
         Rc<std::cell::RefCell<Vec<(Vec<SharedString>, Box<dyn FnOnce(bool, &mut App)>)>>>;
+
+    /// A view that asks the workspace for things, holding focus and typing.
+    struct Asking {
+        dirty: bool,
+        focus: FocusHandle,
+    }
+    impl Render for Asking {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+    impl TabItem for Asking {
+        fn tab_title(&self, _: &App) -> SharedString {
+            "asking".into()
+        }
+        fn is_dirty(&self, _: &App) -> bool {
+            self.dirty
+        }
+        fn tab_focus(&self, _: &App) -> Option<FocusHandle> {
+            Some(self.focus.clone())
+        }
+    }
+
+    /// Everything a tab may ask of the workspace from inside its own update, when gpui can't
+    /// read it: showing itself, moving, closing and a worktree switch, with a settle to ask.
+    #[gpui_kit::test]
+    fn a_tab_may_ask_about_itself_while_it_is_being_updated(cx: &mut TestAppContext) {
+        setup(cx);
+        let asked = std::rc::Rc::new(std::cell::Cell::new(0));
+        let count = asked.clone();
+        cx.update(|cx| {
+            set_settle_edits(cx, Rc::new(move |_, _, _, _| count.set(count.get() + 1)));
+            set_close_guard(cx, Rc::new(|_, _, _| panic!("nothing typed to ask about")));
+        });
+        let (host, cx) = cx.add_window_view(|_, cx| Host(cx.new(Workspace::new)));
+        let ws = host.read_with(cx, |h, _| h.0.clone());
+        cx.update(|window, cx| {
+            ws.update(cx, |ws, cx| {
+                let root = PathBuf::from("/tmp/gitviber-project-asking");
+                ws.open_project(root, window, cx);
+            })
+        });
+        let asking = |dirty: bool, cx: &mut Context<Workspace>| {
+            cx.new(|cx| Asking {
+                dirty,
+                focus: cx.focus_handle(),
+            })
+        };
+        let tab = cx.update(|window, cx| {
+            ws.update(cx, |ws, cx| {
+                let tab = asking(false, cx);
+                ws.open_item("asking", true, tab.clone(), cx);
+                ws.focus_center(window, cx);
+                tab
+            })
+        });
+        type Ask = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
+        let ask = |f: Ask, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                tab.update(cx, |_, cx| ws.update(cx, |ws, cx| f(ws, window, cx)));
+            });
+        };
+        let keys = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let tabs = ws.read(cx).all_tabs();
+                tabs.map(|t| t.key.to_string()).collect::<Vec<_>>()
+            })
+        };
+        ask(|ws, window, cx| ws.activate_tab("asking", window, cx), cx);
+        ask(|ws, window, cx| ws.focus_center(window, cx), cx);
+        cx.update(|window, cx| assert!(tab.read(cx).focus.is_focused(window)));
+        ask(
+            |ws, window, cx| {
+                let build = |_: &mut Window, cx: &mut Context<Workspace>| cx.new(|_| Doc);
+                ws.open_tab("other", true, build, window, cx);
+            },
+            cx,
+        );
+        assert_eq!(keys(cx), ["other"], "it took the preview's place");
+        ask(
+            |ws, _, cx| {
+                ws.close_tab("other", cx);
+                assert_eq!(ws.tabs().len(), 1, "closed once this update is over");
+            },
+            cx,
+        );
+        assert_eq!(keys(cx), Vec::<String>::new());
+        cx.update(|window, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.open_item("asking", false, tab.clone(), cx);
+                ws.focus_center(window, cx);
+            })
+        });
+        ask(
+            |ws, window, cx| {
+                ws.move_tab_to_secondary("asking", Some(SplitAxis::Right), window, cx);
+                ws.move_tab_to_primary("asking", window, cx);
+            },
+            cx,
+        );
+        ask(|ws, _, cx| ws.close_active_tab(cx), cx);
+        assert_eq!(keys(cx), Vec::<String>::new());
+        cx.update(|_, cx| ws.update(cx, |ws, cx| ws.open_item("asking", false, tab.clone(), cx)));
+        ask(|ws, _, cx| ws.close_group(TabGroup::All, cx), cx);
+        assert_eq!(keys(cx), Vec::<String>::new());
+        // Unsaved typing elsewhere: a switch asks about it, this tab being looked at too.
+        cx.update(|_, cx| {
+            tab.update(cx, |t, _| t.dirty = true);
+            ws.update(cx, |ws, cx| ws.open_item("asking", false, tab.clone(), cx));
+        });
+        ask(
+            |ws, _, cx| ws.switch_worktree(PathBuf::from("/tmp/gitviber-other"), cx),
+            cx,
+        );
+        assert_eq!(asked.get(), 1);
+    }
 
     #[gpui_kit::test]
     fn a_switch_waits_for_unsaved_edits_that_would_be_lost(cx: &mut TestAppContext) {

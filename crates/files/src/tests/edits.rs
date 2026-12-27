@@ -132,6 +132,60 @@ fn typing_stays_when_its_file_is_deleted_on_disk(cx: &mut TestAppContext) {
     _ = std::fs::remove_dir_all(&repo);
 }
 
+/// Discard stays answerable while the repo changes: a read of the file mustn't drop the wait
+/// for the answer.
+#[gpui_kit::test]
+fn discard_works_though_the_file_was_read_again_while_it_asked(cx: &mut TestAppContext) {
+    setup(cx);
+    let repo = small_repo("discard-reread");
+    let file = repo.join("src/b.rs");
+    let (ws, cx) = open_repo(cx, &repo);
+    let view = open(cx, &ws, "src/b.rs");
+    let code = code_of(cx, &view).expect("the text shows");
+    type_in(cx, &code, "mine ");
+    std::fs::write(&file, "theirs\n").unwrap();
+    reread(cx, &view);
+    assert_eq!(flags(cx, &code), (true, OnDisk::Changed));
+
+    cx.update(|window, cx| view.update(cx, |v, cx| v.reload(window, cx)));
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt(), "Discard asks");
+    // An agent goes on working while the question is up.
+    reread(cx, &view);
+    cx.simulate_prompt_answer("Discard Changes");
+    cx.run_until_parked();
+    assert_eq!(flags(cx, &code), (false, OnDisk::Same));
+    let shown = cx.update(|_, cx| code.read(cx).state().read(cx).text().to_string());
+    assert_eq!(shown, "theirs\n");
+    _ = std::fs::remove_dir_all(&repo);
+}
+
+/// The explorer's next single click doesn't take a typed-in preview's place.
+#[gpui_kit::test]
+fn a_typed_in_preview_stays_at_the_next_single_click(cx: &mut TestAppContext) {
+    setup(cx);
+    let repo = small_repo("typed-preview");
+    let (ws, cx) = open_repo(cx, &repo);
+    let click = |cx: &mut VisualTestContext, path: &str| {
+        let weak = ws.downgrade();
+        let single = crate::OpenOptions {
+            preview: true,
+            ..Default::default()
+        };
+        cx.update(|window, cx| crate::open_file(&weak, path, single, window, cx));
+        cx.run_until_parked();
+        draw(cx);
+    };
+    click(cx, "src/b.rs");
+    let view = active_file(cx, &ws);
+    let code = code_of(cx, &view).expect("the text shows");
+    type_in(cx, &code, "mine ");
+    click(cx, "a.txt");
+    assert_eq!(tab_keys(cx, &ws), ["file::src/b.rs", "file::a.txt"]);
+    assert_eq!(flags(cx, &code), (true, OnDisk::Same));
+    _ = std::fs::remove_dir_all(&repo);
+}
+
 /// A file turned binary under unsaved typing keeps the typing, as changed on disk.
 #[gpui_kit::test]
 fn typing_stays_when_its_file_turns_binary(cx: &mut TestAppContext) {
@@ -405,6 +459,36 @@ fn trashing_a_file_with_unsaved_typing_says_so_and_closes_its_tab(cx: &mut TestA
     cx.run_until_parked();
     assert_eq!(tab_keys(cx, &ws), ["file::a.txt"]);
     assert!(asked.borrow().is_empty(), "the close guard was never asked");
+    _ = std::fs::remove_dir_all(&repo);
+}
+
+/// Trashed from the split, a file's typing goes too: it isn't written back as the tab closes,
+/// to greet the next file of that name.
+#[gpui_kit::test]
+fn trashing_a_file_in_the_split_drops_its_typing(cx: &mut TestAppContext) {
+    setup(cx);
+    let repo = small_repo("trash-split");
+    let (ws, cx) = open_repo(cx, &repo);
+    open(cx, &ws, "a.txt");
+    let view = open(cx, &ws, "src/b.rs");
+    cx.update(|window, cx| {
+        ws.update(cx, |ws, cx| {
+            ws.move_tab_to_secondary("file::src/b.rs", None, window, cx)
+        })
+    });
+    cx.run_until_parked();
+    let code = code_of(cx, &view).expect("the text shows");
+    type_in(cx, &code, "mine ");
+    drop((view, code));
+
+    let weak = ws.downgrade();
+    cx.update(|window, cx| crate::path_moved(&weak, "src", None, window, cx));
+    cx.run_until_parked();
+    assert_eq!(tab_keys(cx, &ws), ["file::a.txt"]);
+    // A file of that name later starts from itself.
+    let again = open(cx, &ws, "src/b.rs");
+    let code = code_of(cx, &again).expect("the text shows");
+    assert_eq!(flags(cx, &code), (false, OnDisk::Same));
     _ = std::fs::remove_dir_all(&repo);
 }
 

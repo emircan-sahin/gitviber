@@ -186,8 +186,8 @@ mod tests {
 
     use gitviber_ui::workspace::{PanelContext, TabGroup, Workspace};
     use gpui_kit::{
-        AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render, TestAppContext,
-        Window, div,
+        App, AppContext as _, Context, Entity, IntoElement, ParentElement as _, Render,
+        TestAppContext, VisualTestContext, Window, div,
     };
 
     use super::HistoryPanel;
@@ -246,6 +246,90 @@ mod tests {
         assert!(import.wait().unwrap().success());
         git(&dir, &["reset", "-q", "--hard"]);
         dir.canonicalize().unwrap()
+    }
+
+    /// A Compare tab opens a file's diff, and itself again with its sides swapped, while it's
+    /// being updated.
+    #[gpui_kit::test]
+    fn compare_opens_a_file_and_swaps_sides_from_its_own_tab(cx: &mut TestAppContext) {
+        use gitviber_ui::test_support::{center_window, opens_from_tab, settle};
+        use gitviber_ui::workspace::{ComparePoint, Selection, TabHandle, register_opener};
+        gitviber_ui::test_support::config_dir("history-test");
+        cx.update(|cx| {
+            gitviber_ui::init(cx);
+            let core = gitviber_ui::install_core(cx);
+            gitviber_diff::init(cx);
+            gitviber_diff::set_core(core, cx);
+            gitviber_refs::init(cx);
+            super::init(cx);
+            register_opener(cx, "pr-file", |_, _, cx| {
+                Some(TabHandle::new(cx.new(|_| Plain)))
+            });
+        });
+        let dir = gitviber_ui::test_support::temp_dir("history-own-open");
+        git(&dir, &["init", "-q", "-b", "main"]);
+        git(&dir, &["config", "user.name", "T"]);
+        git(&dir, &["config", "user.email", "t@example.com"]);
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-qm", "one"]);
+        let base = git(&dir, &["rev-parse", "HEAD"]).trim().to_string();
+        git(&dir, &["switch", "-qc", "topic"]);
+        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+        git(&dir, &["commit", "-qam", "two"]);
+        let head = git(&dir, &["rev-parse", "HEAD"]).trim().to_string();
+        let ws = cx.update(|cx| cx.new(Workspace::new));
+        let cx = center_window(&ws, cx);
+        cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_project(dir.clone(), window, cx)));
+        settle(cx);
+        let point = |name: &str| ComparePoint {
+            reference: format!("refs/heads/{name}"),
+            label: name.into(),
+        };
+        let compare = Selection::Compare {
+            base: point("main"),
+            head: point("topic"),
+            merge_base: true,
+        };
+        cx.update(|window, cx| {
+            ws.update(cx, |ws, cx| {
+                assert!(ws.open(compare, false, window, cx));
+                ws.focus_center(window, cx);
+            })
+        });
+        let click = |selector: &'static str, cx: &mut VisualTestContext| {
+            let at = cx.debug_bounds(selector).expect(selector).center();
+            cx.simulate_click(at, Default::default());
+        };
+        opens_from_tab(&ws, &format!("pr-file:@{base}..{head}:a.txt"), cx, |cx| {
+            click("file-row-0", cx)
+        });
+        cx.update(|window, cx| {
+            ws.update(cx, |ws, cx| {
+                ws.activate_tab("compare::Compare", window, cx);
+            })
+        });
+        settle(cx);
+        // Its sides swapped, it asks for itself.
+        click("swap-sides", cx);
+        settle(cx);
+        let shown = cx.update(|_, cx| {
+            let tab = ws.read(cx).tabs().active().unwrap();
+            tab.item.selection().cloned()
+        });
+        assert!(matches!(shown, Some(Selection::Compare { base, .. }) if base.label == "topic"));
+    }
+
+    struct Plain;
+    impl Render for Plain {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+    impl gitviber_ui::workspace::TabItem for Plain {
+        fn tab_title(&self, _: &App) -> gpui_kit::SharedString {
+            "plain".into()
+        }
     }
 
     #[gpui_kit::test]

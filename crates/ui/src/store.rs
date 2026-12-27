@@ -220,17 +220,43 @@ fn files() -> &'static Files {
 }
 
 fn write_pending(path: &Path, pending: Pending) {
+    let report = |err| eprintln!("gitviber: couldn't write {}: {err}", path.display());
     match pending {
-        Pending::Merge(ours, changed) => write_merged(path, &ours, &changed),
+        Pending::Merge(ours, changed) => {
+            if let Err(err) = write_merged(path, &ours, &changed) {
+                report(err);
+                not_saved(path, changed);
+            }
+        }
+        // The next one holds everything again.
         Pending::Text(text) => {
             if let Err(err) = write_atomic(path, &text) {
-                eprintln!("gitviber: couldn't write {}: {err}", path.display());
+                report(err);
             }
         }
     }
 }
 
-fn write_merged(path: &Path, ours: &Map<String, Value>, changed: &BTreeSet<String>) {
+/// `keys` didn't reach the disk: the save that follows writes them, changed again or not.
+fn not_saved(path: &Path, keys: BTreeSet<String>) {
+    let mut map = files().0.lock().unwrap();
+    let Some(file) = map.get_mut(path) else {
+        return;
+    };
+    match (&mut file.waiting, &mut file.last) {
+        (Some(Pending::Merge(_, waiting)), _) => waiting.extend(keys),
+        // A first save, which changes nothing and only adds: as before any save.
+        (_, last) if keys.is_empty() => *last = None,
+        (_, Some(last)) => last.retain(|key, _| !keys.contains(key)),
+        (_, None) => {}
+    }
+}
+
+fn write_merged(
+    path: &Path,
+    ours: &Map<String, Value>,
+    changed: &BTreeSet<String>,
+) -> std::io::Result<()> {
     let on_disk = match std::fs::read_to_string(path) {
         Ok(text) => match serde_json::from_str(&text) {
             Ok(Value::Object(map)) => Some(map),
@@ -244,9 +270,7 @@ fn write_merged(path: &Path, ours: &Map<String, Value>, changed: &BTreeSet<Strin
     };
     let merged = merge(on_disk, ours, changed);
     let text = serde_json::to_string_pretty(&Value::Object(merged)).unwrap_or_default();
-    if let Err(err) = write_atomic(path, &text) {
-        eprintln!("gitviber: couldn't write {}: {err}", path.display());
-    }
+    write_atomic(path, &text)
 }
 
 /// Saves `ours` off the main thread: only the keys that differ from what this process last read
@@ -445,6 +469,54 @@ mod tests {
         assert_eq!(read_or_set_aside::<Vec<u32>>(&path), Vec::<u32>::new());
         assert!(!path.exists());
         assert_eq!(aside_of(&dir, "refs.json"), [r#"[1, "two"]"#]);
+    }
+
+    /// A full disk, say: what didn't reach the file still counts as changed.
+    #[cfg(unix)]
+    #[gpui_kit::test]
+    fn a_write_that_failed_is_made_by_the_next_save(cx: &mut gpui_kit::TestAppContext) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = temp("failed-write");
+        let path = dir.join("settings.json");
+        std::fs::write(&path, r#"{"a": 1, "b": 1}"#).unwrap();
+        let ours = |a: u32| {
+            let ours = serde_json::json!({ "a": a, "b": 1 });
+            ours.as_object().cloned().unwrap()
+        };
+        let writable = |mode| {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let save = |ours, cx: &mut gpui_kit::TestAppContext| {
+            cx.update(|cx| {
+                save_object(cx, path.clone(), ours);
+                flush(cx);
+            });
+        };
+        let on_disk = || read_object(&path).map(Value::Object);
+        assert!(on_disk().is_some());
+        writable(0o500);
+        save(ours(2), cx);
+        writable(0o700);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text, r#"{"a": 1, "b": 1}"#, "the write failed");
+        // Nothing changed since, as far as the app goes.
+        save(ours(2), cx);
+        assert_eq!(on_disk(), Some(serde_json::json!({ "a": 2, "b": 1 })));
+
+        // A first save, which only adds what the file lacks, is made again too.
+        let path = dir.join("fresh.json");
+        writable(0o500);
+        cx.update(|cx| {
+            save_object(cx, path.clone(), ours(3));
+            flush(cx);
+        });
+        writable(0o700);
+        assert!(!path.exists());
+        cx.update(|cx| {
+            save_object(cx, path.clone(), ours(3));
+            flush(cx);
+        });
+        assert!(path.exists());
     }
 
     #[gpui_kit::test]

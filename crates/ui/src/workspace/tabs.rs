@@ -127,6 +127,32 @@ impl<T> Tabs<T> {
         }
     }
 
+    /// A new tab, active and at the end, with the preview tab left where it is: for a caller
+    /// that looks at that one before `take_place`.
+    pub fn open_keeping(&mut self, key: SharedString, preview: bool, make: impl FnOnce() -> T) {
+        if self.position(&key).is_none() {
+            self.tabs.push(TabEntry {
+                key: key.clone(),
+                preview,
+                opener: None,
+                item: make(),
+            });
+        }
+        self.active = Some(key);
+    }
+
+    /// The tab under `new` moves to where the one under `old` is, which goes: what a preview
+    /// open does to the preview before it.
+    pub fn take_place(&mut self, new: &str, old: &str) {
+        let (Some(from), Some(to)) = (self.position(new), self.position(old)) else {
+            return;
+        };
+        if from != to {
+            self.tabs.swap(from, to);
+            self.tabs.remove(from);
+        }
+    }
+
     /// A popup's tab, kept and active, right after its opener `beside` and the popups that one
     /// opened before, as browsers place it; at the end when `beside` isn't open. Open already:
     /// it's made active where it is.

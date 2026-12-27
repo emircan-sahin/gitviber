@@ -5,6 +5,7 @@
 //! fresh.
 
 use crate::model::list::ChangesView;
+use gitviber_ui::kept_edits;
 use gitviber_ui::store::{config_dir, read_or_set_aside, write_in_background};
 use gpui_kit::{App, Global};
 use serde::{Deserialize, Serialize};
@@ -60,6 +61,10 @@ impl<T> ByRoot<T> {
             let over = self.0.len().saturating_sub(MAX_ROOTS);
             self.0.drain(..over);
         }
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &T)> {
+        self.0.iter().map(|(r, v)| (r.as_str(), v))
     }
 
     fn take(&mut self, root: &str) -> Option<T> {
@@ -127,6 +132,16 @@ fn write_edits(cx: &mut App) {
     let text = serde_json::to_string(cx.global::<Edits>()).unwrap_or_default();
     write_in_background(cx, edits_path(), text);
 }
+
+/// The diffs' typing, for who removes a folder.
+pub(crate) const KEPT: kept_edits::Store = kept_edits::Store {
+    files: |cx| {
+        let all = edits(cx).0.iter();
+        all.flat_map(|(root, files)| files.keys().map(|f| (root.to_string(), f.clone())))
+            .collect()
+    },
+    forget: |root, file, cx| set_edit(root, file, None, cx),
+};
 
 pub fn view(cx: &mut App) -> ChangesView {
     let s = saved(cx);
@@ -285,6 +300,28 @@ pub(crate) fn import_legacy(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui_kit::test]
+    fn who_removes_a_folder_finds_and_drops_its_typing(cx: &mut gpui_kit::TestAppContext) {
+        gitviber_ui::test_support::config_dir("changes-kept-edits");
+        cx.update(|cx| {
+            gitviber_ui::init(cx);
+            gitviber_ui::install_core(cx);
+            crate::init(cx);
+            let typed = || {
+                Some(Edit {
+                    text: "new".into(),
+                    base: "old".into(),
+                })
+            };
+            set_edit("/w/gone", "a.rs", typed(), cx);
+            set_edit("/w/stays", "b.rs", typed(), cx);
+            assert_eq!(kept_edits::under("/w/gone", cx), ["a.rs"]);
+            kept_edits::drop_under("/w/gone", cx);
+            assert_eq!(edit("/w/gone", "a.rs", cx), None);
+            assert_eq!(edit("/w/stays", "b.rs", cx), typed());
+        });
+    }
 
     #[test]
     fn the_old_apps_view_sections_drafts_and_edits_come_over() {

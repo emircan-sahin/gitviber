@@ -180,9 +180,10 @@ fn closed_tabs_and_panels_leave_nothing_behind(cx: &mut TestAppContext) {
         cx.update(|_, cx| {
             ws.update(cx, |ws, cx| {
                 ws.close_group(TabGroup::All, cx);
-                ws.close_project(cx);
             })
         });
+        // The close has run by now: the project doesn't save the tabs to bring back.
+        cx.update(|_, cx| ws.update(cx, |ws, cx| ws.close_project(cx)));
         // The last frame's element state holds what it drew until the next frame replaces it.
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();

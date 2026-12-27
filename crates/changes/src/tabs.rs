@@ -819,4 +819,58 @@ mod tests {
         draw(cx);
         assert_eq!((staged(&a), staged(&b)), ("a.txt\n".into(), String::new()));
     }
+
+    struct Plain;
+    impl Render for Plain {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+    impl TabItem for Plain {
+        fn tab_title(&self, _: &App) -> SharedString {
+            "file".into()
+        }
+    }
+
+    /// J, K and Open file open another tab while the diff tab that asks is being updated.
+    #[gpui_kit::test]
+    fn a_diff_tab_opens_others_from_its_own_keys_and_button(cx: &mut TestAppContext) {
+        use gitviber_ui::test_support::{center_window, opens_from_tab, settle};
+        gitviber_ui::test_support::config_dir("changes-own-open");
+        cx.update(|cx| {
+            gitviber_ui::init(cx);
+            gitviber_ui::install_core(cx);
+            crate::init(cx);
+            gitviber_ui::workspace::register_opener(cx, "file", |_, _, cx| {
+                Some(gitviber_ui::workspace::TabHandle::new(cx.new(|_| Plain)))
+            });
+        });
+        let dir = repo("own-open");
+        std::fs::write(dir.join("b.txt"), "new\n").unwrap();
+        let ws = cx.update(|cx| cx.new(Workspace::new));
+        let cx = center_window(&ws, cx);
+        cx.update(|window, cx| ws.update(cx, |ws, cx| ws.open_project(dir.clone(), window, cx)));
+        settle(cx);
+        cx.update(|window, cx| {
+            Workspace::ensure_panel(&ws, "changes", window, cx).unwrap();
+        });
+        settle(cx);
+        let core = cx.update(|_, cx| crate::core(cx));
+        let file = Arc::new(api::changes::status(&core).unwrap().unstaged[0].clone());
+        cx.update(|window, cx| {
+            ws.update(cx, |ws, cx| {
+                assert!(ws.open(Selection::Unstaged { file }, true, window, cx));
+                ws.focus_center(window, cx);
+            })
+        });
+        let tabs = |cx: &mut VisualTestContext| cx.update(|_, cx| ws.read(cx).tabs().len());
+        opens_from_tab(&ws, "unstaged::b.txt", cx, |cx| cx.simulate_keystrokes("j"));
+        assert_eq!(tabs(cx), 1, "a preview takes the preview's place");
+        opens_from_tab(&ws, "unstaged::a.txt", cx, |cx| cx.simulate_keystrokes("k"));
+        opens_from_tab(&ws, "file::a.txt", cx, |cx| {
+            let button = cx.debug_bounds("open-file").expect("the button shows");
+            cx.simulate_click(button.center(), Default::default());
+        });
+        assert_eq!(tabs(cx), 2);
+    }
 }

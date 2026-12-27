@@ -14,6 +14,7 @@ pub mod fuzzy;
 pub mod gestures;
 #[cfg(test)]
 mod guard_tests;
+pub mod kept_edits;
 pub mod keymap;
 pub mod legacy;
 pub mod memory;

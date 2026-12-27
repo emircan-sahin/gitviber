@@ -50,6 +50,11 @@ on GitHub are its section below.
 - **Enter in a dialog** now does what its button does (New branch, New worktree, Clone and the other forms), instead of closing the dialog with nothing done.
 - **Splitting, zooming or resizing a terminal** no longer eats the lines above the prompt or leaves pieces of the prompt behind. It works with zsh, fish and bash 4.4 or later, while the shell waits at its prompt.
 - **The terminal toolbar** stays put when you split: the Zoom button appears at its left, so a second click on Split down no longer closes the new pane.
+- **Deleting an issue** from its tab, swapping sides in Compare and following a markdown link to a line of the same file no longer quit GitViber.
+- **Deleting a worktree** now names the files with typing you haven't saved, which would be out of reach without its folder. Clean up leaves such a worktree alone.
+- **A preview tab you typed in** now stays when you click another file, instead of being replaced.
+- **A dictation waiting to be copied** can be brought back with Undo after Escape or ✕ dismissed it.
+- **A setting that couldn't be written**, on a full disk say, is written by the next save instead of being forgotten.
 
 ## [0.1.40] - 2026-12-26
 

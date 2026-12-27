@@ -68,6 +68,7 @@ pub struct OpenOptions {
 pub fn init(cx: &mut App) {
     language::register_aliases();
     code::bind_keys(cx);
+    gitviber_ui::kept_edits::register(cx, edits::KEPT);
     register_panel(
         cx,
         PanelSpec::new(
@@ -245,11 +246,14 @@ fn open(
             .tab_for(&selection)
             .and_then(|t| t.item.handle())
             .and_then(|h| h.view().downcast::<FileView>().ok());
-        if let (Some(view), Some(reveal)) = (view, opts.reveal) {
-            view.update(cx, |v, cx| v.reveal(reveal, window, cx));
-        }
         if opts.focus {
             ws.focus_center(window, cx);
+        }
+        if let (Some(view), Some(reveal)) = (view, opts.reveal) {
+            // After this update: the file may be the one asking (a link to its own line).
+            window.defer(cx, move |window, cx| {
+                view.update(cx, |v, cx| v.reveal(reveal, window, cx))
+            });
         }
     });
 }
@@ -443,7 +447,7 @@ pub(crate) fn path_moved(
     let keys = tabs_in(ws.read(cx), from);
     let Some(to) = to else {
         for key in &keys {
-            let handle = ws.read(cx).tabs().get(key).and_then(|t| t.item.handle());
+            let handle = ws.read(cx).find_tab(key).and_then(|t| t.item.handle());
             if let Some(handle) = handle.cloned() {
                 handle.discard(cx);
             }

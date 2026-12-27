@@ -34,12 +34,13 @@ Give every agent its own worktree and switch between them from the top bar.
   copies of the ignored files `.worktreeinclude` lists, like your `.env`. The submodules you have set
   up come along, copied from your clone rather than downloaded again.
 - **Organize.** Rename one along with its folder, give it a color its chip and picker row wear,
-  lock it, and remove or prune it when the work is merged. Deleting one names what goes with it and
+  lock it, and remove or prune it when the work is merged. Deleting one names what goes with it,
+  typing you never saved included, and
   keeps commits that are on no branch.
 - **Clean up.** One action removes every merged worktree with nothing uncommitted, branches too,
-  after showing the ignored files that go with them, like `node_modules`. A locked one, or one with
-  a terminal running, stays, and the toast after it offers Undo. Merging a pull request in the app
-  offers to remove its worktree.
+  after showing the ignored files that go with them, like `node_modules`. A locked one, one with a
+  terminal running, or one with typing you never saved stays, and the toast after it offers Undo.
+  Merging a pull request in the app offers to remove its worktree.
 - **One branch, one worktree.** Git keeps a branch in one worktree, so picking one that another holds
   says where it is: Enter opens that worktree (with a way back), and the row's menu checks the commit
   out here detached, or starts a new branch from it. When a linked worktree holds the default branch
@@ -269,8 +270,8 @@ reading.
   Tap Left `⌘` inside GitViber on macOS (or press `⌥⌘V` / `Ctrl+Alt+V` on Linux) to open a
   non-focus-stealing bottom pill with a timer, a waveform and a preview of your latest words. The text
   goes into the field you were in, or the terminal; if that is gone when it arrives, use Copy to keep
-  it. `Esc` or a tap of right `⌥` cancels, with Undo for a long one. Automatic submission is off by
-  default.
+  it. `Esc` or a tap of right `⌥` cancels, with Undo for a long one and for a text waiting to be
+  copied. Automatic submission is off by default.
 - The terminal has its own font, size, line height, cursor and scrollback in Settings. `⌘=` / `⌘−`
   in the terminal, a pinch or Ctrl+scroll over it size its text.
 - `⌘F` finds in the terminal and its scrollback, with match case, whole word and regex.
