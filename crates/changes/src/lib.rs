@@ -13,7 +13,6 @@ mod dialogs;
 mod global;
 pub mod model;
 mod panel;
-mod status_item;
 mod store;
 mod sync;
 mod tabs;
@@ -47,5 +46,4 @@ pub fn init(cx: &mut App) {
         .order(0),
     );
     global::install(cx);
-    status_item::register(cx);
 }

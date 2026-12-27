@@ -1,5 +1,5 @@
-//! GitViber → About GitViber, and the version in the status bar: version, commit, OS, git, gh,
-//! a line to copy for a bug report, the links, and the third-party licenses.
+//! About GitViber (the app menu, Help on Linux, or the command palette): version, commit, OS,
+//! git, gh, a line to copy for a bug report, the links, and the third-party licenses.
 
 use gitviber_core::api::app::About;
 use gitviber_ui::ActiveAppTheme;

@@ -49,6 +49,7 @@ mod state;
 pub mod suggest;
 #[cfg(target_os = "linux")]
 pub mod trash;
+pub mod usage;
 pub mod watch;
 
 pub use events::{Event, EventSink};

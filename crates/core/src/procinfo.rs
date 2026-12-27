@@ -217,7 +217,7 @@ fn children() -> impl Fn(u32) -> Vec<u32> {
 /// Field `n` of a /proc/<pid>/stat line, counted as proc(5) counts them (3 is the state, 4 the
 /// parent): read past the command's ")", which may hold spaces and parentheses itself.
 #[cfg(any(target_os = "linux", test))]
-fn stat_field(stat: &str, n: usize) -> Option<&str> {
+pub(crate) fn stat_field(stat: &str, n: usize) -> Option<&str> {
     stat.rsplit_once(')')?
         .1
         .split_whitespace()
@@ -226,7 +226,7 @@ fn stat_field(stat: &str, n: usize) -> Option<&str> {
 
 /// Every process's pid and stat line.
 #[cfg(target_os = "linux")]
-fn stats() -> impl Iterator<Item = (u32, String)> {
+pub(crate) fn stats() -> impl Iterator<Item = (u32, String)> {
     let dir = std::fs::read_dir("/proc").into_iter().flatten().flatten();
     dir.filter_map(|e| {
         let pid = e.file_name().to_str()?.parse::<u32>().ok()?;

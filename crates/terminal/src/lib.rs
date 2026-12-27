@@ -56,10 +56,10 @@ pub use find::FindOptions;
 pub use marks::{CommandEnd, end_text, end_title, format_duration, short_command};
 pub use pane::{FindResult, PaneEvent, TerminalPane};
 pub use panel::{
-    PanelEvent, TerminalPanel, WorktreeInfo, agents_in, all_ptys_in, calling, config_from,
-    inject_dictated_text, paste_to_agent, run_in_new_tab, save_before_quit,
-    sessions_sidebar::SessionsSidebar, stopped_by_quit, theme_from, voice_pane_name, voice_target,
-    window_panel, workspace_of_pty, worktree_agent,
+    PanelEvent, SessionShell, TerminalPanel, WorktreeInfo, agents_in, all_ptys_in, calling,
+    config_from, inject_dictated_text, paste_to_agent, run_in_new_tab, save_before_quit,
+    session_shells, sessions_sidebar::SessionsSidebar, stopped_by_quit, theme_from,
+    voice_pane_name, voice_target, window_panel, workspace_of_pty, worktree_agent,
 };
 
 use gpui::{App, KeyBinding, NoAction};

@@ -50,9 +50,11 @@ mod saved;
 pub(crate) mod sessions_sidebar;
 mod swipe;
 mod tab_dots;
+mod usage;
 
 pub use attention::{agents_in, calling, paste_to_agent, stopped_by_quit, worktree_agent};
 pub(crate) use saved::import_legacy;
+pub use usage::{SessionShell, session_shells};
 
 /// A worktree the panel can open a terminal in, as the app lists them.
 #[derive(Clone, Debug, PartialEq)]
