@@ -272,6 +272,9 @@ fn ratio(a: f32, b: f32) -> f32 {
 
 /// Under this contrast nobody writing for a light terminal prints text.
 const FAINT_CONTRAST: f32 = 1.7;
+/// The same on a dark cell, a program's own (a diff's added line): the text there is the
+/// terminal's default, dark now, where the program counted on a light one.
+const FAINT_ON_DARK: f32 = 3.;
 /// A color whose sRGB channels are closer together than this reads as a grey.
 const GREY_SPREAD: f32 = 0.22;
 
@@ -293,8 +296,13 @@ fn mirror_faint_grey(fg: Hsla, bg: Hsla) -> Hsla {
     if fg.a < 1. || spread >= GREY_SPREAD {
         return fg;
     }
-    let y = luminance(fg);
-    if ratio(y, luminance(bg)) >= FAINT_CONTRAST {
+    let (y, behind) = (luminance(fg), luminance(bg));
+    let faint = if behind < 0.18 {
+        FAINT_ON_DARK
+    } else {
+        FAINT_CONTRAST
+    };
+    if ratio(y, behind) >= faint {
         return fg;
     }
     let lightness = if y > 0.008856 {
@@ -1512,12 +1520,14 @@ mod tests {
             bold_is_bright: false,
         };
         assert_eq!(palette.cell(&text("#ffff00"), 0).0, yellow);
-        // The theme's near-black default text on a program's dark green line comes out light.
-        let on_green = Cell {
-            bg: spec("#022800"),
-            ..Cell::default()
-        };
-        assert_eq!(shown(&theme, &on_green), "#e0e0e2");
+        // The theme's near-black default text on a program's dark diff lines comes out light.
+        for line in ["#022800", "#225c2b", "#7a2936"] {
+            let on_line = Cell {
+                bg: spec(line),
+                ..Cell::default()
+            };
+            assert_eq!(shown(&theme, &on_line), "#e0e0e2", "{line}");
+        }
         // Box drawing is a frame: the floor only.
         let frame = Cell {
             c: '\u{2502}',
