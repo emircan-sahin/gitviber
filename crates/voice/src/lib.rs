@@ -15,7 +15,7 @@ pub mod session;
 mod tidy;
 
 pub use audio::list_input_devices;
-pub use gemini::{TranscribeOptions, TranscriptionStyle, test_api_key};
+pub use gemini::{KEY_REFUSED, TranscribeOptions, TranscriptionStyle, test_api_key};
 pub use hotkey::{
     HotkeyAction, LocalKeyEvent, MicPermission, ModifierKey, ModifierTapMachine, TriggerMode,
     mic_permission,

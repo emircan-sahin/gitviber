@@ -78,6 +78,7 @@ on GitHub are its section below.
 - **Dictating while a notice is up** no longer lays the words over it: the pill keeps to its left.
 - **A switch that is off and unavailable** looks like any off switch, only fainter, instead of a dark dot with no track.
 - **Settings → Notifications** says once that desktop notifications are off, not under five rows.
+- **Voice settings** no longer say Ready after Gemini refused the key: the banner says so until a key works.
 
 ## [0.1.40] - 2026-12-26
 

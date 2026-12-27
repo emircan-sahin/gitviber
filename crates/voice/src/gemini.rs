@@ -287,6 +287,9 @@ pub fn encode_wav_16k_mono(pcm_le: &[u8]) -> Vec<u8> {
     out
 }
 
+/// `test_api_key`'s answer when Google refuses the key, as against not being reached.
+pub const KEY_REFUSED: &str = "Gemini rejected this API key. Check that it is valid and enabled.";
+
 /// Verifies that a Gemini API key is accepted by Google's API (never logs the key).
 pub fn test_api_key(api_key: &str) -> Result<String, String> {
     let trimmed = api_key.trim();
@@ -300,9 +303,7 @@ pub fn test_api_key(api_key: &str) -> Result<String, String> {
     let url = format!("{REST_BASE}?pageSize=1");
     match agent.get(&url).header("x-goog-api-key", trimmed).call() {
         Ok(_) => Ok("Gemini API key verified.".into()),
-        Err(ureq::Error::StatusCode(400 | 401 | 403)) => {
-            Err("Gemini rejected this API key. Check that it is valid and enabled.".into())
-        }
+        Err(ureq::Error::StatusCode(400 | 401 | 403)) => Err(KEY_REFUSED.into()),
         Err(ureq::Error::StatusCode(code)) => Err(format!("Gemini API returned HTTP {code}.")),
         Err(e) => Err(format!("Could not reach Gemini API: {e}")),
     }

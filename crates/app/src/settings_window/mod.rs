@@ -564,6 +564,7 @@ impl SettingsWindow {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.data.voice_testing = false;
+                voice::note_key_check(&res, cx);
                 this.data.voice_status = Some(match res {
                     Ok(msg) => (true, msg),
                     Err(err) => (false, err),
