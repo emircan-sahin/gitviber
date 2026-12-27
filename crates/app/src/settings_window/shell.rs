@@ -121,6 +121,12 @@ impl Row {
         self
     }
 
+    /// `disabled_because` for a row whose group says why.
+    pub fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled.then(SharedString::default);
+        self
+    }
+
     /// Lets the page's reset button put it back while `dirty`.
     pub fn on_reset(
         mut self,
@@ -204,7 +210,7 @@ impl Row {
                                 .child(self.hint.text.clone()),
                         )
                     })
-                    .when_some(self.disabled.clone(), |d, why| {
+                    .when_some(self.disabled.clone().filter(|w| !w.is_empty()), |d, why| {
                         d.child(text(HINT_TEXT, 1.6).text_color(t.subtle).child(why))
                     }),
             )
@@ -216,6 +222,8 @@ impl Row {
 #[derive(Default)]
 pub struct Group {
     title: Option<SharedString>,
+    /// Said once under the title: why its rows can't be changed now.
+    note: Option<SharedString>,
     rows: Vec<Row>,
     /// Drawn without the border, as a preview is.
     plain: bool,
@@ -228,6 +236,11 @@ impl Group {
 
     pub fn title(mut self, title: impl Into<SharedString>) -> Self {
         self.title = Some(title.into());
+        self
+    }
+
+    pub fn note(mut self, note: Option<&'static str>) -> Self {
+        self.note = note.map(SharedString::from);
         self
     }
 
@@ -260,6 +273,15 @@ impl Group {
             .pt(px(if ix == 0 { 16. } else { 20. }))
             .when_some(self.title.clone(), |d, title| {
                 d.child(heading(title, &t).pb(px(6.)))
+            })
+            .when_some(self.note.clone(), |d, note| {
+                d.child(
+                    div()
+                        .pb(px(6.))
+                        .text_size(rems(HINT_TEXT))
+                        .text_color(t.muted_foreground)
+                        .child(note),
+                )
             })
             .child(if self.plain {
                 div().children(rows)
