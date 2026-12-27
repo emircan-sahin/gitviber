@@ -481,6 +481,155 @@ mod tests {
         assert_eq!(cx.update(|cx| get(cx).phase), Phase::Settling);
     }
 
+    /// The app with its terminal panel open over two real shells, each alive long enough that its
+    /// end closes its pane. Returns the config folder, the window, its panel and the shells.
+    fn with_two_terminals(
+        cx: &mut gpui_kit::TestAppContext,
+    ) -> (
+        std::path::PathBuf,
+        AnyWindowHandle,
+        gpui_kit::Entity<gitviber_terminal::TerminalPanel>,
+    ) {
+        let dir = gitviber_ui::test_support::config_dir("quit-shells");
+        // SAFETY: nextest gives each test its own process; no shell has started yet.
+        unsafe {
+            std::env::set_var("SHELL", "/bin/sh");
+            std::env::set_var("HOME", &dir);
+        }
+        // The shells' threads are real ones: the scheduler is told to expect them.
+        cx.executor().allow_parking();
+        cx.executor().forbid_parking();
+        cx.update(|cx| {
+            gitviber_ui::init(cx);
+            gitviber_ui::install_core(cx);
+            gitviber_terminal::init(cx);
+        });
+        let mut built = None;
+        let window: AnyWindowHandle = cx
+            .add_window(|window, cx| {
+                let ws = cx.new(gitviber_ui::Workspace::new);
+                gitviber_ui::Workspace::register_window(&ws, window, cx);
+                crate::workspace_view::set_main_for_test(window.window_handle(), &ws, cx);
+                ws.update(cx, |ws, cx| {
+                    ws.set_open(gitviber_ui::workspace::Slot::Bottom, true, cx)
+                });
+                let panel = gitviber_ui::Workspace::ensure_panel(&ws, "terminal", window, cx)
+                    .and_then(|p| p.view().downcast::<gitviber_terminal::TerminalPanel>().ok())
+                    .expect("the terminal panel");
+                built = Some((ws.clone(), panel.clone()));
+                // Kept alive with its window.
+                window.on_window_should_close(cx, move |_, _| ws.entity_id().as_u64() != 0);
+                gpui_kit::base::Root::new(panel, window, cx)
+            })
+            .into();
+        cx.run_until_parked();
+        let (_, panel) = built.unwrap();
+        // A shell starts as its pane is first drawn: the one the open panel makes, and a second.
+        let draw = |cx: &mut gpui_kit::TestAppContext| {
+            let _ = window.update(cx, |_, window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked();
+        };
+        draw(cx);
+        let _ = window.update(cx, |_, window, cx| {
+            panel.update(cx, |p, cx| p.new_terminal(window, cx));
+        });
+        draw(cx);
+        until(cx, |cx| {
+            let panes: Vec<_> = panel.read(cx).panes().cloned().collect();
+            panes.len() == 2 && panes.iter().all(|p| p.read(cx).pty_id().is_some())
+        });
+        // Past the age under which a shell's end leaves its pane up, saying how it ended.
+        std::thread::sleep(Duration::from_millis(1100));
+        (dir, window, panel)
+    }
+
+    /// Lets what reader threads send arrive, until `done` or a few seconds.
+    #[track_caller]
+    fn until(cx: &mut gpui_kit::TestAppContext, done: impl Fn(&mut App) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            // A pane nobody looks at takes its output on a timer.
+            cx.executor().advance_clock(Duration::from_millis(100));
+            cx.run_until_parked();
+            if cx.update(&done) {
+                return;
+            }
+            assert!(Instant::now() < deadline, "waited ten seconds");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// The panes terminals.json holds, and whether state.json has the terminal panel closed.
+    fn on_disk(dir: &std::path::Path) -> (usize, bool) {
+        let read = |name: &str| -> serde_json::Value {
+            std::fs::read_to_string(dir.join(name))
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok())
+                .unwrap_or_default()
+        };
+        let panes = read("terminals.json")["tabs"]["groups"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|g| g["panes"].as_array().map_or(0, Vec::len))
+            .sum();
+        let closed = read("state.json")["panels"]["bottom"]["collapsed"] == true;
+        (panes, closed)
+    }
+
+    /// macOS ends the app (Dock → Quit, a log out) with its event loop still running: the exits
+    /// of the shells we ended arrive after leaving, and nothing of theirs may be saved.
+    #[gpui_kit::test]
+    fn the_shells_ending_after_we_leave_change_nothing_saved(cx: &mut gpui_kit::TestAppContext) {
+        let (dir, window, panel) = with_two_terminals(cx);
+        let shells = cx.update(|cx| panel.read(cx).panes().cloned().collect::<Vec<_>>());
+        // One in a window of its own, which its panel saves and would close.
+        let _ = window.update(cx, |_, window, cx| {
+            panel.update(cx, |p, cx| p.pop_out_focused_pane(window, cx));
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 2, "popped out");
+        cx.update(leave);
+        cx.run_until_parked();
+        assert_eq!(on_disk(&dir), (2, false), "saved as we leave");
+        until(cx, |cx| shells.iter().all(|p| p.read(cx).has_exited()));
+        cx.executor().advance_clock(Duration::from_secs(10));
+        cx.run_until_parked();
+        // As AppKit ends the app: the quit observers save once more.
+        cx.update(|cx| cx.shutdown());
+        assert_eq!(on_disk(&dir), (2, false), "after the shells' exits");
+    }
+
+    #[gpui_kit::test]
+    fn after_a_cancelled_quit_a_shell_ending_is_saved_as_ever(cx: &mut gpui_kit::TestAppContext) {
+        let (dir, window, panel) = with_two_terminals(cx);
+        cx.update(crate::dialogs::unsaved::install);
+        cx.update(|cx| {
+            get(cx).phase = Phase::Asking;
+            ask_about(vec!["npm run dev".into()], cx);
+        });
+        assert!(dialog_open(window, cx));
+        cx.update(|cx| answered(false, cx));
+        assert!(!cx.update(|cx| gitviber_ui::windows::is_quitting(cx)));
+        let pty = cx.update(|cx| {
+            panel
+                .read(cx)
+                .panes()
+                .next()
+                .and_then(|p| p.read(cx).pty_id())
+                .expect("a shell")
+        });
+        cx.update(|cx| {
+            let core = gitviber_ui::core(cx);
+            gitviber_core::api::app::pty_write(&core, pty, "exit\r".into(), false).unwrap();
+        });
+        until(cx, |cx| panel.read(cx).panes().count() == 1);
+        cx.executor().advance_clock(Duration::from_secs(10));
+        cx.run_until_parked();
+        cx.update(gitviber_ui::state::flush);
+        assert_eq!(on_disk(&dir), (1, false));
+    }
+
     #[test]
     fn a_late_answer_changes_nothing() {
         for go in [true, false] {

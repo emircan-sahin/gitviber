@@ -563,6 +563,10 @@ impl TerminalPanel {
             asked.await;
             let _ = this.update(cx, |this, cx| {
                 this.round = None;
+                // Nothing is saved after `save_before_quit`.
+                if gitviber_ui::windows::is_quitting(cx) {
+                    return;
+                }
                 // Agents in every pane: one still printing isn't due for a while, and a short
                 // first task would go unnoticed.
                 this.refresh_agents(None, cx);
