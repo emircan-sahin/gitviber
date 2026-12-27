@@ -1040,36 +1040,6 @@ fn cherry_pick_many_in_order_with_conflicts() {
     assert!(operation(&r).is_none());
 }
 
-/// A rebase onto another branch moves the branches it passes along only when asked.
-#[test]
-fn rebase_moves_stacked_branches_when_asked() {
-    let setup = |name: &str| {
-        let sb = Sandbox::new(name);
-        let r = sb.path("r");
-        init(&r);
-        write_commit(&r, "a.txt", "a\n", "base");
-        run(&r, &["switch", "-q", "-c", "feat"]).unwrap();
-        write_commit(&r, "f1.txt", "1\n", "f1");
-        run(&r, &["branch", "stack"]).unwrap();
-        write_commit(&r, "f2.txt", "2\n", "f2");
-        run(&r, &["switch", "-q", "main"]).unwrap();
-        write_commit(&r, "m.txt", "m\n", "main moves");
-        run(&r, &["switch", "-q", "feat"]).unwrap();
-        (sb, r)
-    };
-    let (_sb, r) = setup("rebase-stack-off");
-    let offer = crate::rewrite::stacked_onto(&r, "main").unwrap();
-    assert_eq!(offer.branches, ["stack"]);
-    let old = rev(&r, "stack");
-    assert!(!rebase(&r, "main", false, Some(false)).unwrap());
-    assert_eq!(rev(&r, "stack"), old);
-
-    let (_sb, r) = setup("rebase-stack-on");
-    assert!(!rebase(&r, "main", false, Some(true)).unwrap());
-    assert_eq!(rev(&r, "stack"), rev(&r, "HEAD~1"));
-    assert_ne!(rev(&r, "stack"), "");
-}
-
 /// git merges two LFS pointers as text; their sizes come back instead, and taking a side checks
 /// out the real file, not pointer lines.
 #[test]

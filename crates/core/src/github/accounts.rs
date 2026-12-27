@@ -172,15 +172,6 @@ mod tests {
         assert!(from_text("You are not logged into any GitHub hosts.").is_empty());
     }
 
-    /// Enterprise Managed Users sign in to github.com as `<handle>_<shortcode>`: the work account
-    /// next to a personal one, the case a per-repository pick is for.
-    #[test]
-    fn managed_user_logins_can_be_picked() {
-        let session = Session::default();
-        assert!(use_account(&session, Some("mona-cat_acme".into())).is_ok());
-        assert!(valid_login("octo_corp"));
-    }
-
     /// What gh prints as it is today (cli/cli status.go): every state, a token gh holds for no
     /// named user, and the JSON kept as it is once a token is refused (it exits 0 in JSON mode).
     #[test]
@@ -227,6 +218,10 @@ mod tests {
     #[test]
     fn logins() {
         assert!(valid_login("octo-one"));
+        // Enterprise Managed Users sign in to github.com as `<handle>_<shortcode>`: the work
+        // account next to a personal one, the case a per-repository pick is for.
+        assert!(use_account(&Session::default(), Some("mona-cat_acme".into())).is_ok());
+        assert!(valid_login("octo_corp"));
         assert!(!valid_login(""));
         assert!(!valid_login("-octo"));
         assert!(!valid_login(&"o".repeat(80)));

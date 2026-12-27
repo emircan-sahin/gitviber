@@ -236,19 +236,6 @@ fn a_patch_whose_context_moved_needs_a_merge() {
 }
 
 #[test]
-fn a_patch_into_the_git_dir_or_outside_is_refused() {
-    let (_sb, r) = repo("p-unsafe");
-    write_commit(&r, "a.txt", "a\n", "base");
-    let into_git = "diff --git a/.git/hooks/pre-commit b/.git/hooks/pre-commit\nnew file mode 100755\n--- /dev/null\n+++ b/.git/hooks/pre-commit\n@@ -0,0 +1 @@\n+echo pwned\n";
-    assert!(patch::preview(&r, into_git).is_err());
-    assert!(!r.join(".git/hooks/pre-commit").exists());
-    let outside = "--- /dev/null\n+++ b/../escape.txt\n@@ -0,0 +1 @@\n+x\n";
-    assert!(patch::preview(&r, outside).is_err());
-    let huge = "x".repeat(patch::MAX_BYTES + 1);
-    assert!(patch::preview(&r, &huge).unwrap_err().contains("10 MB"));
-}
-
-#[test]
 fn selected_lines_copy_as_a_patch_git_applies() {
     let (_sb, r) = repo("p-lines");
     write_commit(&r, "a.txt", "1\n2\n3\n4\n5\n6\n7\n8\n9\n", "base");

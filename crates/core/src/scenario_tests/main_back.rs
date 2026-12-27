@@ -49,40 +49,6 @@ fn main_goes_back_to_the_main_folder_and_undo_returns_it() {
 }
 
 #[test]
-fn it_is_refused_while_either_folder_has_changes() {
-    let sb = Sandbox::new("mbdirty");
-    let (r, vault) = misleading(&sb);
-
-    fs::write(r.join("new.txt"), "x\n").unwrap();
-    let e = main_back_plan(&r, "main").unwrap_err();
-    assert!(e.starts_with("proj has 1 uncommitted change"), "{e}");
-    fs::remove_file(r.join("new.txt")).unwrap();
-
-    fs::write(vault.join("a.txt"), "edited\n").unwrap();
-    let e = move_main_back(&r, "main").unwrap_err();
-    assert!(
-        e.starts_with("proj-vault-tiers has 1 uncommitted change"),
-        "{e}"
-    );
-    assert_eq!(on_branch(&r), "feat", "nothing moved");
-    assert_eq!(on_branch(&vault), "main");
-}
-
-#[test]
-fn it_is_refused_when_the_main_folder_is_detached_or_stopped() {
-    let sb = Sandbox::new("mbdetached");
-    let (r, _vault) = misleading(&sb);
-    fs::write(git_dir(&r).unwrap().join("MERGE_HEAD"), rev(&r, "HEAD")).unwrap();
-    let e = main_back_plan(&r, "main").unwrap_err();
-    assert!(e.contains("merge is in progress"), "{e}");
-    fs::remove_file(git_dir(&r).unwrap().join("MERGE_HEAD")).unwrap();
-
-    run(&r, &["switch", "-q", "--detach"]).unwrap();
-    let e = main_back_plan(&r, "main").unwrap_err();
-    assert!(e.contains("detached HEAD"), "{e}");
-}
-
-#[test]
 fn it_is_refused_when_the_branch_is_not_held_elsewhere() {
     let sb = Sandbox::new("mbheld");
     let (r, vault) = misleading(&sb);

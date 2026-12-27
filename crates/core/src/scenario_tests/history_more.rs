@@ -376,6 +376,8 @@ fn rebase_onto_with_and_without_update_refs() {
     run(&r, &["reset", "-q", "--hard", "ORIG_HEAD"]).unwrap();
     assert!(!rebase(&r, "base", false, Some(true)).unwrap());
     assert_ne!(rev(&r, "tip-three"), old);
+    // On the same commit of the branch as before, not merely moved.
+    assert_eq!(rev(&r, "tip-three"), rev(&r, "HEAD~2"));
     // A bogus ref is refused before git sees it.
     assert!(crate::rewrite::stacked_onto(&r, "--bogus").is_err());
 }

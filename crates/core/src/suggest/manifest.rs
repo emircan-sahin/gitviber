@@ -423,19 +423,12 @@ mod tests {
 
     #[test]
     fn source_folders_named_like_build_output_are_not_generated() {
+        // App code in a `vendor` or `dist` folder is app code too.
         for p in [
             "src/generated-ui/Button.tsx",
             "src/codegen/emit.rs",
             "web/src/minimap.ts",
             "src/lockscreen/View.swift",
-        ] {
-            assert!(!is_generated(p), "{p}");
-        }
-    }
-
-    #[test]
-    fn app_code_in_a_vendor_or_dist_folder_is_not_generated() {
-        for p in [
             "src/pages/vendor/Profile.tsx",
             "app/services/vendor/payout.rb",
             "src/features/dist/Calculator.ts",

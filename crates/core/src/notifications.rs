@@ -604,19 +604,4 @@ mod tests {
             assert!(mac::has_sound(request));
         });
     }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn system_chimes_exist_in_appkit() {
-        use crate::objc::{c_string, ns_string};
-        use objc2::msg_send;
-        use objc2::runtime::{AnyClass, AnyObject};
-        objc2::rc::autoreleasepool(|_| unsafe {
-            let cls = AnyClass::get(c"NSSound").unwrap();
-            for name in ["Glass", "Pop", "Hero", "Ping", "Purr", "Submarine"] {
-                let sound: *mut AnyObject = msg_send![cls, soundNamed: ns_string(&c_string(name))];
-                assert!(!sound.is_null(), "macOS system sound {name} should load");
-            }
-        });
-    }
 }

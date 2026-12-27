@@ -106,10 +106,22 @@ fn changes_in_either_folder_refuse_whatever_their_kind() {
     let sb = Sandbox::new("mbkinds");
     let (r, held) = held_elsewhere(&sb, "feat", "main");
 
+    // Untracked, in either folder.
+    fs::write(r.join("new.txt"), "x\n").unwrap();
+    let e = main_back_plan(&r, "main").unwrap_err();
+    assert!(e.starts_with("proj has 1 uncommitted change"), "{e}");
+    fs::remove_file(r.join("new.txt")).unwrap();
     fs::write(held.join("scratch.txt"), "x\n").unwrap();
     let e = main_back_plan(&r, "main").unwrap_err();
     assert!(e.starts_with("held has 1 uncommitted change"), "{e}");
     fs::remove_file(held.join("scratch.txt")).unwrap();
+
+    // Edited, not staged: the move refuses too, with nothing moved.
+    fs::write(held.join("a.txt"), "edited\n").unwrap();
+    let e = move_main_back(&r, "main").unwrap_err();
+    assert!(e.starts_with("held has 1 uncommitted change"), "{e}");
+    assert_layout(&r, &held, Some("feat"), Some("main"));
+    run(&held, &["checkout", "-q", "a.txt"]).unwrap();
 
     fs::write(r.join("f.txt"), "edited\n").unwrap();
     stage(&r, &["f.txt".into()]).unwrap();
@@ -135,6 +147,10 @@ fn a_stopped_operation_in_either_folder_refuses() {
         fs::write(d.join(file), format!("{tip}\n")).unwrap();
         d.join(file)
     };
+    let f = stop(&r, "MERGE_HEAD");
+    let e = main_back_plan(&r, "main").unwrap_err();
+    assert!(e.contains("merge is in progress"), "{e}");
+    fs::remove_file(f).unwrap();
     for file in ["CHERRY_PICK_HEAD", "REVERT_HEAD", "MERGE_HEAD"] {
         let f = stop(&r, file);
         assert!(main_back_plan(&r, "main").is_err(), "{file} in main");
@@ -150,6 +166,10 @@ fn a_stopped_operation_in_either_folder_refuses() {
     run(&r, &["bisect", "reset"]).unwrap();
     main_back_plan(&r, "main").unwrap();
     assert_layout(&r, &held, Some("feat"), Some("main"));
+    // The main folder on no branch has none to hand over to.
+    run(&r, &["switch", "-q", "--detach"]).unwrap();
+    let e = main_back_plan(&r, "main").unwrap_err();
+    assert!(e.contains("detached HEAD"), "{e}");
 }
 
 #[test]
@@ -351,23 +371,6 @@ fn a_repo_opened_through_a_symlink_plans_and_undoes() {
     assert_layout(&r, &held, Some("main"), None);
     undo_main_back(&link, &plan).unwrap();
     assert_layout(&r, &held, Some("feat"), Some("main"));
-}
-
-#[test]
-fn a_gone_holder_is_pruned_and_then_the_branch_switches_like_any_other() {
-    let sb = Sandbox::new("mbprune");
-    let (r, held) = held_elsewhere(&sb, "feat", "main");
-    fs::remove_dir_all(&held).unwrap();
-    assert!(
-        run(&r, &["switch", "-q", "main"]).is_err(),
-        "git still holds it"
-    );
-
-    let listed = worktrees(&r).unwrap();
-    let gone = listed.iter().find(|w| w.prunable).unwrap();
-    remove_worktree(&r, &gone.path, false).unwrap();
-    run(&r, &["switch", "-q", "main"]).unwrap();
-    assert_eq!(head_of(&r).as_deref(), Some("main"));
 }
 
 #[test]

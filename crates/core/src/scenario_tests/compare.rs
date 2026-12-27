@@ -53,23 +53,17 @@ fn three_dot_is_what_a_pull_request_shows_and_two_dot_is_everything_that_differs
     let back = compare(&r, feature, main, true).unwrap();
     assert_eq!(names(&back), [("m.txt", "A")]);
     assert_eq!((back.ahead, back.behind), (1, 2));
-}
 
-#[test]
-fn identical_points_have_nothing_between_them() {
-    let sb = Sandbox::new("cmp-same");
-    let r = sb.path("r");
-    parted(&r);
-    for merge_base in [true, false] {
-        let same = compare(&r, "refs/heads/main", "HEAD", merge_base).unwrap();
-        assert_eq!((same.ahead, same.behind), (0, 0));
-        assert!(same.files.is_empty());
-        assert_eq!(same.base, same.head);
-    }
-    // Another branch at the same commit.
+    // Identical points have nothing between them: HEAD, and another branch at the same commit.
     run(&r, &["branch", "twin"]).unwrap();
-    let twin = compare(&r, "refs/heads/main", "refs/heads/twin", true).unwrap();
-    assert!(twin.files.is_empty() && (twin.ahead, twin.behind) == (0, 0));
+    for head in ["HEAD", "refs/heads/twin"] {
+        for merge_base in [true, false] {
+            let same = compare(&r, main, head, merge_base).unwrap();
+            assert_eq!((same.ahead, same.behind), (0, 0), "{head}");
+            assert!(same.files.is_empty(), "{head}");
+            assert_eq!(same.base, same.head, "{head}");
+        }
+    }
 }
 
 #[test]
@@ -179,14 +173,8 @@ fn thousands_of_files_are_one_list() {
     let r = sb.path("r");
     init(&r);
     write_commit(&r, "a.txt", "a\n", "base");
-    run(&r, &["switch", "-q", "-c", "big"]).unwrap();
-    for i in 0..3000 {
-        let dir = r.join(format!("d{}", i % 40));
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join(format!("f{i}.txt")), format!("{i}\n")).unwrap();
-    }
-    run(&r, &["add", "-A"]).unwrap();
-    commit(&r, "many", &CommitOptions::default(), &Net::default()).unwrap();
+    let many = (0..3000).map(|i| (format!("d{}/f{i}.txt", i % 40), format!("{i}\n")));
+    import_files(&r, "big", &rev(&r, "HEAD"), many);
 
     let c = compare(&r, "refs/heads/main", "refs/heads/big", true).unwrap();
     assert_eq!(c.files.len(), 3000);

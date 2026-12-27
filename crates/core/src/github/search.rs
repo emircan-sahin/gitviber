@@ -400,6 +400,12 @@ mod tests {
             search_query("a/b", Kind::Pull, "open", &f, ""),
             r#"repo:a/b is:pr is:open label:"good first issue" label:"say \"hi\"" label:"a\\b" sort:updated-desc"#
         );
+        // Colons, emoji and spaces stay inside one qualifier each.
+        let f = filter(None, None, &["type: bug", "🐛 crash", "priority:high"]);
+        assert_eq!(
+            search_query("a/b", Kind::Issue, "open", &f, ""),
+            r#"repo:a/b is:issue is:open label:"type: bug" label:"🐛 crash" label:"priority:high" sort:updated-desc"#
+        );
     }
 
     #[test]
@@ -661,15 +667,6 @@ mod tests {
         );
         assert_eq!(i.labels[0].name, "bug");
     }
-    #[test]
-    fn label_names_with_colons_emoji_and_spaces_stay_one_qualifier_each() {
-        let f = filter(None, None, &["type: bug", "🐛 crash", "priority:high"]);
-        assert_eq!(
-            search_query("a/b", Kind::Issue, "open", &f, ""),
-            r#"repo:a/b is:issue is:open label:"type: bug" label:"🐛 crash" label:"priority:high" sort:updated-desc"#
-        );
-    }
-
     #[test]
     fn logins_with_bot_suffixes_and_underscores_go_in_as_they_are() {
         for login in ["dependabot[bot]", "octo_cat", "mona-lisa"] {

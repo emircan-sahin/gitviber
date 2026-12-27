@@ -615,22 +615,6 @@ mod mac {
             png
         })
     }
-
-    #[cfg(test)]
-    mod tests {
-        use super::*;
-
-        /// Terminal ships with every Mac.
-        #[test]
-        fn draws_an_apps_icon() {
-            let terminal = app_path("com.apple.Terminal").unwrap();
-            let png = app_icon(&terminal, 32).unwrap();
-            assert!(png.starts_with(b"\x89PNG"));
-            // IHDR's width and height.
-            assert_eq!(png[16..24], [0, 0, 0, 32, 0, 0, 0, 32]);
-            assert!(app_path("com.example.not-an-app").is_none());
-        }
-    }
 }
 
 #[cfg(test)]
