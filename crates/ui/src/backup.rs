@@ -24,6 +24,7 @@ pub const FILES: &[&str] = &[
     "changes.json",
     // Unsaved edits: text the user typed.
     "edits.json",
+    "file-edits.json",
     "vault-edits.json",
     "guides.json",
     "review-notes.json",

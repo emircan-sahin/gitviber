@@ -66,10 +66,7 @@ pub fn install(cx: &mut App) {
             // Best-effort record so the next launch can show the actual error instead of a generic
             // unclean-quit notice. Keep the first panic of a double-panic unwind.
             if !text.is_empty() && !crash_file.exists() {
-                if let Some(parent) = crash_file.parent() {
-                    let _ = std::fs::create_dir_all(parent);
-                }
-                let _ = std::fs::write(&crash_file, &text);
+                let _ = store::write_atomic(&crash_file, &text);
             }
             return;
         }

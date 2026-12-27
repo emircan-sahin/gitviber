@@ -70,7 +70,12 @@ pub fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let n = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let tmp = dir.join(format!(".{name}.{}.{n}.tmp", std::process::id()));
     let written = (|| {
-        let mut file = std::fs::File::create(&tmp)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        // For the owner alone: unsaved text and agents' answers can hold secrets.
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let mut file = options.open(&tmp)?;
         file.write_all(bytes)?;
         file.sync_all()?;
         std::fs::rename(&tmp, path)
@@ -123,7 +128,7 @@ pub fn read_or_set_aside<T: DeserializeOwned + Default>(path: &Path) -> T {
 /// without what didn't read.
 pub fn keep_copy(path: &Path) -> Option<PathBuf> {
     let aside = aside(path)?;
-    std::fs::copy(path, &aside).ok()?;
+    write_atomic_bytes(&aside, &std::fs::read(path).ok()?).ok()?;
     eprintln!(
         "gitviber: part of {} couldn't be read and is left out; the file as it was is kept as {}",
         path.display(),
@@ -370,6 +375,22 @@ mod tests {
 
     fn temp(name: &str) -> PathBuf {
         crate::test_support::temp_dir(&format!("store-{name}"))
+    }
+
+    /// New or written over a file others could read, and the copy of one that read in part.
+    #[cfg(unix)]
+    #[test]
+    fn files_are_the_owners_alone() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = temp("owner");
+        let path = dir.join("file-edits.json");
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        write_atomic(&path, "{}").unwrap();
+        assert_eq!(mode(&path), 0o600);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(mode(&keep_copy(&path).unwrap()), 0o600);
+        write_atomic(&path, "{\"a\":1}").unwrap();
+        assert_eq!(mode(&path), 0o600);
     }
 
     #[test]
