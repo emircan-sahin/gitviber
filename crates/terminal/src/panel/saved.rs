@@ -820,6 +820,8 @@ impl TerminalPanel {
     }
 
     pub(super) fn save_at_quit(&mut self, cx: &mut Context<Self>) {
+        // Never kept past a quit: what was closed stays closed.
+        self.end_closed(cx);
         let ids: Vec<(PaneId, u32)> = self
             .panes
             .iter()

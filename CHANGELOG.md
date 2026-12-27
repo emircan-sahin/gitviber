@@ -14,6 +14,7 @@ on GitHub are its section below.
 - **Settings backups.** GitViber copies its settings before a new version first runs. Settings → Updates restores them, with Undo.
 - **Restore Last Terminals**, in the terminal's **+** menu and the command palette.
 - **Cancel a dictation** with a tap of right Option. A long one can be undone for a few seconds.
+- **Undo for a closed terminal.** Closing an idle one shows a notice whose Undo brings the same shell back, in its place and with its history.
 
 ### Changed
 

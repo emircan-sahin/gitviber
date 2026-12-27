@@ -232,6 +232,8 @@ reading.
   to dock it). Hover the dots for a count ("2 agents working, 1 waiting for you"), and past six
   panes they turn into a count per state. Zoomed to one pane (`⇧⌘↵`), going to another session keeps
   it zoomed.
+- Closing an idle terminal asks nothing, and its notice offers **Undo** for a few seconds: the
+  same shell comes back in its place, with its name and history. Only the last one is kept.
 - Toggling the left or right sidebar (`⌘B` / `⌥⌘B`) while the terminal is maximized opens the
   sidebar beside the full-height terminal; focusing the code view or opening a file or diff tab
   exits maximize.

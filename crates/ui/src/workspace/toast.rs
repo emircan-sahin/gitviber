@@ -49,6 +49,8 @@ pub struct Toast {
     pub lasting: Option<Duration>,
     /// Its button acts on the open project: it goes when another is opened.
     pub of_project: bool,
+    /// A new one of this name takes the place of the one up, whose button no longer works.
+    pub replaces: Option<&'static str>,
 }
 
 /// `Toast::on_close`'s hook.
@@ -92,6 +94,7 @@ impl Toast {
             optional: 0,
             lasting: None,
             of_project: false,
+            replaces: None,
         }
     }
     pub fn info(message: impl Into<SharedString>) -> Self {
@@ -127,6 +130,13 @@ impl Toast {
     /// most and no answer.
     pub fn lasting(mut self, time: Duration) -> Self {
         self.lasting = Some(time);
+        self
+    }
+
+    /// Takes the place of the notice of the same name still up: for one whose button only ever
+    /// works for the last thing done.
+    pub fn replacing(mut self, name: &'static str) -> Self {
+        self.replaces = Some(name);
         self
     }
 
@@ -313,6 +323,10 @@ impl Toast {
                     .into_any_element()
             })
         };
+        let note = match self.replaces {
+            Some(name) => note.id1::<Replaced>(name),
+            None => note,
+        };
         let note = if self.of_project {
             bound_to_project(note)
         } else {
@@ -321,6 +335,9 @@ impl Toast {
         window.push_notification(note, cx);
     }
 }
+
+/// What names the notices that take one another's place (`Toast::replacing`).
+struct Replaced;
 
 /// What names the notices that go with their project.
 struct OfProject;
