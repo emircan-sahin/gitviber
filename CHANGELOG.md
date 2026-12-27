@@ -12,6 +12,7 @@ on GitHub are its section below.
 - **Deleting a worktree** now names the files with typing you haven't saved, which would be out of reach without its folder. Clean up leaves such a worktree alone.
 - **A preview tab you typed in** now stays when you click another file, instead of being replaced.
 - **A dictation waiting to be copied** can be brought back with Undo after Escape or ✕ dismissed it.
+- **A setting that couldn't be written**, on a full disk say, is written by the next save instead of being forgotten.
 
 ## [0.1.40] - 2026-12-26
 
