@@ -4413,7 +4413,13 @@ impl TerminalPanel {
                             div()
                                 .flex_none()
                                 .relative()
-                                .bg(t.foreground.opacity(0.2))
+                                // Nothing is painted behind the line: on a light app a see-through
+                                // one comes out near black.
+                                .bg(if t.light_app {
+                                    t.border
+                                } else {
+                                    t.foreground.opacity(0.2)
+                                })
                                 .when(row, |d| d.w(px(1.)).h_full())
                                 .when(!row, |d| d.h(px(1.)).w_full())
                                 .child(hit),
