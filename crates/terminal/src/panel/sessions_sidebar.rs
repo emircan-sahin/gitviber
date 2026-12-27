@@ -598,7 +598,7 @@ impl SessionsSidebar {
                         } else {
                             IconName::ChevronDown
                         })
-                        .size(px(12.))
+                        .size(t.scaled(12.))
                         .text_color(t.muted_foreground),
                     )
             })
@@ -733,7 +733,7 @@ impl SessionsSidebar {
                         } else {
                             IconName::ChevronDown
                         })
-                        .size(px(12.)),
+                        .size(t.scaled(12.)),
                     )
             })
             .child(div().flex_none().child(format!("Split · {panes}")))

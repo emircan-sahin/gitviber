@@ -787,9 +787,6 @@ impl ProjectRail {
                                 .when(missing, |d| d.text_color(t.muted_foreground))
                                 .child(project_name(&path).to_string()),
                         )
-                        .when(current, |d| {
-                            d.child(Icon::new(IconName::House).xsmall().text_color(t.primary))
-                        })
                 });
                 let actions = open.then(|| row_actions(&path, missing, away.as_ref(), &t));
                 let weak = cx.weak_entity();
