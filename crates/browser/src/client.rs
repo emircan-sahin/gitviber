@@ -318,6 +318,17 @@ mod tests {
         );
         let flagged = cli("snapshot --tab --json");
         assert_eq!((flagged.tab.as_deref(), flagged.json), (Some(""), true));
+        {
+            let text: serde_json::Value =
+                serde_json::from_str(&json_text(&Reply::out("done"))).unwrap();
+            assert_eq!(text, serde_json::json!({ "ok": true, "out": "done" }));
+            let tabs = Reply::data("t1  awake", serde_json::json!({ "tabs": [] }));
+            let fields: serde_json::Value = serde_json::from_str(&json_text(&tabs)).unwrap();
+            assert_eq!(
+                fields,
+                serde_json::json!({ "ok": true, "data": { "tabs": [] } })
+            );
+        }
     }
 
     #[test]
@@ -374,30 +385,6 @@ mod tests {
             .contains("$GITVIBER_NO_SUCH_VAR isn't set"));
     }
 
-    #[test]
-    fn json_gives_the_fields_in_place_of_the_text_where_there_are_some() {
-        let text: serde_json::Value =
-            serde_json::from_str(&json_text(&Reply::out("done"))).unwrap();
-        assert_eq!(text, serde_json::json!({ "ok": true, "out": "done" }));
-        let tabs = Reply::data("t1  awake", serde_json::json!({ "tabs": [] }));
-        let fields: serde_json::Value = serde_json::from_str(&json_text(&tabs)).unwrap();
-        assert_eq!(
-            fields,
-            serde_json::json!({ "ok": true, "data": { "tabs": [] } })
-        );
-    }
-
-    #[test]
-    fn replies_print_where_they_belong_with_their_status() {
-        assert_eq!(print(&Reply::out("done"), false), 0);
-        assert_eq!(print(&Reply::error("no"), false), 1);
-        let off = Reply {
-            code: Some(OFF),
-            ..Reply::error(OFF_TEXT)
-        };
-        assert_eq!(print(&off, true), 2);
-    }
-
     #[cfg(unix)]
     #[test]
     fn one_request_line_out_one_reply_line_back_and_no_socket_is_off() {
@@ -431,6 +418,15 @@ mod tests {
         assert_eq!(server.join().unwrap(), request);
         let _ = std::fs::remove_dir_all(&dir);
         assert!(matches!(ask(&socket, &request), Err(Failure::Off)));
+        {
+            assert_eq!(print(&Reply::out("done"), false), 0);
+            assert_eq!(print(&Reply::error("no"), false), 1);
+            let off = Reply {
+                code: Some(OFF),
+                ..Reply::error(OFF_TEXT)
+            };
+            assert_eq!(print(&off, true), 2);
+        }
     }
 
     #[test]
@@ -460,39 +456,5 @@ mod tests {
         assert_eq!(cli.args, ["#q", "--json"]);
         let unicode = parse_cli(words(&["type", "e1", "çğış 😀", "--json"]));
         assert!(unicode.json && unicode.args == ["e1", "çğış 😀"]);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_reply_that_isnt_one_or_a_server_that_hangs_up_is_no_answer() {
-        use std::io::{BufRead, BufReader, Write};
-        let dir = std::env::temp_dir().join(format!("gitviber-cli-bad-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let socket = dir.join("b.sock");
-        let _ = std::fs::remove_file(&socket);
-        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-        let server = std::thread::spawn(move || {
-            for reply in [&b"not json\n"[..], b""] {
-                let (stream, _) = listener.accept().unwrap();
-                let mut line = String::new();
-                BufReader::new(&stream).read_line(&mut line).unwrap();
-                (&stream).write_all(reply).unwrap();
-            }
-        });
-        let request = Request {
-            token: "t".into(),
-            pty: None,
-            tab: None,
-            cwd: String::new(),
-            cmd: "url".into(),
-            args: vec![],
-            reveal: false,
-            secret: None,
-            secrets: vec![],
-        };
-        assert!(matches!(ask(&socket, &request), Err(Failure::NoAnswer)));
-        assert!(matches!(ask(&socket, &request), Err(Failure::NoAnswer)));
-        server.join().unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

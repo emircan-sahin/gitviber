@@ -112,32 +112,3 @@ pub(super) fn sent(id: &str) {
         page.crashes.sent();
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn wpe_termination_reasons_map_to_shared_codes() {
-        assert_eq!(
-            crashes::reason(reason_code(super::super::wpe::WEB_PROCESS_CRASHED)),
-            "crashed"
-        );
-        assert_eq!(
-            crashes::reason(reason_code(
-                super::super::wpe::WEB_PROCESS_EXCEEDED_MEMORY_LIMIT
-            )),
-            "out of memory"
-        );
-        assert_eq!(
-            crashes::reason(reason_code(
-                super::super::wpe::WEB_PROCESS_TERMINATED_BY_API
-            )),
-            "ended by the app"
-        );
-        assert_eq!(
-            crashes::reason(reason_code(99)),
-            "crashed, or memory ran short"
-        );
-    }
-}

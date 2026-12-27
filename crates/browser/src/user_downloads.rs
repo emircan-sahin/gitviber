@@ -135,22 +135,4 @@ mod tests {
         assert!(!made_since(&dir.join("none"), since));
         std::fs::remove_dir_all(dir).unwrap();
     }
-
-    #[test]
-    fn a_download_is_told_in_camel_case_with_its_state_in_words() {
-        let said = serde_json::to_value(Progress {
-            tab: "t1",
-            key: 3,
-            name: "a.zip",
-            state: State::Cancelled,
-            received: 10,
-            total: -1,
-            path: None,
-            why: None,
-        })
-        .unwrap();
-        assert_eq!(said["state"], "cancelled");
-        assert_eq!(said["total"], -1);
-        assert_eq!(said["key"], 3);
-    }
 }

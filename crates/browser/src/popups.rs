@@ -80,6 +80,38 @@ mod tests {
         for opener in ["t1", "rv268", &"x".repeat(26), &"y".repeat(32)] {
             assert!(tab_name(&name(opener, none)).is_ok(), "{opener}");
         }
+        // An opener no tab could be named after.
+        for opener in ["", "-", "-bad", "a/b", "has space"] {
+            let picked = name(opener, none);
+            assert_eq!(picked, "popup1", "opener={opener:?}");
+            assert!(tab_name(&picked).is_ok(), "opener={opener:?}");
+        }
+        assert_eq!(name("", |n| n == "popup1"), "popup2");
+        {
+            assert_eq!(
+                opened("t1-popup1", "https://login.test/authorize"),
+                "popup opened as tab t1-popup1 (https://login.test/authorize)"
+            );
+            let long = format!("https://login.test/?state={}", "s".repeat(400));
+            let said = opened("t1-popup1", &long);
+            assert!(said.ends_with("…)") && said.chars().count() < 260);
+            assert_eq!(
+                blocked("This pane has 12 tabs: close one first, `tab close <name>`"),
+                "popup blocked: this pane has 12 tabs"
+            );
+            assert_eq!(
+                blocked("This browser tab is closed."),
+                "popup blocked: this browser tab is closed"
+            );
+            assert_eq!(
+                closed("t1-popup1"),
+                "tab t1-popup1 closed: its page called window.close()"
+            );
+            // Cut on a character's edge, not a byte's.
+            let url = format!("https://example.test/{}", "ö".repeat(250));
+            assert!(opened("t1-popup1", &url).ends_with("…)"));
+            assert_eq!(blocked(""), "popup blocked: ");
+        }
     }
 
     #[test]
@@ -92,54 +124,9 @@ mod tests {
         assert!(!allow(&mut recent, start + Duration::from_secs(5)));
         // A refused one isn't counted: the window frees when the first ones age out.
         assert!(allow(&mut recent, start + BURST_WINDOW));
-    }
-
-    #[test]
-    fn a_popups_note_cuts_a_long_address() {
-        assert_eq!(
-            opened("t1-popup1", "https://login.test/authorize"),
-            "popup opened as tab t1-popup1 (https://login.test/authorize)"
-        );
-        let long = format!("https://login.test/?state={}", "s".repeat(400));
-        let said = opened("t1-popup1", &long);
-        assert!(said.ends_with("…)") && said.chars().count() < 260);
-        assert_eq!(
-            blocked("This pane has 12 tabs: close one first, `tab close <name>`"),
-            "popup blocked: this pane has 12 tabs"
-        );
-        assert_eq!(
-            blocked("This browser tab is closed."),
-            "popup blocked: this browser tab is closed"
-        );
-        assert_eq!(
-            closed("t1-popup1"),
-            "tab t1-popup1 closed: its page called window.close()"
-        );
-    }
-
-    #[test]
-    fn empty_or_invalid_opener_falls_back_to_valid_popup_name() {
-        let none = |_: &str| false;
-        for opener in ["", "-", "-bad", "a/b", "has space"] {
-            let picked = name(opener, none);
-            assert_eq!(picked, "popup1", "opener={opener:?}");
-            assert!(tab_name(&picked).is_ok(), "opener={opener:?}");
-        }
-        assert_eq!(name("", |n| n == "popup1"), "popup2");
-    }
-
-    #[test]
-    fn allow_handles_non_monotonic_timestamps_and_utf8_opened_urls() {
-        let start = Instant::now();
+        // A time earlier than one recorded doesn't panic.
         let mut recent = vec![start + Duration::from_secs(5)];
-        // Earlier timestamp than recorded entry must not panic.
         assert!(allow(&mut recent, start));
         assert_eq!(recent.len(), 2);
-
-        // Multibyte UTF-8 URL past URL_MAX truncates cleanly on a char boundary.
-        let url = format!("https://example.test/{}", "ö".repeat(250));
-        let note = opened("t1-popup1", &url);
-        assert!(note.ends_with("…)"));
-        assert_eq!(blocked(""), "popup blocked: ");
     }
 }

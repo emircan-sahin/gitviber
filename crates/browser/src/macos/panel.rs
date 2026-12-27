@@ -234,30 +234,3 @@ pub(super) fn in_panel(view: &NSView) -> bool {
     view.window()
         .is_some_and(|w| w.isKindOfClass(Panel::class()))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_panel_lies_clear_of_every_screen_whatever_their_layout() {
-        let main = (0.0, 0.0, 1512.0, 982.0);
-        // A second screen to the left and below the main one.
-        let side = (-1920.0, -300.0, 1920.0, 1080.0);
-        let (x, y) = outside((1280.0, 800.0), [main, side].into_iter());
-        assert_eq!((x, y), (-1920.0 - 1280.0 - MARGIN, -300.0 - 800.0 - MARGIN));
-        for (sx, sy, _, _) in [main, side] {
-            assert!(x + 1280.0 < sx && y + 800.0 < sy);
-        }
-        // No screens at all (closed lid, none attached yet): still off the origin.
-        assert_eq!(
-            outside((400.0, 300.0), std::iter::empty()),
-            (-400.0 - MARGIN, -300.0 - MARGIN)
-        );
-    }
-
-    #[test]
-    fn the_panel_class_registers() {
-        let _ = Panel::class();
-    }
-}

@@ -198,31 +198,29 @@ mod tests {
             ..saved
         };
         assert_eq!(read(&made(&cross_site).unwrap()), cross_site);
-    }
+        {
+            let nan_cookie = Cookie {
+                name: "sid".into(),
+                value: "v".into(),
+                domain: ".app.test".into(),
+                path: "/".into(),
+                expires: Some(f64::NAN),
+                secure: false,
+                http_only: false,
+                same_site: Some("Lax".into()),
+            };
+            let got = read(&made(&nan_cookie).unwrap());
+            assert_eq!(got.expires, None);
+            assert_eq!(got.same_site.as_deref(), Some("lax"));
 
-    #[test]
-    fn cookie_handles_non_finite_expires_and_case_insensitive_samesite() {
-        let nan_cookie = Cookie {
-            name: "sid".into(),
-            value: "v".into(),
-            domain: ".app.test".into(),
-            path: "/".into(),
-            expires: Some(f64::NAN),
-            secure: false,
-            http_only: false,
-            same_site: Some("Lax".into()),
-        };
-        let got = read(&made(&nan_cookie).unwrap());
-        assert_eq!(got.expires, None);
-        assert_eq!(got.same_site.as_deref(), Some("lax"));
-
-        let inf_cookie = Cookie {
-            expires: Some(f64::INFINITY),
-            same_site: Some("STRICT".into()),
-            ..nan_cookie
-        };
-        let got = read(&made(&inf_cookie).unwrap());
-        assert_eq!(got.expires, None);
-        assert_eq!(got.same_site.as_deref(), Some("strict"));
+            let inf_cookie = Cookie {
+                expires: Some(f64::INFINITY),
+                same_site: Some("STRICT".into()),
+                ..nan_cookie
+            };
+            let got = read(&made(&inf_cookie).unwrap());
+            assert_eq!(got.expires, None);
+            assert_eq!(got.same_site.as_deref(), Some("strict"));
+        }
     }
 }

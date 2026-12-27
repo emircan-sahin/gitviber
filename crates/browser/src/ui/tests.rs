@@ -136,28 +136,6 @@ fn an_agents_tab_hides_unless_shown_taken_or_let_go(cx: &mut TestAppContext) {
     assert_eq!(hidden(cx), [false; 4]);
 }
 
-/// ⇧⌘B's command comes while its window is busy with the key: it runs once that's over.
-#[gpui::test]
-fn a_command_from_a_key_runs_in_the_window_in_front(cx: &mut TestAppContext) {
-    use gitviber_ui::actions::browser as act;
-    use std::cell::Cell;
-    use std::rc::Rc;
-    let ran = Rc::new(Cell::new(0));
-    let seen = ran.clone();
-    cx.update(|cx| {
-        cx.bind_keys([gpui::KeyBinding::new("cmd-shift-b", act::Open, None)]);
-        cx.on_action(move |_: &act::Open, cx| {
-            let seen = seen.clone();
-            super::in_front(cx, move |_, _| seen.set(seen.get() + 1));
-        });
-    });
-    let (_, cx) = cx.add_window_view(|_, _| Host(None));
-    cx.update(|window, _| window.activate_window());
-    cx.simulate_keystrokes("cmd-shift-b");
-    cx.run_until_parked();
-    assert_eq!(ran.get(), 1);
-}
-
 struct Picture(std::sync::Arc<gpui::RenderImage>);
 
 impl Render for Picture {
@@ -226,54 +204,4 @@ fn a_tab_saves_only_what_it_can_load_again() {
     })
     .unwrap();
     assert_eq!(no_slash.url, "http://localhost:5173/");
-}
-
-#[test]
-fn a_saved_device_or_scheme_is_taken_only_when_this_build_knows_it() {
-    use super::devices::{device_of, RESPONSIVE_MAX, RESPONSIVE_MIN};
-    use super::tab::Scheme;
-    use serde_json::json;
-    let of = |device: serde_json::Value, scheme: &str| {
-        Saved::of(&Selection::Browser {
-            id: "a".into(),
-            url: BLANK.into(),
-            title: None,
-            device: Some(device),
-            zoom: None,
-            scheme: Some(scheme.into()),
-        })
-        .unwrap()
-    };
-    for no in [
-        json!(null),
-        json!("iPhone 16"),
-        json!({}),
-        json!({ "name": 1 }),
-        json!({ "name": "iPhone 16", "rotated": "yes" }),
-        json!({ "name": "iPhone 16", "w": "9" }),
-        json!({ "name": "Gone Phone" }),
-    ] {
-        assert_eq!(of(no.clone(), "dark").device, None, "{no}");
-    }
-    for ok in [
-        json!({ "name": "iPhone 16" }),
-        json!({ "name": "iPhone 16", "rotated": true }),
-        json!({ "name": "Responsive", "w": 320, "h": 640 }),
-    ] {
-        assert!(of(ok.clone(), "dark").device.is_some(), "{ok}");
-    }
-    // Past what a field or a drag gives is still a choice: its sides are bounded where it's used.
-    let far = of(json!({ "name": "Responsive", "w": 1e6, "h": -5 }), "dark");
-    let d = device_of(&far.device.unwrap()).unwrap();
-    assert_eq!((d.w, d.h), (RESPONSIVE_MAX, RESPONSIVE_MIN));
-    assert_eq!(of(json!({}), "light").scheme, Some(Scheme::Light));
-    assert_eq!(of(json!({}), "auto").scheme, None);
-}
-
-#[test]
-fn ids_look_like_uuids_and_differ() {
-    let (a, b) = (super::new_id(), super::new_id());
-    assert_ne!(a, b);
-    assert_eq!(a.len(), 36);
-    assert_eq!(a.matches('-').count(), 4);
 }

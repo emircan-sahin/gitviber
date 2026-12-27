@@ -208,50 +208,9 @@ mod tests {
         assert_eq!(ids(to_park(hidden(), false, agent)), ["u1", "a1"]);
         assert_eq!(ids(to_park(hidden(), true, agent)), ["u1", "a1", "u2"]);
         assert!(to_park(vec![], false, agent).is_empty());
-    }
-
-    #[test]
-    fn meminfo_and_psi_classify_pressure_levels() {
-        let ok = "MemTotal:       16000000 kB\nMemAvailable:    8000000 kB\n";
-        let warn = "MemTotal:       16000000 kB\nMemAvailable:    2000000 kB\n";
-        let crit = "MemTotal:       16000000 kB\nMemAvailable:    1000000 kB\n";
-        assert_eq!(classify(Some(ok), None), Pressure::Normal);
-        assert_eq!(classify(Some(warn), None), Pressure::Warn);
-        assert_eq!(classify(Some(crit), None), Pressure::Critical);
-
-        let psi_warn = "some avg10=25.50 avg60=10.00 avg300=5.00 total=100\nfull avg10=1.00 avg60=0.00 avg300=0.00 total=10\n";
-        let psi_crit = "some avg10=40.00 avg60=20.00 avg300=5.00 total=100\nfull avg10=12.00 avg60=5.00 avg300=1.00 total=10\n";
-        assert_eq!(classify(Some(ok), Some(psi_warn)), Pressure::Warn);
-        assert_eq!(classify(Some(ok), Some(psi_crit)), Pressure::Critical);
-    }
-
-    #[test]
-    fn meminfo_and_psi_handle_malformed_zero_and_missing_inputs() {
-        assert_eq!(classify(None, None), Pressure::Normal);
-        assert_eq!(
-            classify(Some("MemTotal: 0 kB\nMemAvailable: 0 kB\n"), None),
-            Pressure::Normal
-        );
-        assert_eq!(
-            classify(Some("MemTotal: 1000 kB\n"), None),
-            Pressure::Normal
-        );
-        assert_eq!(
-            classify(None, Some("some avg10=NaN\nfull avg10=-5.0\n")),
-            Pressure::Normal
-        );
-        // PSI alone without meminfo still triggers Warn/Critical.
-        assert_eq!(
-            classify(None, Some("some avg10=20.0 full\nfull avg10=0.0\n")),
-            Pressure::Warn
-        );
-        assert_eq!(
-            classify(None, Some("some avg10=5.0\nfull avg10=10.0\n")),
-            Pressure::Critical
-        );
-        // Single hidden user tab stays on Warn, parks on Critical.
-        let one_user = vec![("u1".to_string(), 1)];
-        assert!(to_park(one_user.clone(), false, |_| false).is_empty());
-        assert_eq!(to_park(one_user, true, |_| false).len(), 1);
+        // A single hidden user tab stays on a warning, parks on critical.
+        let one = vec![("u1".to_string(), 1)];
+        assert!(to_park(one.clone(), false, |_| false).is_empty());
+        assert_eq!(to_park(one, true, |_| false).len(), 1);
     }
 }

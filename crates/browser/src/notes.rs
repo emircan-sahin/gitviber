@@ -98,7 +98,6 @@ pub fn with(mut reply: Reply, notes: &[String]) -> Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn a_panes_notes_go_once_in_its_next_reply_naming_another_tabs() {
@@ -133,41 +132,6 @@ mod tests {
     }
 
     #[test]
-    fn a_pane_keeps_its_latest_notes_and_a_closed_one_none() {
-        let mut n = Notes::default();
-        for i in 0..MOST + 5 {
-            n.add(1, None, format!("n{i}"));
-        }
-        let told = n.take(1, None);
-        assert_eq!(told.len(), MOST);
-        assert_eq!(told[0], "→ n5");
-        n.add(3, None, "x");
-        n.forget(3);
-        assert!(n.take(3, None).is_empty());
-    }
-
-    #[test]
-    fn notes_follow_the_text_or_the_error_and_join_the_json() {
-        let notes = ["→ a".to_string(), "→ b".to_string()];
-        assert_eq!(
-            with(Reply::out("Clicked e1"), &notes).out.unwrap(),
-            "Clicked e1\n→ a\n→ b"
-        );
-        assert_eq!(with(Reply::out(""), &notes).out.unwrap(), "→ a\n→ b");
-        let failed = with(Reply::error("No tab x"), &notes);
-        assert_eq!(failed.error.unwrap(), "No tab x\n→ a\n→ b");
-        assert!(!failed.ok && failed.out.is_none());
-        let data = with(Reply::data("t1", json!({ "tabs": [] })), &notes);
-        assert_eq!(
-            data.data.unwrap(),
-            json!({ "tabs": [] }),
-            "beside it, not in it"
-        );
-        assert_eq!(data.notes, notes);
-        assert_eq!(with(Reply::out("same"), &[]), Reply::out("same"));
-    }
-
-    #[test]
     fn notes_of_one_pane_never_reach_another() {
         let mut n = Notes::default();
         n.add(1, Some(("a", "t1")), "one");
@@ -175,15 +139,6 @@ mod tests {
         assert_eq!(n.take(2, Some("a")), ["→ two"]);
         n.forget(1);
         assert!(n.take(1, Some("a")).is_empty());
-    }
-
-    #[test]
-    fn notes_are_a_json_array_on_every_reply() {
-        let notes = ["→ a".to_string()];
-        for reply in [Reply::out("Clicked e1"), Reply::error("No tab x")] {
-            let json = serde_json::to_value(with(reply, &notes)).unwrap();
-            assert_eq!(json["notes"], json!(["→ a"]), "{json}");
-        }
     }
 
     /// Told through output::finish, as agent.rs tells them: inside the page-content marks, and

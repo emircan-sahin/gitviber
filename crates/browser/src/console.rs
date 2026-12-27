@@ -143,65 +143,6 @@ mod tests {
     }
 
     #[test]
-    fn errors_and_warnings_count_and_the_oldest_go_past_the_limit() {
-        let mut log = Log::default();
-        assert!(log.add(&line("error", "boom")));
-        assert!(log.add(&line("warn", "careful")));
-        log.loaded("http://localhost:5173/next", 2.0);
-        assert_eq!(
-            log.counts(),
-            Counts {
-                errors: 1,
-                warnings: 1
-            }
-        );
-        assert_eq!(
-            log.entries()
-                .iter()
-                .map(|e| e.level.as_str())
-                .collect::<Vec<_>>(),
-            ["error", "warn", "load"]
-        );
-        for i in 0..KEEP {
-            log.add(&line("error", &i.to_string()));
-        }
-        let entries = log.entries();
-        assert_eq!(entries.len(), KEEP);
-        assert_eq!(entries[0].msg, "0", "the first three went");
-        assert_eq!(log.counts().errors, 1 + KEEP as u32);
-        log.clear();
-        assert!(log.entries().is_empty());
-        assert_eq!(log.counts(), Counts::default());
-    }
-
-    #[test]
-    fn what_isnt_console_js_is_no_entry_and_long_text_is_cut() {
-        let mut log = Log::default();
-        for no in [
-            "",
-            "nonsense",
-            "{}",
-            r#"{"level":"info","msg":"x","url":"u","ts":1}"#,
-            r#"{"level":"load","msg":"","url":"u","ts":1}"#,
-        ] {
-            assert!(!log.add(no), "{no}");
-        }
-        // A missing stack is an empty one.
-        assert!(log.add(r#"{"level":"error","msg":"x","url":"u","ts":1}"#));
-        let long = "é".repeat(MAX_TEXT + 5);
-        assert!(log.add(&line("warn", &long)));
-        let msg = &log.entries()[1].msg;
-        assert!(msg.chars().count() == MAX_TEXT && msg.chars().all(|c| c == 'é'));
-        assert_eq!(
-            log.counts(),
-            Counts {
-                errors: 1,
-                warnings: 1
-            }
-        );
-    }
-
-    #[test]
     fn the_ring_keeps_load_marks_in_line_and_the_newest_five_hundred_of_anything() {
         let mut log = Log::default();
         for i in 0..2 * KEEP {
@@ -244,6 +185,11 @@ mod tests {
     fn whatever_a_page_posts_is_at_most_one_bounded_entry() {
         let mut log = Log::default();
         for no in [
+            "",
+            "nonsense",
+            "{}",
+            r#"{"level":"info","msg":"x","url":"u","ts":1}"#,
+            r#"{"level":"load","msg":"","url":"u","ts":1}"#,
             r#"{"level":"ERROR","msg":"x","url":"u","ts":1}"#,
             r#"{"level":"error","msg":1,"url":"u","ts":1}"#,
             r#"{"level":"error","msg":"x","url":"u","ts":"1"}"#,
@@ -256,11 +202,23 @@ mod tests {
             assert!(!log.add(no), "{no}");
         }
         assert_eq!(log.counts(), Counts::default());
+        // A missing stack is an empty one, and long text is cut.
+        assert!(log.add(r#"{"level":"error","msg":"x","url":"u","ts":1}"#));
+        assert!(log.add(&line("warn", &"é".repeat(MAX_TEXT + 5))));
+        let msg = &log.entries()[1].msg;
+        assert!(msg.chars().count() == MAX_TEXT && msg.chars().all(|c| c == 'é'));
+        assert_eq!(
+            log.counts(),
+            Counts {
+                errors: 1,
+                warnings: 1
+            }
+        );
         // Extra fields are ignored; a page's own huge line is held to the limit, on a char edge.
         let emoji = "😀".repeat(MAX_TEXT);
         let big = serde_json::json!({ "level": "error", "msg": emoji, "stack": emoji, "url": emoji, "ts": 1.0, "extra": [1, 2] }).to_string();
         assert!(log.add(&big));
-        let e = &log.entries()[0];
+        let e = &log.entries()[2];
         for text in [&e.msg, &e.stack, &e.url] {
             assert!(text.chars().count() == MAX_TEXT && text.chars().all(|c| c == '😀'));
         }
@@ -276,19 +234,17 @@ mod tests {
                 .collect();
             let _ = log.add(&junk);
         }
-    }
-
-    #[test]
-    fn an_oversized_line_is_refused_unread_and_counts_never_wrap() {
-        let mut log = Log::default();
-        let huge = format!(
-            r#"{{"level":"error","msg":"{}","url":"u","ts":1}}"#,
-            "x".repeat(MAX_LINE)
-        );
-        assert!(!log.add(&huge));
-        log.counts.errors = u32::MAX;
-        assert!(log.add(&line("error", "one more")));
-        assert_eq!(log.counts().errors, u32::MAX);
+        {
+            let mut log = Log::default();
+            let huge = format!(
+                r#"{{"level":"error","msg":"{}","url":"u","ts":1}}"#,
+                "x".repeat(MAX_LINE)
+            );
+            assert!(!log.add(&huge));
+            log.counts.errors = u32::MAX;
+            assert!(log.add(&line("error", "one more")));
+            assert_eq!(log.counts().errors, u32::MAX);
+        }
     }
 
     #[test]

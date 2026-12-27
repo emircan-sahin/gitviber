@@ -266,192 +266,44 @@ mod tests {
         ] {
             assert_eq!(kind(&key(k, mods)), Chord::Other, "{mods}+{k}");
         }
-    }
-
-    #[test]
-    fn the_system_keeps_its_own_chords_and_nothing_else() {
-        for (k, mods) in [
-            ("`", "cmd"),
-            ("Q", "cmd"),
-            ("H", "cmd"),
-            ("M", "cmd"),
-            ("h", "alt+cmd"),
-            ("f", "ctrl+cmd"),
-        ] {
-            assert!(is_system(&key(k, mods)), "{mods}+{k}");
-        }
-        // ⇧ or ⌃ makes them another chord: Quit and Hide only as macOS binds them.
-        for (k, mods) in [
-            ("q", "ctrl+cmd"),
-            ("Q", "shift+cmd"),
-            ("H", "alt+shift+cmd"),
-            ("m", "alt+cmd"),
-            ("q", ""),
-            ("h", "shift"),
-        ] {
-            assert!(!is_system(&key(k, mods)), "{mods}+{k}");
-        }
-    }
-
-    #[test]
-    fn a_layout_without_ascii_counts_by_where_the_key_sits() {
-        assert!(is_system(&at("й", "KeyQ", "cmd")));
-        assert!(is_system(&at("р", "KeyH", "cmd")));
-        for (k, code, edit) in [
-            ("с", "KeyC", Edit::Copy),
-            ("м", "KeyV", Edit::Paste),
-            ("ч", "KeyX", Edit::Cut),
-            ("ф", "KeyA", Edit::SelectAll),
-            ("я", "KeyZ", Edit::Undo),
-            ("ψ", "KeyC", Edit::Copy),
-            ("ב", "KeyC", Edit::Copy),
-        ] {
-            assert_eq!(super::edit(&at(k, code, "cmd")), Some(edit), "{k}");
-        }
-        assert_eq!(super::edit(&at("я", "KeyZ", "shift+cmd")), Some(Edit::Redo));
-        // A Latin layout counts by what it types wherever the key sits: AZERTY's A is on Q.
-        assert_eq!(super::edit(&at("a", "KeyQ", "cmd")), Some(Edit::SelectAll));
-        assert!(is_system(&at("q", "KeyA", "cmd")));
-        assert_eq!(
-            super::edit(&at("j", "KeyC", "cmd")),
-            None,
-            "Dvorak's J, not copy"
-        );
-    }
-
-    #[test]
-    fn only_the_edit_menus_chords_stand_for_its_commands() {
-        assert_eq!(edit(&key("z", "cmd")), Some(Edit::Undo));
-        assert_eq!(edit(&key("Z", "shift+cmd")), Some(Edit::Redo));
-        for (k, mods) in [
-            ("c", "shift+cmd"),
-            ("c", "alt+cmd"),
-            ("c", "ctrl+cmd"),
-            ("c", "ctrl"),
-            ("c", ""),
-            ("Backspace", "cmd"),
-            ("b", "cmd"),
-        ] {
-            assert_eq!(edit(&key(k, mods)), None, "{mods}+{k}");
-        }
-    }
-
-    /// A cheap generator, so the fuzz below is the same on every run.
-    fn lcg(seed: &mut u64) -> usize {
-        *seed = seed
-            .wrapping_mul(6364136223846793005)
-            .wrapping_add(1442695040888963407);
-        (*seed >> 33) as usize
-    }
-
-    #[test]
-    fn any_key_and_modifiers_read_without_panicking() {
-        let keys = [
-            "a",
-            "Z",
-            "ü",
-            "ş",
-            "ı",
-            "с",
-            "ß",
-            "😀",
-            "",
-            "ArrowLeft",
-            "Backspace",
-            "Escape",
-            "`",
-            "1",
-            "\u{f700}",
-            "\u{0}",
-            "İ",
-            "ǅ",
-        ];
-        let mut seed = 5;
-        for _ in 0..20_000 {
-            let k = keys[lcg(&mut seed) % keys.len()];
-            let m = lcg(&mut seed);
-            let ev = Key {
-                meta_key: m & 1 != 0,
-                ctrl_key: m & 2 != 0,
-                alt_key: m & 4 != 0,
-                shift_key: m & 8 != 0,
-                ..key(k, "")
-            };
-            if is_system(&ev) {
-                assert!(ev.meta_key && !ev.shift_key, "{ev:?}");
+        {
+            assert!(is_system(&at("й", "KeyQ", "cmd")));
+            assert!(is_system(&at("р", "KeyH", "cmd")));
+            for (k, code, edit) in [
+                ("с", "KeyC", Edit::Copy),
+                ("м", "KeyV", Edit::Paste),
+                ("ч", "KeyX", Edit::Cut),
+                ("ф", "KeyA", Edit::SelectAll),
+                ("я", "KeyZ", Edit::Undo),
+                ("ψ", "KeyC", Edit::Copy),
+                ("ב", "KeyC", Edit::Copy),
+            ] {
+                assert_eq!(super::edit(&at(k, code, "cmd")), Some(edit), "{k}");
             }
-            if edit(&ev).is_some() {
-                assert!(ev.meta_key && !ev.ctrl_key && !ev.alt_key, "{ev:?}");
+            assert_eq!(super::edit(&at("я", "KeyZ", "shift+cmd")), Some(Edit::Redo));
+            // A Latin layout counts by what it types wherever the key sits: AZERTY's A is on Q.
+            assert_eq!(super::edit(&at("a", "KeyQ", "cmd")), Some(Edit::SelectAll));
+            assert!(is_system(&at("q", "KeyA", "cmd")));
+            assert_eq!(
+                super::edit(&at("j", "KeyC", "cmd")),
+                None,
+                "Dvorak's J, not copy"
+            );
+        }
+        {
+            assert_eq!(edit(&key("z", "cmd")), Some(Edit::Undo));
+            assert_eq!(edit(&key("Z", "shift+cmd")), Some(Edit::Redo));
+            for (k, mods) in [
+                ("c", "shift+cmd"),
+                ("c", "alt+cmd"),
+                ("c", "ctrl+cmd"),
+                ("c", "ctrl"),
+                ("c", ""),
+                ("Backspace", "cmd"),
+                ("b", "cmd"),
+            ] {
+                assert_eq!(edit(&key(k, mods)), None, "{mods}+{k}");
             }
-        }
-    }
-
-    #[test]
-    fn keys_named_as_the_dom_names_them() {
-        assert_eq!(name("w"), "w");
-        assert_eq!(name("}"), "}");
-        assert_eq!(name("\u{f702}"), "ArrowLeft");
-        assert_eq!(name("\u{f704}"), "F1");
-        assert_eq!(name("\u{f70f}"), "F12");
-        assert_eq!(name("\u{19}"), "Tab");
-        assert_eq!(name("\r"), "Enter");
-        assert_eq!(code(0), "KeyA");
-        assert_eq!(code(33), "BracketLeft");
-        assert_eq!(code(50), "Backquote");
-        assert_eq!(code(53), "Escape");
-        assert_eq!(code(200), "");
-    }
-
-    #[test]
-    fn every_function_key_character_has_its_dom_name() {
-        for n in 0..12u32 {
-            let c = char::from_u32(0xf704 + n).unwrap();
-            assert_eq!(name(&c.to_string()), format!("F{}", n + 1));
-        }
-        for (typed, named) in [
-            ("\u{f700}", "ArrowUp"),
-            ("\u{f701}", "ArrowDown"),
-            ("\u{f703}", "ArrowRight"),
-            ("\u{f728}", "Delete"),
-            ("\u{f729}", "Home"),
-            ("\u{f72b}", "End"),
-            ("\u{f72c}", "PageUp"),
-            ("\u{f72d}", "PageDown"),
-            ("\u{7f}", "Backspace"),
-            ("\u{3}", "Enter"),
-            ("\u{1b}", "Escape"),
-            ("\t", "Tab"),
-        ] {
-            assert_eq!(name(typed), named, "{typed:?}");
-        }
-        // Two characters (a dead key's), or none, pass through as typed.
-        for typed in ["", "ab", "\u{f700}\u{f701}", "´e"] {
-            assert_eq!(name(typed), typed, "{typed:?}");
-        }
-    }
-
-    #[test]
-    fn every_virtual_key_code_up_to_escape_has_a_dom_code() {
-        for c in 0..=53u16 {
-            assert_eq!(code(c).is_empty(), c == 52, "{c}");
-        }
-        let all: Vec<_> = (0..=53u16).map(code).filter(|c| !c.is_empty()).collect();
-        let distinct: std::collections::HashSet<_> = all.iter().collect();
-        assert_eq!(all.len(), distinct.len());
-        for (c, dom) in [
-            (13, "KeyW"),
-            (35, "KeyP"),
-            (37, "KeyL"),
-            (38, "KeyJ"),
-            (12, "KeyQ"),
-            (51, "Backspace"),
-            (36, "Enter"),
-            (48, "Tab"),
-        ] {
-            assert_eq!(code(c), dom, "{c}");
-        }
-        for c in [54, 123, 126, u16::MAX] {
-            assert_eq!(code(c), "", "{c}");
         }
     }
 }

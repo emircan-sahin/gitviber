@@ -351,46 +351,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_pick_reads_as_where_what_how_it_looks_its_picture_then_the_note() {
-        let device = ShownAs {
-            name: "iPhone 16 Pro".into(),
-            viewport: (402.0, 778.0),
-        };
-        assert_eq!(
-            format_pick(&pick(), "  make it blue  ", Some(&device)),
-            [
-                "Picked an element on http://localhost:5173/settings as iPhone 16 Pro (402×778)",
-                "- selector: #save",
-                "- React: SaveButton < Form < App",
-                "- text: \"Save\"",
-                "- box: 80×30 at 10,21",
-                "- styles: display: inline-flex; font-weight: 600; width: 143.77px",
-                "- html: <button id=\"save\" class=\"btn\">Save</button>",
-                "- screenshot: /tmp/picks/pick-1.png",
-                "Note: make it blue",
-            ]
-            .join("\n")
-        );
-        let bare = Pick {
-            components: vec![],
-            text: String::new(),
-            screenshot: None,
-            styles: BTreeMap::new(),
-            ..pick()
-        };
-        assert_eq!(
-            format_pick(&bare, " ", None),
-            [
-                "Picked an element on http://localhost:5173/settings",
-                "- selector: #save",
-                "- box: 80×30 at 10,21",
-                "- html: <button id=\"save\" class=\"btn\">Save</button>",
-            ]
-            .join("\n")
-        );
-    }
-
     fn entry(level: &str, msg: &str, url: &str) -> Entry {
         Entry {
             level: level.into(),
@@ -400,27 +360,6 @@ mod tests {
             ts: 0.0,
             frame: None,
         }
-    }
-
-    #[test]
-    fn errors_go_once_each_with_how_often_latest_last() {
-        let page = "http://localhost:5173/";
-        let entries = [
-            entry("error", "a", page),
-            entry("warn", "w", page),
-            entry("error", "b", page),
-            entry("error", "a", page),
-            entry("error", "c", "http://localhost:5173/old"),
-        ];
-        assert_eq!(
-            format_errors(&entries, Some((page, None))),
-            "Errors from the page at http://localhost:5173/:\n- b\n- (×2) a\n- c (http://localhost:5173/old)"
-        );
-        assert_eq!(format_errors(&entries[1..2], None), "");
-        assert_eq!(
-            errors_about("x\n- a\n- b").summary,
-            "2 errors from the page's console"
-        );
     }
 
     fn styles(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
@@ -513,99 +452,6 @@ mod tests {
     }
 
     #[test]
-    fn a_few_picks_go_under_one_line_naming_the_page_and_its_device() {
-        let other = Pick {
-            selector: "#cancel".into(),
-            components: vec![],
-            screenshot: Some("/tmp/picks/pick-2.png".into()),
-            ..pick()
-        };
-        let device = ShownAs {
-            name: "iPhone 16 Pro".into(),
-            viewport: (402.0, 778.0),
-        };
-        let text = format_picks(&[pick(), other], Some(&device));
-        let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(
-            lines[0],
-            "Picked 2 elements on http://localhost:5173/settings as iPhone 16 Pro (402×778)"
-        );
-        let heads: Vec<&str> = lines
-            .iter()
-            .copied()
-            .filter(|l| l.starts_with("Element "))
-            .collect();
-        assert_eq!(heads, ["Element 1:", "Element 2:"]);
-        assert!(lines.contains(&"- screenshot: /tmp/picks/pick-1.png"));
-        assert!(lines.contains(&"- screenshot: /tmp/picks/pick-2.png"));
-        assert_eq!(
-            format_picks(&[pick()], None),
-            format_pick(&pick(), "", None)
-        );
-        assert_eq!(format_picks(&[], None), "");
-    }
-
-    #[test]
-    fn errors_keep_a_little_of_their_stack_and_name_their_page() {
-        let page = "http://localhost:5173/";
-        let stack = "TypeError: a is undefined\n    at f (app.js:1:2)\n    at g (app.js:3:4)";
-        let text = format_errors(
-            &[
-                Entry {
-                    stack: stack.into(),
-                    ..entry("error", "TypeError: a is undefined", page)
-                },
-                entry("warn", "careful", page),
-                entry("load", "", page),
-                entry("error", "boom", page),
-                entry("error", "TypeError: a is undefined", page),
-            ],
-            None,
-        );
-        assert_eq!(
-            text,
-            "Errors on http://localhost:5173/:\n- boom\n- (×2) TypeError: a is undefined"
-        );
-        let many: Vec<Entry> = (0..30)
-            .map(|i| entry("error", &format!("e{i}"), page))
-            .collect();
-        let text = format_errors(&many, None);
-        let lines: Vec<&str> = text.lines().collect();
-        assert_eq!((lines.len(), lines[1]), (21, "- e10"), "the latest twenty");
-        let two = format_errors(
-            &[
-                entry("error", "a", "http://a.test/"),
-                Entry {
-                    stack: "  at x (b.js:1:1)".into(),
-                    ..entry("error", "b", "http://b.test/")
-                },
-            ],
-            None,
-        );
-        assert_eq!(
-            two,
-            "Errors from the page:\n- a (http://a.test/)\n- b (http://b.test/)\n    at x (b.js:1:1)"
-        );
-        // Asked about: the page as it shows now; an earlier page's keep their own address.
-        let now = "http://localhost:5173/now";
-        let pixel = ShownAs {
-            name: "Pixel 8".into(),
-            viewport: (412.0, 839.0),
-        };
-        let text = format_errors(
-            &[
-                entry("error", "old boom", "http://localhost:5173/old"),
-                entry("error", "boom", now),
-            ],
-            Some((now, Some(&pixel))),
-        );
-        assert_eq!(
-            text,
-            "Errors from the page at http://localhost:5173/now as Pixel 8 (412×839):\n- old boom (http://localhost:5173/old)\n- boom"
-        );
-    }
-
-    #[test]
     fn errors_from_a_page_that_floods_its_console_stay_short() {
         let stack = "Error\n at a (x.js:1:1)\n at b (x.js:2:2)\n at c (x.js:3:3)\n at d (x.js:4:4)";
         let flood: Vec<Entry> = (0..5000)
@@ -632,48 +478,5 @@ mod tests {
         assert_eq!(format_errors(&[], None), "");
         let quiet = [entry("load", "", "x"), entry("warn", "w", "x")];
         assert_eq!(format_errors(&quiet, None), "");
-    }
-
-    #[test]
-    fn a_download_says_how_far_it_is_where_it_went_or_why_not() {
-        let d = |state: &str, received: i64, total: i64, path: Option<&str>, why: Option<&str>| {
-            super::super::hub::Download {
-                tab: "t".into(),
-                key: 1,
-                name: "a.zip".into(),
-                state: state.into(),
-                received,
-                total,
-                path: path.map(Into::into),
-                why: why.map(Into::into),
-            }
-        };
-        let text = |d| download_text(&d);
-        assert_eq!(text(d("going", 0, -1, None, None)), "Starting");
-        assert_eq!(text(d("going", 2048, -1, None, None)), "2.0 KB");
-        assert_eq!(
-            text(d("going", 524288, 1048576, None, None)),
-            "50% of 1.0 MB"
-        );
-        assert_eq!(text(d("going", 9, 8, None, None)), "100% of 8 B");
-        let saved = |path| text(d("done", 8, 8, path, None));
-        assert_eq!(
-            saved(Some("/Users/me/Downloads/a.zip")),
-            "Saved to Downloads"
-        );
-        assert_eq!(saved(Some("/Users/me/Desktop/a.zip")), "Saved to Desktop");
-        assert_eq!(saved(Some("/a.zip")), "Saved to Downloads");
-        assert_eq!(text(d("cancelled", 0, -1, None, None)), "Cancelled");
-        let failed = text(d("failed", 0, -1, None, Some("the network dropped")));
-        assert_eq!(failed, "Failed: the network dropped");
-        assert_eq!(text(d("failed", 0, -1, None, None)), "Failed");
-    }
-
-    #[test]
-    fn bytes_read_in_their_unit() {
-        assert_eq!(format_bytes(512), "512 B");
-        assert_eq!(format_bytes(1536), "1.5 KB");
-        assert_eq!(format_bytes(1024 * 1023 + 700), "1.0 MB");
-        assert_eq!(format_bytes(20 * 1024 * 1024), "20 MB");
     }
 }

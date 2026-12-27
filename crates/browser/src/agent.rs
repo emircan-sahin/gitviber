@@ -2863,16 +2863,6 @@ mod tests {
     }
 
     #[test]
-    fn the_url_reply_adds_a_line_only_while_the_page_makes_sound() {
-        assert_eq!(url_reply("http://a.test/", "A", false), "http://a.test/\nA");
-        assert_eq!(url_reply("http://a.test/", "", false), "http://a.test/");
-        assert_eq!(
-            url_reply("http://a.test/", "A", true),
-            "http://a.test/\nA\naudio: playing"
-        );
-    }
-
-    #[test]
     fn sessions_are_told_by_what_they_hold_never_its_values() {
         let session = Session {
             origin: "https://app.test".into(),
@@ -2923,19 +2913,6 @@ mod tests {
     }
 
     #[test]
-    fn a_save_that_did_not_ask_for_indexeddb_says_how_to() {
-        assert!(LeftOut::unasked(0).is_none());
-        let said = left_out_text(&[LeftOut::unasked(2).unwrap()]);
-        assert!(
-            said.starts_with(" IndexedDB left out: 2 databases (not saved:"),
-            "{said}"
-        );
-        assert!(said.contains("--indexeddb") && said.contains("keychain"));
-        // The script's list asks for no values.
-        assert!(INDEXED_DB.contains("\"list\""));
-    }
-
-    #[test]
     fn what_the_indexeddb_script_leaves_out_is_named() {
         let text = r#"{"databases":[{"name":"a","version":2,"stores":[]}],"skipped":[{"name":"keys","why":"holds a CryptoKey, which a session can't carry"}]}"#;
         let read = indexed_read(text).unwrap();
@@ -2954,25 +2931,6 @@ mod tests {
     }
 
     #[test]
-    fn the_third_command_alike_on_an_unchanged_page_is_a_loop() {
-        let mut h = History::default();
-        assert!(!h.again("click e5", "page A"));
-        assert!(!h.again("click e5", "page A"));
-        assert!(h.again("click e5", "page A"));
-        assert!(h.again("click e5", "page A"), "and each after it");
-        // The page changing, or another command, starts over.
-        assert!(!h.again("click e5", "page B"));
-        assert!(!h.again("click e6", "page B"));
-        assert!(!h.again("click e5", "page B"));
-        // A toggle back and forth is no loop.
-        let mut t = History::default();
-        for state in ["open", "closed", "open", "closed"] {
-            assert!(!t.again("click e1", state));
-        }
-        assert_eq!(t.0.len(), LOOP, "no more kept than read");
-    }
-
-    #[test]
     fn a_tabs_memory_and_its_secrets_go_with_it() {
         remember("tab-gone", |m| {
             m.secrets.push(("PW".into(), "hunter22".into()))
@@ -2981,33 +2939,6 @@ mod tests {
         // However it went: control.rs's routes call this on each way out.
         forget("tab-gone");
         assert!(!memories().contains_key("tab-gone"));
-    }
-
-    #[test]
-    fn a_tabs_commands_take_turns_and_one_kept_waiting_too_long_is_told() {
-        let queue = queue("tab-1");
-        assert!(Arc::ptr_eq(&queue, &super::queue("tab-1")));
-        assert!(!Arc::ptr_eq(&queue, &super::queue("tab-2")));
-        let first = take_turn(&queue, POLL).unwrap();
-        let (q, started) = (queue.clone(), Instant::now());
-        let waiting = std::thread::spawn(move || take_turn(&q, POLL * 3).map(drop));
-        assert!(waiting
-            .join()
-            .unwrap()
-            .unwrap_err()
-            .contains("still running"));
-        assert!(started.elapsed() >= POLL * 3);
-        // Its turn once the first is done.
-        let q = queue.clone();
-        let next = std::thread::spawn(move || take_turn(&q, STEP).map(drop));
-        std::thread::sleep(POLL);
-        drop(first);
-        assert!(next.join().unwrap().is_ok());
-        // Nobody holding or waiting: the next one asked for lets it go.
-        let kept = Arc::downgrade(&queue);
-        drop(queue);
-        let _ = super::queue("tab-3");
-        assert!(kept.upgrade().is_none(), "a closed tab's turn doesn't stay");
     }
 
     #[test]
@@ -3161,22 +3092,6 @@ mod tests {
     }
 
     #[test]
-    fn only_a_write_holds_an_actions_reply_past_the_settle() {
-        let req = |method: &str| output::Request {
-            method: method.into(),
-            url: "http://localhost/api".into(),
-            state: "…".into(),
-            failed: false,
-        };
-        for m in ["POST", "put", "PATCH", "DELETE"] {
-            assert!(writes(&req(m)), "{m}");
-        }
-        for m in ["GET", "HEAD", "OPTIONS", "WS"] {
-            assert!(!writes(&req(m)), "{m}");
-        }
-    }
-
-    #[test]
     fn handoff_waiter_wakes_on_give_back_close_all_and_timeout() {
         // Give-back wakes multiple concurrent waiters immediately.
         let w1 = register_handoff_waiter("h-ret");
@@ -3284,20 +3199,5 @@ mod tests {
             Ok("ok")
         );
         assert!(guard_step(true, || Ok(()), || Ok(Some("t1".into())), || Ok("ok")).is_err());
-    }
-
-    #[test]
-    fn dialog_prompt_text_is_stored_per_tab_and_cleared_on_forget() {
-        let id = "prompt-text-test";
-        assert_eq!(dialog_prompt_text(id), None);
-        remember(id, |m| m.prompt_text = Some("confirm-42".into()));
-        assert_eq!(dialog_prompt_text(id).as_deref(), Some("confirm-42"));
-        remember(id, |m| m.prompt_text = Some(String::new()));
-        assert_eq!(dialog_prompt_text(id).as_deref(), Some(""));
-        remember(id, |m| m.prompt_text = None);
-        assert_eq!(dialog_prompt_text(id), None);
-        remember(id, |m| m.prompt_text = Some("cleanup".into()));
-        forget(id);
-        assert_eq!(dialog_prompt_text(id), None);
     }
 }

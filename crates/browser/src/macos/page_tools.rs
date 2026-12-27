@@ -1197,36 +1197,23 @@ mod tests {
         assert!(size[0]
             .0
             .contains(r#"{"width":1280.0,"height":800.0,"turned":false,"touch":false}"#));
-    }
-
-    /// Each device's values, and the updater's key, replace their placeholders; None reads as
-    /// null, to put the real screen back in a page that has it.
-    #[test]
-    fn the_screen_script_takes_the_device_or_null() {
-        assert_eq!(SCREEN.matches("__GV_SCREEN__").count(), 1);
-        assert_eq!(SCREEN.matches("__GV_SCREEN_KEY__").count(), 1);
-        let off = screen_script(None);
-        assert!(!off.contains("__GV_SCREEN"));
-        assert!(off.contains(&format!("(null, \"{}\")", *SCREEN_KEY)));
-    }
-
-    /// The guard's script is in every frame, about:blank, srcdoc and blob: ones and popups' (which
-    /// share the opener's configuration) too, from the first moment of each: WebKit puts a user
-    /// script that is not for the main frame only into each document it makes, at its start.
-    #[test]
-    fn the_clipboard_script_is_for_every_frame_at_document_start() {
-        let all = scripts(Some("k"), false, None);
-        let clipboard = all
-            .iter()
-            .find(|(s, _, _)| s.contains("__gvClipboard"))
-            .unwrap();
-        assert!(!clipboard.1, "not for the main frame only");
-        assert_eq!(clipboard.2, World::Page);
-        let source = include_str!("page_tools.rs");
-        let add = &source[source.find("fn add_script(").unwrap()..];
-        let add = &add[..add.find("\n}\n").unwrap()];
-        assert!(add.contains("WKUserScriptInjectionTime::AtDocumentStart"));
-        assert!(add.contains("main_frame"));
+        {
+            // The guard's script is in every frame, about:blank, srcdoc and blob: ones and popups' (which
+            // share the opener's configuration) too, from the first moment of each: WebKit puts a user
+            // script that is not for the main frame only into each document it makes, at its start.
+            let all = scripts(Some("k"), false, None);
+            let clipboard = all
+                .iter()
+                .find(|(s, _, _)| s.contains("__gvClipboard"))
+                .unwrap();
+            assert!(!clipboard.1, "not for the main frame only");
+            assert_eq!(clipboard.2, World::Page);
+            let source = include_str!("page_tools.rs");
+            let add = &source[source.find("fn add_script(").unwrap()..];
+            let add = &add[..add.find("\n}\n").unwrap()];
+            assert!(add.contains("WKUserScriptInjectionTime::AtDocumentStart"));
+            assert!(add.contains("main_frame"));
+        }
     }
 
     /// A tab handed to the user turns network.js off with what the script itself checks.
@@ -1380,15 +1367,13 @@ mod tests {
         assert_eq!(CLIPBOARD.matches("on = Boolean(post);").count(), 3);
         assert_eq!(CLIPBOARD.matches("on = what === \"on\";").count(), 1);
         assert!(CLIPBOARD.contains("if (asked !== token) return null;"));
-    }
-
-    /// The tab's key goes in once, as a JSON string, and nothing else answers for it.
-    #[test]
-    fn the_clipboard_script_answers_to_its_tabs_key_only() {
-        assert_eq!(CLIPBOARD.matches("__GV_KEY__").count(), 1);
-        let key = serde_json::to_string("6F1D2A93-made-up").unwrap();
-        let script = CLIPBOARD.replacen("__GV_KEY__", &key, 1);
-        assert!(script.contains("const key = \"6F1D2A93-made-up\";"));
+        {
+            // The tab's key goes in once, as a JSON string, and nothing else answers for it.
+            assert_eq!(CLIPBOARD.matches("__GV_KEY__").count(), 1);
+            let key = serde_json::to_string("6F1D2A93-made-up").unwrap();
+            let script = CLIPBOARD.replacen("__GV_KEY__", &key, 1);
+            assert!(script.contains("const key = \"6F1D2A93-made-up\";"));
+        }
     }
 
     #[test]

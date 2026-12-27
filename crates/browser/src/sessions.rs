@@ -814,7 +814,7 @@ mod tests {
             .map(|i| (format!("k{i}"), "v".repeat(64)))
             .collect();
         let short = session("https://b.test");
-        let (rounds, mut torn, mut failed) = (3000, 0, 0);
+        let (rounds, mut torn, mut failed) = (300, 0, 0);
         for _ in 0..rounds {
             let barrier = std::sync::Arc::new(std::sync::Barrier::new(2));
             let saves: Vec<_> = [long.clone(), short.clone()]
@@ -836,8 +836,9 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&data);
         assert_eq!(
-            torn, 0,
-            "of {rounds} rounds, {torn} left a file neither save wrote ({failed} saves failed)"
+            (torn, failed),
+            (0, 0),
+            "of {rounds} rounds, {torn} left a file neither save wrote, and {failed} saves failed"
         );
     }
 

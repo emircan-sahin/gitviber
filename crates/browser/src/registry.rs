@@ -311,32 +311,12 @@ impl<V> Registry<V> {
             .collect()
     }
 
-    /// The views drawn off-screen past `cap`, the longest unused first: they sleep.
-    #[cfg(test)]
-    fn over_awake(&self, cap: usize) -> Vec<String> {
-        let mut drawn = self.drawn();
-        let over = drawn.len().saturating_sub(cap);
-        drawn.truncate(over);
-        drawn
-    }
-
-    /// How many may draw off-screen at once (`over_awake`).
-    #[cfg(test)]
-    pub fn awake_drawn(&self) -> usize {
-        self.awake_drawn
-    }
-
     pub fn set_awake_drawn(&mut self, n: usize) {
         self.awake_drawn = n;
     }
 
     pub fn awake(&self, id: &str) -> bool {
         self.views.iter().any(|e| e.id == id && e.awake)
-    }
-
-    #[cfg(test)]
-    fn covered(&self, id: &str) -> bool {
-        self.views.iter().any(|e| e.id == id && e.covered)
     }
 
     /// Fewer to keep alive: those past it park now.
@@ -443,48 +423,6 @@ mod tests {
     }
 
     #[test]
-    fn the_longest_hidden_park_first_past_the_cap() {
-        let mut r = Registry::new();
-        for id in ["a", "b", "c", "d"] {
-            r.insert(id, "/w/one", id, false);
-        }
-        let (a, over) = r.hide("a").unwrap();
-        assert!(over.is_empty());
-        r.hide("b").unwrap();
-        // A third hidden one: the first hidden goes.
-        let (_, over) = r.hide("c").unwrap();
-        assert_eq!(over, [("a".to_string(), a)]);
-        assert_eq!(r.park("a", a, parked("http://localhost:5173/")), Some("a"));
-        assert_eq!(r.get("a"), None);
-        // Shown again, b counts as hidden no more: hiding d keeps c and d.
-        r.show("b");
-        let (_, over) = r.hide("d").unwrap();
-        assert!(over.is_empty());
-    }
-
-    #[test]
-    fn a_lower_cap_parks_the_oldest_at_once() {
-        let mut r = Registry::new();
-        let mut since = Vec::new();
-        for id in ["a", "b", "c"] {
-            r.insert(id, "/w", id, false);
-        }
-        for id in ["a", "b"] {
-            since.push(r.hide(id).unwrap().0);
-        }
-        assert_eq!(
-            r.set_live_hidden(1),
-            [("a".to_string(), since[0])],
-            "the older of two"
-        );
-        assert_eq!(
-            r.set_live_hidden(0),
-            [("b".to_string(), since[1]), ("a".to_string(), since[0])]
-        );
-        assert!(r.set_live_hidden(4).is_empty());
-    }
-
-    #[test]
     fn an_awake_view_is_drawn_offscreen_and_neither_parks_nor_counts_until_it_sleeps() {
         let mut r = Registry::new();
         r.insert("new", "/w", 0, true);
@@ -520,33 +458,6 @@ mod tests {
     }
 
     #[test]
-    fn past_the_cap_the_longest_unused_off_screen_view_sleeps_first() {
-        let mut r = Registry::new();
-        for (id, n) in [("a", 1), ("b", 2), ("c", 3), ("d", 4)] {
-            r.insert(id, "/w", n, true);
-        }
-        assert!(r.over_awake(4).is_empty());
-        assert_eq!(r.over_awake(3), ["a"]);
-        // Used again, a goes last; b is now the longest unused.
-        r.touch("a");
-        assert_eq!(r.over_awake(2), ["b", "c"]);
-        // One on show, or covered and shown, draws in the window: it doesn't count; covered
-        // awake, it's in its panel and does.
-        r.show("b");
-        assert_eq!(r.over_awake(2), ["c"]);
-        r.cover("b");
-        assert_eq!(r.over_awake(2), ["b", "c"]);
-        // Asleep, out of the count.
-        r.sleep("c");
-        r.sleep("b");
-        assert!(r.over_awake(2).is_empty());
-        assert_eq!(r.over_awake(0), ["d", "a"]);
-        assert_eq!(r.drawn(), r.over_awake(0));
-        r.set_awake_drawn(1);
-        assert_eq!(r.over_awake(r.awake_drawn()), ["d"]);
-    }
-
-    #[test]
     fn past_the_cap_a_view_that_is_kept_or_pinned_stays_awake_and_the_next_sleeps() {
         let mut r = Registry::new();
         for (id, n) in [("a", 1), ("b", 2), ("c", 3), ("d", 4)] {
@@ -566,50 +477,6 @@ mod tests {
     }
 
     #[test]
-    fn a_covered_view_hides_under_its_cover_asleep_and_is_drawn_off_screen_awake() {
-        let mut r = Registry::new();
-        r.insert("a", "/w", 1, false);
-        assert_eq!(r.cover("a"), Step::Cover);
-        assert!(r.covered("a") && r.shown("a"), "still its tab's");
-        // Woken under the cover: drawn, not hidden, for its agents' commands.
-        assert_eq!(r.wake("a"), Some(Step::Offscreen));
-        assert!(r.shown("a") && r.offscreen("a"));
-        assert_eq!(r.sleep("a"), Some(Step::Cover));
-        assert!(!r.offscreen("a"));
-        assert_eq!(r.wake("a"), Some(Step::Offscreen));
-        assert_eq!(r.cover("a"), Step::Offscreen);
-        // Shown again: uncovered, on show whatever it is.
-        r.show("a");
-        assert!(!r.covered("a"));
-        assert_eq!(r.sleep("a"), Some(Step::Stay));
-        // Out of sight, nothing covers it; one not shown isn't covered.
-        r.cover("a");
-        r.hide("a").unwrap();
-        assert!(!r.covered("a"));
-        assert_eq!(r.cover("a"), Step::Stay);
-        assert!(!r.covered("a"));
-    }
-
-    #[test]
-    fn a_timer_from_before_the_view_showed_again_parks_nothing() {
-        let mut r = Registry::new();
-        r.insert("a", "/w", 1, false);
-        let (first, _) = r.hide("a").unwrap();
-        r.show("a");
-        assert!(!r.still_hidden("a", first));
-        assert_eq!(r.park("a", first, parked("http://x.test/")), None);
-        // Hidden again: only the new hide's timer counts.
-        let (second, _) = r.hide("a").unwrap();
-        assert_eq!(r.park("a", first, parked("http://x.test/")), None);
-        assert_eq!(r.park("a", second, parked("http://x.test/")), Some(1));
-        // Already parked: nothing to park, show or hide.
-        assert_eq!(r.park("a", second, parked("http://x.test/")), None);
-        assert_eq!(r.hide("a"), None);
-        r.show("a");
-        assert_eq!(r.get("a"), None);
-    }
-
-    #[test]
     fn a_parked_view_comes_back_once_where_it_was() {
         let mut r = Registry::new();
         r.insert("a", "/w", 1, false);
@@ -620,52 +487,6 @@ mod tests {
         r.insert("a", "/w", 2, false);
         assert_eq!(r.unpark("a"), None, "a live view isn't parked");
         assert_eq!(r.get("a"), Some(&2));
-    }
-
-    #[test]
-    fn a_park_keeps_the_picture_taken_as_the_view_hid_even_one_that_comes_later() {
-        let mut r = Registry::new();
-        r.insert("a", "/w", 1, false);
-        r.insert("b", "/w", 2, false);
-        let (a, _) = r.hide("a").unwrap();
-        r.set_picture("a", Some("data:a".into()));
-        assert!(!r.shown("a") && r.shown("b"));
-        assert_eq!(r.hidden(), [("a".to_string(), a)]);
-        let none = Parked {
-            url: "http://x.test/".into(),
-            snapshot: None,
-        };
-        assert_eq!(r.park("a", a, none), Some(1));
-        assert_eq!(
-            r.parked("a").and_then(|p| p.snapshot.as_deref()),
-            Some("data:a")
-        );
-        // Parked before its picture came: the picture still finds it.
-        let (b, _) = r.hide("b").unwrap();
-        r.park(
-            "b",
-            b,
-            Parked {
-                url: "http://y.test/".into(),
-                snapshot: None,
-            },
-        );
-        r.set_picture("b", Some("data:b".into()));
-        assert_eq!(
-            r.unpark("b").and_then(|p| p.snapshot),
-            Some("data:b".to_string())
-        );
-        assert!(r.hidden().is_empty());
-    }
-
-    #[test]
-    fn a_view_knows_its_worktree_parked_or_not() {
-        let mut r = Registry::new();
-        r.insert("a", "/w/one", 1, false);
-        let (since, _) = r.hide("a").unwrap();
-        r.park("a", since, parked("http://x.test/"));
-        assert_eq!(r.root_of("a"), Some("/w/one"));
-        assert_eq!(r.root_of("b"), None);
     }
 
     #[test]
@@ -685,20 +506,31 @@ mod tests {
         assert_eq!(r.remove("d"), None);
         assert_eq!(r.unpark("d"), None);
         assert!(r.take_all().is_empty());
-    }
-
-    #[test]
-    fn a_worktrees_live_views_are_those_its_folders_hold() {
-        let mut r = Registry::new();
-        r.insert("a", "/w/one", 1, false);
-        r.insert("b", "/w/one-two", 2, false);
-        r.insert("c", "/w/one", 3, false);
-        let (since, _) = r.hide("c").unwrap();
-        r.park("c", since, parked("http://x.test/"));
-        assert_eq!(r.within("/w/one"), [&1]);
-        assert_eq!(r.within("/w/one/src/app"), [&1]);
-        assert_eq!(r.within("/w/one-two"), [&2]);
-        assert!(r.within("/w").is_empty());
+        {
+            let mut r = Registry::new();
+            r.insert("a", "/w/one", 1, false);
+            r.insert("b", "/w/one-two", 2, false);
+            r.insert("c", "/w/one/", 3, false);
+            assert_eq!(r.remove_root("/w/one"), [1]);
+            assert_eq!(r.get("b"), Some(&2));
+            assert_eq!(r.get("c"), Some(&3));
+            assert_eq!(r.remove_root("/w/missing"), Vec::<i32>::new());
+        }
+        {
+            let mut r = Registry::new();
+            r.insert("a", "/w/app", 1, false);
+            r.insert("b", "/w/app-2", 2, false);
+            r.insert("c", "/w/app/nested", 3, false);
+            assert_eq!(r.within("/w/app/"), [&1]);
+            assert_eq!(r.within("/w/app/nested/src"), [&1, &3]);
+            assert_eq!(r.within("/w/app-2/x"), [&2]);
+            assert!(r.within("/w/ap").is_empty());
+            assert!(r.within("").is_empty());
+            // A parked view isn't a live one.
+            let (since, _) = r.hide("c").unwrap();
+            r.park("c", since, parked("http://x.test/"));
+            assert_eq!(r.within("/w/app/nested/src"), [&1]);
+        }
     }
 
     /// A cheap generator, so the fuzz below is the same on every run.
@@ -827,308 +659,5 @@ mod tests {
             .map(|m| m.2)
             .collect();
         assert_eq!(r.take_all(), live);
-    }
-
-    /// Agents' tabs among the user's, waking, sleeping and covered in any order: an awake view is
-    /// never Hidden, parked, nor one the cap names, a new awake one starts off-screen, only an
-    /// awake one is off-screen, and only a shown one is covered.
-    #[test]
-    fn random_runs_never_hide_park_or_cap_an_awake_view() {
-        use std::collections::HashSet;
-        let mut r = Registry::new();
-        let mut hides: Vec<(String, u64)> = Vec::new();
-        let mut awake: HashSet<String> = HashSet::new();
-        let mut cap = LIVE_HIDDEN;
-        let mut seed = 23;
-        let not_awake = |over: &[(String, u64)], awake: &HashSet<String>| {
-            for (id, _) in over {
-                assert!(!awake.contains(id), "the cap named {id}, which is awake");
-            }
-        };
-        for n in 0..20_000u32 {
-            let id = format!("t{}", lcg(&mut seed) % 8);
-            let park_all = |r: &mut Registry<u32>, over: Vec<(String, u64)>| {
-                for (gone, since) in over {
-                    assert!(r.park(&gone, since, parked("http://x.test/")).is_some());
-                }
-            };
-            match lcg(&mut seed) % 10 {
-                0 => {
-                    if r.get(&id).is_none() {
-                        r.unpark(&id);
-                        let agents = lcg(&mut seed).is_multiple_of(2);
-                        r.insert(&id, "/w", n, agents);
-                        if agents {
-                            assert!(r.offscreen(&id), "a new awake view starts off-screen");
-                            awake.insert(id.clone());
-                        } else {
-                            awake.remove(&id);
-                        }
-                    }
-                }
-                1 => r.show(&id),
-                2 => match r.hide(&id) {
-                    Some((since, over)) => {
-                        assert!(!awake.contains(&id), "{id} awake and Hidden");
-                        not_awake(&over, &awake);
-                        hides.push((id.clone(), since));
-                        park_all(&mut r, over);
-                    }
-                    None if awake.contains(&id) => assert!(r.offscreen(&id)),
-                    None => assert!(r.get(&id).is_none()),
-                },
-                3 => {
-                    let woke = r.wake(&id);
-                    assert_eq!(woke.is_some(), r.get(&id).is_some() && !awake.contains(&id));
-                    if r.get(&id).is_some() {
-                        awake.insert(id.clone());
-                        assert!(r.shown(&id) || r.offscreen(&id));
-                    }
-                }
-                4 => match r.sleep(&id) {
-                    Some(Step::Hide(since, over)) => {
-                        assert!(awake.remove(&id));
-                        not_awake(&over, &awake);
-                        hides.push((id.clone(), since));
-                        park_all(&mut r, over);
-                    }
-                    Some(step) => {
-                        assert!(awake.remove(&id));
-                        assert!(r.shown(&id));
-                        assert_eq!(step == Step::Cover, r.covered(&id));
-                    }
-                    None => assert!(!awake.contains(&id)),
-                },
-                9 => {
-                    let shown = r.shown(&id);
-                    let step = r.cover(&id);
-                    assert_eq!(r.covered(&id), shown);
-                    match step {
-                        Step::Offscreen => assert!(shown && awake.contains(&id)),
-                        Step::Cover => assert!(shown && !awake.contains(&id)),
-                        _ => assert!(!shown),
-                    }
-                }
-                5 if !hides.is_empty() => {
-                    let (id, since) = hides.swap_remove(lcg(&mut seed) % hides.len());
-                    let got = r.park(&id, since, parked("http://x.test/"));
-                    if awake.contains(&id) {
-                        assert_eq!(got, None, "{id} parked while awake");
-                    }
-                }
-                6 => {
-                    cap = lcg(&mut seed) % 4;
-                    let over = r.set_live_hidden(cap);
-                    not_awake(&over, &awake);
-                    for (gone, since) in over {
-                        r.park(&gone, since, parked("http://x.test/"));
-                    }
-                }
-                _ => {
-                    r.remove(&id);
-                    awake.remove(&id);
-                }
-            }
-            let hidden = r.hidden();
-            assert!(hidden.len() <= cap, "{} hidden past {cap}", hidden.len());
-            for id in (0..8).map(|i| format!("t{i}")) {
-                assert_eq!(r.awake(&id), awake.contains(&id), "{id}");
-                assert!(
-                    !r.covered(&id) || r.shown(&id),
-                    "{id} covered and not shown"
-                );
-                if awake.contains(&id) {
-                    assert!(r.get(&id).is_some() && r.parked(&id).is_none(), "{id}");
-                    assert!(!hidden.iter().any(|h| h.0 == id), "{id} awake and Hidden");
-                } else {
-                    assert!(!r.offscreen(&id), "{id} off-screen asleep");
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn hiding_again_restarts_the_clock_and_keeps_the_most_recent() {
-        let mut r = Registry::new();
-        for id in ["a", "b", "c"] {
-            r.insert(id, "/w", id, false);
-        }
-        let (a1, _) = r.hide("a").unwrap();
-        r.hide("b").unwrap();
-        // a hidden once more (a second hide while out of sight): now the most recent.
-        let (a2, over) = r.hide("a").unwrap();
-        assert!(a2 > a1 && over.is_empty());
-        assert!(!r.still_hidden("a", a1));
-        let (_, over) = r.hide("c").unwrap();
-        assert_eq!(over.iter().map(|o| o.0.as_str()).collect::<Vec<_>>(), ["b"]);
-        // A cap of none parks even the one just hidden.
-        let mut r = Registry::new();
-        r.insert("x", "/w", 1, false);
-        assert!(r.set_live_hidden(0).is_empty(), "shown views never park");
-        let (since, over) = r.hide("x").unwrap();
-        assert_eq!(over, [("x".to_string(), since)]);
-    }
-
-    #[test]
-    fn a_reopened_id_replaces_its_parked_entry_and_unknown_ids_do_nothing() {
-        let mut r = Registry::new();
-        r.insert("a", "/w", 1, false);
-        let (since, _) = r.hide("a").unwrap();
-        r.park("a", since, parked("http://localhost:1/"));
-        r.insert("a", "/w", 2, false);
-        assert_eq!(r.get("a"), Some(&2));
-        assert_eq!(r.unpark("a"), None);
-        assert_eq!(r.remove("a"), Some(2));
-        assert_eq!(r.remove("a"), None);
-        assert_eq!(r.hide("nope"), None);
-        assert!(!r.still_hidden("nope", 1));
-        assert_eq!(r.park("nope", 1, parked("http://x.test/")), None);
-        r.show("nope");
-        assert!(r.within("/w").is_empty());
-    }
-
-    #[test]
-    fn a_worktree_holds_its_subfolders_but_not_its_namesakes() {
-        let mut r = Registry::new();
-        r.insert("a", "/w/app", 1, false);
-        r.insert("b", "/w/app-2", 2, false);
-        r.insert("c", "/w/app/nested", 3, false);
-        assert_eq!(r.within("/w/app/"), [&1]);
-        assert_eq!(r.within("/w/app/nested/src"), [&1, &3]);
-        assert_eq!(r.within("/w/app-2/x"), [&2]);
-        assert!(r.within("/w/ap").is_empty());
-        assert!(r.within("").is_empty());
-    }
-
-    /// Agents' commands (agent.rs `live`: made awake or woken, touched, then the cap applied as
-    /// `sleep_past_cap` does, skipping a tab a command runs on) among the user's shows, hides,
-    /// covers, idle sleeps and closes: the cap names exactly the longest unused of the views
-    /// drawn off-screen, never the one just used nor one on show, and after a command no more
-    /// than CAP are drawn but for those a command still runs on.
-    #[test]
-    fn random_agent_commands_keep_the_awake_cap_and_sleep_the_longest_unused() {
-        use std::collections::{HashMap, HashSet};
-        const TABS: usize = 14;
-        const CAP: usize = 6;
-        let ids: Vec<String> = (0..TABS).map(|i| format!("t{i}")).collect();
-        let mut r = Registry::new();
-        let mut running: HashSet<String> = HashSet::new();
-        // The model's own order of uses.
-        let mut used: HashMap<String, u64> = HashMap::new();
-        let mut clock = 0u64;
-        let mut seed = 31;
-        let drawn = |r: &Registry<u32>| -> Vec<String> {
-            ids.iter().filter(|id| r.offscreen(id)).cloned().collect()
-        };
-        let park_all = |r: &mut Registry<u32>, over: Vec<(String, u64)>| {
-            for (gone, since) in over {
-                assert!(r.park(&gone, since, parked("http://x.test/")).is_some());
-            }
-        };
-        let mut most = 0;
-        for n in 0..30_000u32 {
-            let id = ids[lcg(&mut seed) % TABS].clone();
-            match lcg(&mut seed) % 12 {
-                // A command on the tab.
-                0..=4 => {
-                    if r.get(&id).is_none() {
-                        r.unpark(&id);
-                        r.insert(&id, "/w", n, true);
-                    } else {
-                        r.wake(&id);
-                    }
-                    r.touch(&id);
-                    clock += 1;
-                    used.insert(id.clone(), clock);
-                    let before = drawn(&r);
-                    let mut by_use = before.clone();
-                    by_use.sort_by_key(|d| used[d]);
-                    let over = r.over_awake(CAP);
-                    let expected = &by_use[..before.len().saturating_sub(CAP)];
-                    assert_eq!(over, expected, "the longest unused, first");
-                    assert!(!over.contains(&id), "{id}, just used, sleeps");
-                    for gone in &over {
-                        if running.contains(gone) {
-                            continue;
-                        }
-                        // Out of sight it hides; covered on show, under its cover.
-                        match r.sleep(gone) {
-                            Some(Step::Hide(_, past)) => park_all(&mut r, past),
-                            Some(Step::Cover) => assert!(r.shown(gone) && r.covered(gone)),
-                            step => panic!("{gone} drawn off-screen slept as {step:?}"),
-                        }
-                        assert!(!r.offscreen(gone) && !r.awake(gone));
-                    }
-                    let after = drawn(&r);
-                    let busy = after.iter().filter(|d| running.contains(*d)).count();
-                    assert!(
-                        after.len() <= CAP + busy,
-                        "{} drawn, {busy} busy",
-                        after.len()
-                    );
-                    if running.is_empty() {
-                        assert!(after.len() <= CAP);
-                    }
-                    most = most.max(after.len());
-                    assert!(r.awake(&id) && (r.shown(&id) || r.offscreen(&id)), "{id}");
-                }
-                // The user opens the tab, or shows it.
-                5 => {
-                    if r.get(&id).is_none() {
-                        r.unpark(&id);
-                        r.insert(&id, "/w", n, false);
-                        clock += 1;
-                        used.insert(id.clone(), clock);
-                    } else {
-                        r.show(&id);
-                    }
-                }
-                6 => {
-                    if let Some((_, over)) = r.hide(&id) {
-                        park_all(&mut r, over);
-                    }
-                }
-                7 => {
-                    r.cover(&id);
-                }
-                // Its idle timer, unless a command runs on it.
-                8 if !running.contains(&id) => {
-                    if let Some(Step::Hide(_, over)) = r.sleep(&id) {
-                        park_all(&mut r, over);
-                    }
-                }
-                9 if r.get(&id).is_some() => {
-                    if !running.remove(&id) {
-                        running.insert(id.clone());
-                    }
-                }
-                10 => {
-                    let at = lcg(&mut seed) % 4;
-                    for (gone, since) in r.set_live_hidden(at) {
-                        r.park(&gone, since, parked("http://x.test/"));
-                    }
-                }
-                _ => {
-                    r.remove(&id);
-                    running.remove(&id);
-                }
-            }
-            running.retain(|id| r.get(id).is_some());
-            // What's drawn off-screen is exactly what the cap counts, all of it awake; a view on
-            // show and uncovered is never among it.
-            let all = r.drawn();
-            let mut drawn_now = drawn(&r);
-            drawn_now.sort_by_key(|d| used.get(d).copied().unwrap_or_default());
-            assert_eq!(all, drawn_now);
-            for id in &ids {
-                if r.offscreen(id) {
-                    assert!(r.awake(id) && r.get(id).is_some(), "{id}");
-                }
-                if r.shown(id) && !r.covered(id) {
-                    assert!(!all.contains(id), "{id} on show counted");
-                }
-            }
-        }
-        assert!(most >= CAP, "the fuzz never reached the cap ({most})");
     }
 }

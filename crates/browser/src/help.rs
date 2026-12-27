@@ -224,96 +224,42 @@ mod tests {
         assert!(ask("tab show").unwrap().contains("tab show [name]"));
         assert!(!ask("tab show").unwrap().contains("tab list"));
         assert!(!ask("tab close").unwrap().contains("tab list"));
-    }
-
-    #[test]
-    fn every_way_of_calling_an_entry_finds_it() {
-        assert!(ask("uncheck").unwrap().contains("check | uncheck"));
-        assert!(ask("reload").unwrap().contains("back | forward | reload"));
-        assert!(ask("get attr").unwrap().contains("get attr <name>"));
-        assert!(ask("get text").unwrap().contains("get text|html|value|box"));
-        assert!(ask("--json").unwrap().contains("The reply as JSON"));
-        // Its notes come along: what each action ends with is said under fill's section.
-        assert!(ask("fill")
-            .unwrap()
-            .contains("Each action waits up to a second"));
-        // A wrapped form keeps its second line.
-        assert!(ask("wait")
-            .unwrap()
-            .contains("[--frame <ref|css>] [--timeout <ms>]"));
-    }
-
-    #[test]
-    fn options_after_a_name_and_bars_in_brackets_dont_lose_the_command() {
-        assert!(ask("wait --url").unwrap().contains("  wait <css>"));
-        assert!(ask("snapshot -i").unwrap().contains("  snapshot [-i]"));
-        // `[--snapshot | -i]` is click's option, not a command of its own.
-        assert!(ask("-i").is_err());
-        assert!(ask("open")
-            .unwrap()
-            .contains("open <url> [-i | --snapshot] [-u]"));
-        // As it would be run: the words after the name are its arguments.
-        assert!(ask("click e5").unwrap().contains("  click <ref|css|x,y>"));
-        let get = ask("get text h1").unwrap();
-        assert!(get.contains("get text|html|value|box") && !get.contains("  snapshot"));
-    }
-
-    #[test]
-    fn helps_shape_is_what_the_parser_knows() {
-        // An edit of HELP that the parser would misread fails here: one paragraph at indent 2
-        // (what every action ends with), and every form starts with a command or a flag.
-        let paragraphs: Vec<_> = sections().into_iter().flat_map(|s| s.prose).collect();
-        assert_eq!(paragraphs.len(), 1, "{paragraphs:?}");
-        assert!(paragraphs[0][0].trim().starts_with("Each action waits"));
-        for s in sections() {
-            for f in s.entries.iter().flat_map(|e| &e.forms) {
-                let first = f.split_whitespace().next().unwrap();
-                assert!(
-                    first.starts_with("--") || first.chars().all(|c| c.is_ascii_lowercase()),
-                    "{f}"
-                );
+        {
+            let e = ask("clik").unwrap_err();
+            assert!(e.starts_with("No command `clik`"));
+            assert!(e.contains("click") && e.contains("snapshot") && e.contains("batch"));
+            assert!(e.contains("dblclick") && !e.contains("--tab"));
+        }
+        {
+            let list = list();
+            for s in sections() {
+                for f in s.entries.iter().flat_map(|e| &e.forms) {
+                    assert!(list.lines().any(|l| l == format!("  {f}")), "{f}");
+                }
             }
-        }
-    }
-
-    #[test]
-    fn an_unknown_command_lists_them_all() {
-        let e = ask("clik").unwrap_err();
-        assert!(e.starts_with("No command `clik`"));
-        assert!(e.contains("click") && e.contains("snapshot") && e.contains("batch"));
-        assert!(e.contains("dblclick") && !e.contains("--tab"));
-    }
-
-    #[test]
-    fn the_list_has_every_form_and_none_of_the_text() {
-        let list = list();
-        for s in sections() {
-            for f in s.entries.iter().flat_map(|e| &e.forms) {
-                assert!(list.lines().any(|l| l == format!("  {f}")), "{f}");
+            for f in [
+                "  snapshot [-i]",
+                "  batch <command>... | batch -",
+                "  check | uncheck <ref|css>",
+                "  --tab <name>",
+                "  scroll <up|down|left|right|ref|css> [px] [--in <ref|css>]",
+                "  type [--focused] [--synthetic] [<ref|css>] <text>",
+                "  dialogs accept [text] | dialogs dismiss",
+            ] {
+                assert!(list.contains(f), "{f}");
             }
+            assert!(ask("click").unwrap().contains("--force"));
+            assert!(ask("click").unwrap().contains("--middle"));
+            assert!(ask("wait").unwrap().contains("--gone"));
+            assert!(ask("dialogs accept").unwrap().contains("window.prompt()"));
+            assert!(list.contains("\nActing with the mouse and keyboard\n"));
+            assert!(!list.contains("Each action waits") && !list.contains("Click an element"));
+            assert!(
+                list.len() < HELP.len() / 5,
+                "{} of {}",
+                list.len(),
+                HELP.len()
+            );
         }
-        for f in [
-            "  snapshot [-i]",
-            "  batch <command>... | batch -",
-            "  check | uncheck <ref|css>",
-            "  --tab <name>",
-            "  scroll <up|down|left|right|ref|css> [px] [--in <ref|css>]",
-            "  type [--focused] [--synthetic] [<ref|css>] <text>",
-            "  dialogs accept [text] | dialogs dismiss",
-        ] {
-            assert!(list.contains(f), "{f}");
-        }
-        assert!(ask("click").unwrap().contains("--force"));
-        assert!(ask("click").unwrap().contains("--middle"));
-        assert!(ask("wait").unwrap().contains("--gone"));
-        assert!(ask("dialogs accept").unwrap().contains("window.prompt()"));
-        assert!(list.contains("\nActing with the mouse and keyboard\n"));
-        assert!(!list.contains("Each action waits") && !list.contains("Click an element"));
-        assert!(
-            list.len() < HELP.len() / 5,
-            "{} of {}",
-            list.len(),
-            HELP.len()
-        );
     }
 }

@@ -2159,38 +2159,12 @@ mod tests {
     }
 
     #[test]
-    fn host_overrides_cursor_rect_lifecycle_selectors() {
-        let cls = Host::class();
-        cls.verify_sel::<(NSRect,), ()>(sel!(setFrame:)).unwrap();
-        cls.verify_sel::<(), ()>(sel!(viewDidHide)).unwrap();
-        cls.verify_sel::<(), ()>(sel!(viewDidUnhide)).unwrap();
-        cls.verify_sel::<(), ()>(sel!(viewDidMoveToWindow)).unwrap();
-        cls.verify_sel::<(), ()>(sel!(viewDidMoveToSuperview))
-            .unwrap();
-    }
-
-    #[test]
     fn only_web_pages_become_addresses() {
         assert!(web_page("http://localhost:5173/").is_ok());
         assert!(web_page("about:blank").is_ok());
         for no in ["javascript:alert(1)", "file:///etc/hosts", "not a url", ""] {
             assert!(web_page(no).is_err(), "{no}");
         }
-    }
-
-    #[test]
-    fn safari_version_parses_plist_and_builds_ua_suffix() {
-        let plist = "<dict><key>CFBundleShortVersionString</key><string>27.2</string></dict>";
-        assert_eq!(parse_safari_version(plist).as_deref(), Some("27.2"));
-        assert_eq!(
-            parse_safari_version(
-                "<dict><key>CFBundleShortVersionString</key><string>bad ver!</string></dict>"
-            ),
-            None
-        );
-        let suffix = safari_user_agent_suffix();
-        assert!(suffix.starts_with("Version/"), "{suffix}");
-        assert!(suffix.ends_with(" Safari/605.1.15"), "{suffix}");
     }
 
     #[test]

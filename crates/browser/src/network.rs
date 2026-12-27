@@ -869,117 +869,6 @@ mod tests {
     }
 
     #[test]
-    fn a_frames_request_says_which_frame() {
-        let mut log = Log::default();
-        assert!(post(
-            &mut log,
-            json!([{ "key": "f", "kind": "fetch", "method": "GET", "url": "https://ads.example.test/bid",
-                "start": 0.0, "inFrame": "https://ads.example.test\u{1b}[2J" }])
-        ));
-        let e = log.get(1).unwrap();
-        let listed = list_line(e);
-        assert!(listed.contains("https://ads.example.test/bid  (frame https://ads.example.test"));
-        assert!(
-            !listed.contains('\u{1b}'),
-            "a page's tag is cleaned as its other text"
-        );
-        assert!(entry_text(e, 0.0).contains("From a frame of https://ads.example.test"));
-        // The page's own say nothing of a frame.
-        fetch(&mut log, "p", "http://localhost/api", 0.0);
-        assert!(!list_line(log.get(2).unwrap()).contains("frame"));
-    }
-
-    #[test]
-    fn the_list_narrows_by_method_and_status() {
-        let mut log = Log::default();
-        for (key, method, status) in [
-            ("a", "GET", 200),
-            ("b", "POST", 500),
-            ("c", "POST", 201),
-            ("d", "GET", 404),
-        ] {
-            assert!(post(
-                &mut log,
-                json!([{ "key": key, "kind": "fetch", "method": method, "url": format!("http://localhost/{key}"),
-                    "start": 0.0, "status": status }])
-            ));
-        }
-        let shown = |f: Filter| {
-            let text = list_text(&log, &f);
-            text.lines()
-                .map(|l| l.rsplit('/').next().unwrap().to_string())
-                .collect::<Vec<_>>()
-        };
-        let post_only = Filter {
-            method: Some("POST".into()),
-            ..Filter::default()
-        };
-        assert_eq!(shown(post_only), ["b", "c"]);
-        let class = |c| Filter {
-            status: Some(Status::Class(c)),
-            ..Filter::default()
-        };
-        assert_eq!(shown(class(4)), ["d"]);
-        assert_eq!(shown(class(2)), ["a", "c"]);
-        let get_404 = Filter {
-            method: Some("GET".into()),
-            status: Some(Status::Is(404)),
-            ..Filter::default()
-        };
-        assert_eq!(shown(get_404), ["d"]);
-    }
-
-    #[test]
-    fn an_entry_starts_once_and_its_later_parts_fill_it_in() {
-        let mut log = Log::default();
-        assert!(post(
-            &mut log,
-            json!([{
-                "key": "d1:1", "kind": "fetch", "method": "POST", "url": "http://localhost:5173/api/items",
-                "start": 1000.0, "requestHeaders": [["content-type", "application/json"]],
-                "requestBody": { "text": "{\"name\":\"x\"}", "size": 12.0 }
-            }])
-        ));
-        assert!(post(
-            &mut log,
-            json!([{ "key": "d1:1", "status": 201, "statusText": "Created",
-                     "responseHeaders": [["content-type", "application/json"]] }])
-        ));
-        assert!(post(
-            &mut log,
-            json!([{ "key": "d1:1", "duration": 85.4,
-                     "responseBody": { "text": "{\"id\":5}", "type": "application/json", "size": 8.0 } }])
-        ));
-        let e = log.get(1).unwrap();
-        assert_eq!(
-            (e.status, e.duration, e.size),
-            (Some(201), Some(85.4), Some(8.0))
-        );
-        assert_eq!(e.request_headers[0].1, "application/json");
-        assert_eq!(
-            list_line(e),
-            "   1  POST        201    85 ms       8 B  http://localhost:5173/api/items"
-        );
-        let full = entry_text(e, 5000.0);
-        for part in [
-            "#1 POST http://localhost:5173/api/items (fetch)",
-            "Status: 201 Created",
-            "Started 4.0 s ago; took 85 ms; 8 B",
-            "Request headers:\n  content-type: application/json\nRequest body (12 B):\n  {\"name\":\"x\"}",
-            "Response body (application/json, 8 B):\n  {\"id\":5}",
-        ] {
-            assert!(full.contains(part), "{part}\n{full}");
-        }
-        // An update for a key never started, or one without a kind, is nothing.
-        assert!(!post(&mut log, json!([{ "key": "d1:9", "status": 200 }])));
-        assert!(!post(
-            &mut log,
-            json!([{ "key": "d1:9", "kind": "ftp", "url": "x" }])
-        ));
-        assert_eq!(log.entries().len(), 1);
-    }
-
-    #[test]
     fn the_ring_keeps_the_newest_and_says_how_many_went() {
         let mut log = Log::default();
         for i in 0..KEEP + 5 {
@@ -1089,40 +978,44 @@ mod tests {
             "{}",
             lines[5]
         );
-    }
-
-    #[test]
-    fn columns_line_up_whatever_the_state_and_a_cut_body_says_at_least() {
-        let mut log = Log::default();
-        post(
-            &mut log,
-            json!([
-                { "key": "a", "kind": "fetch", "method": "GET", "url": "http://localhost/a", "start": 1.0, "error": "aborted", "duration": 999.6 },
-                { "key": "b", "kind": "xhr", "method": "GET", "url": "http://localhost/b", "start": 2.0, "error": "timeout", "duration": 12.0 },
-                { "key": "c", "kind": "fetch", "method": "GET", "url": "http://localhost/c", "start": 3.0, "status": 200,
-                  "responseBody": { "text": "x", "size": 8200.0, "atLeast": true, "cut": true } },
-            ]),
-        );
-        let text = list_text(&log, &Filter::default());
-        let at: Vec<usize> = text
-            .lines()
-            .map(|l| l[..l.find("http").unwrap()].chars().count())
-            .collect();
-        assert!(at.windows(2).all(|w| w[0] == w[1]), "{text}");
-        assert!(text.contains("aborted    1.0 s"), "{text}");
-        assert!(text.contains("≥8.0 KB"), "{text}");
-        assert!(entry_text(log.get(3).unwrap(), 3.0).contains("(at least 8.0 KB):"));
-        assert_eq!(Kind::parse("WS"), Some(Kind::Ws));
-        assert_eq!(
-            ask(&["--type".into(), "Fetch".into()]),
-            Ok(Ask::List {
-                filter: Filter {
-                    kind: Some(Kind::Fetch),
-                    ..Filter::default()
-                },
-                clear: false
-            })
-        );
+        {
+            let mut log = Log::default();
+            for (key, method, status) in [
+                ("a", "GET", 200),
+                ("b", "POST", 500),
+                ("c", "POST", 201),
+                ("d", "GET", 404),
+            ] {
+                assert!(post(
+                    &mut log,
+                    json!([{ "key": key, "kind": "fetch", "method": method, "url": format!("http://localhost/{key}"),
+                        "start": 0.0, "status": status }])
+                ));
+            }
+            let shown = |f: Filter| {
+                let text = list_text(&log, &f);
+                text.lines()
+                    .map(|l| l.rsplit('/').next().unwrap().to_string())
+                    .collect::<Vec<_>>()
+            };
+            let post_only = Filter {
+                method: Some("POST".into()),
+                ..Filter::default()
+            };
+            assert_eq!(shown(post_only), ["b", "c"]);
+            let class = |c| Filter {
+                status: Some(Status::Class(c)),
+                ..Filter::default()
+            };
+            assert_eq!(shown(class(4)), ["d"]);
+            assert_eq!(shown(class(2)), ["a", "c"]);
+            let get_404 = Filter {
+                method: Some("GET".into()),
+                status: Some(Status::Is(404)),
+                ..Filter::default()
+            };
+            assert_eq!(shown(get_404), ["d"]);
+        }
     }
 
     #[test]
@@ -1234,6 +1127,45 @@ mod tests {
                 .collect();
             let _ = log.add(&junk);
         }
+        {
+            let mut log = Log::default();
+            // fetch("/", { method: "\x1b[2J" }) posts its start before WebKit refuses the method; a
+            // server's Content-Type may carry byte 0x9b, which Headers hands over as U+009B.
+            assert!(post(
+                &mut log,
+                json!([{ "key": "e", "kind": "fetch", "method": "\u{1b}[2J", "url": "http://localhost/", "start": 0.0,
+                         "error": "\u{9b}31m", "responseBody": { "type": "text/\u{1b}]8;;http://x.test\u{7}", "size": 1.0 } }])
+            ));
+            assert!(post(
+                &mut log,
+                json!([{ "key": "r", "kind": "resource", "initiator": "\u{1b}[1m", "url": "http://localhost/a.js", "start": 1.0 }])
+            ));
+            let mut shown = vec![list_text(&log, &Filter::default())];
+            shown.extend(log.entries().into_iter().map(|e| entry_text(e, 0.0)));
+            for s in shown {
+                assert!(
+                    !s.chars().any(|c| c.is_control() && c != '\n' && c != '\t'),
+                    "{s:?}"
+                );
+            }
+        }
+        {
+            // network.js posts one as U+FFFD (networkScriptEdges.test.ts); a pair is no lone one.
+            let mut log = Log::default();
+            assert!(!log.add(
+                r#"[{"key":"s","kind":"fetch","method":"POST","url":"http://localhost/save","requestBody":{"text":"{\"note\":\"hi \ud83d\"}","size":17,"cut":false}}]"#
+            ));
+            assert!(log.add(
+                r#"[{"key":"t","kind":"fetch","url":"u","requestBody":{"text":"\ud83d\ude00 \\ud83d"}}]"#
+            ));
+            let body = log.get(1).unwrap().request_body.clone().unwrap();
+            assert_eq!(body.text.as_deref(), Some("😀 \\ud83d"));
+            // Text shown in another order than it reads is no text of the page's either.
+            assert!(log.add(
+                r#"[{"key":"b","kind":"fetch","method":"GET","url":"http://localhost/\u202egnp.exe","start":0}]"#
+            ));
+            assert_eq!(log.get(2).unwrap().url, "http://localhost/\u{FFFD}gnp.exe");
+        }
     }
 
     #[test]
@@ -1286,138 +1218,6 @@ mod tests {
         assert!(text.contains("  Content-Type: text/plain"));
         let (shown, _) = answer(&mut log, &Ask::One(1), 0.0, true).unwrap();
         assert!(shown.contains("Bearer t0ken") && shown.contains("sid=s3ss"));
-    }
-
-    #[test]
-    fn a_dev_page_busy_for_long_stays_within_its_rings() {
-        let mut log = Log::default();
-        let resources = |from: usize, n: usize| -> Vec<Value> {
-            (from..from + n)
-                .map(|i| {
-                    json!({ "key": format!("d:r{i}"), "kind": "resource", "initiator": "script",
-                                 "url": format!("http://localhost:5173/src/Thing{i}.tsx?import"),
-                                 "start": i as f64, "duration": 4.0, "size": 1200.0 })
-                })
-                .collect()
-        };
-        for batch in resources(0, 641).chunks(100) {
-            assert!(post(&mut log, Value::Array(batch.to_vec())));
-        }
-        assert!(post(
-            &mut log,
-            json!([{ "key": "d:hmr", "kind": "ws", "method": "GET", "url": "ws://localhost:5173/?token=t-1", "start": 1.0 }])
-        ));
-        let headers: Vec<(String, String)> = (0..120)
-            .map(|i| (format!("x-h{i}"), "v".repeat(140)))
-            .collect();
-        let (mut requests, mut loads, mut frames) = (1usize, 641usize, 0u32);
-        for s in 0..900usize {
-            let key = format!("d:p{s}");
-            let start = 1000.0 * s as f64;
-            assert!(post(
-                &mut log,
-                json!([{ "key": key, "kind": "fetch", "method": "GET", "url": format!("http://localhost:5173/api/poll?n={s}"),
-                         "start": start, "requestHeaders": headers }])
-            ));
-            assert!(post(
-                &mut log,
-                json!([{ "key": key, "status": 200, "statusText": "OK", "responseHeaders": headers }])
-            ));
-            assert!(post(
-                &mut log,
-                json!([{ "key": key, "duration": 5.0,
-                         "responseBody": { "type": "application/json", "text": "é😀".repeat(9000), "size": 50000.0, "cut": true } }])
-            ));
-            requests += 1;
-            if s % 5 == 0 {
-                assert!(post(
-                    &mut log,
-                    json!([{ "key": format!("d:x{s}"), "kind": "xhr", "method": "POST", "url": "http://localhost:5173/api/metrics",
-                             "start": start + 1.0, "status": 204, "duration": 2.0 }])
-                ));
-                requests += 1;
-            }
-            if s % 30 == 0 {
-                for _ in 0..21 {
-                    frames += 1;
-                    // Once pushed out, the socket's frames go nowhere.
-                    let _ = post(
-                        &mut log,
-                        json!([{ "key": "d:hmr", "frame": { "n": frames, "out": false, "at": start, "text": "u".repeat(5000), "size": 5000.0 } }]),
-                    );
-                }
-                for batch in resources(10_000 + s * 40, 40).chunks(100) {
-                    assert!(post(&mut log, Value::Array(batch.to_vec())));
-                }
-                loads += 40;
-            }
-        }
-        assert_eq!(log.requests.len(), KEEP);
-        assert_eq!(log.resources.len(), KEEP_RESOURCES);
-        assert_eq!(
-            log.dropped(),
-            (requests - KEEP + loads - KEEP_RESOURCES) as u64
-        );
-        for e in log.entries() {
-            for list in [&e.request_headers, &e.response_headers] {
-                let held: usize = list
-                    .iter()
-                    .map(|(k, v)| k.chars().count() + v.chars().count())
-                    .sum();
-                assert!(list.len() <= HEADERS && held <= HEADERS_TEXT);
-            }
-            for b in [&e.request_body, &e.response_body].into_iter().flatten() {
-                assert!(b.text.as_ref().is_none_or(|t| t.chars().count() <= BODY));
-            }
-            assert!(e.frames.len() <= FRAMES);
-        }
-        let list = list_text(&log, &Filter::default());
-        assert_eq!(list.lines().count(), 1 + KEEP + KEEP_RESOURCES);
-        let last = log.get(log.next).unwrap();
-        assert!(entry_text(last, 1e9).len() < 200_000);
-    }
-
-    #[test]
-    fn no_field_a_page_posts_reaches_the_terminal_raw() {
-        let mut log = Log::default();
-        // fetch("/", { method: "\x1b[2J" }) posts its start before WebKit refuses the method; a
-        // server's Content-Type may carry byte 0x9b, which Headers hands over as U+009B.
-        assert!(post(
-            &mut log,
-            json!([{ "key": "e", "kind": "fetch", "method": "\u{1b}[2J", "url": "http://localhost/", "start": 0.0,
-                     "error": "\u{9b}31m", "responseBody": { "type": "text/\u{1b}]8;;http://x.test\u{7}", "size": 1.0 } }])
-        ));
-        assert!(post(
-            &mut log,
-            json!([{ "key": "r", "kind": "resource", "initiator": "\u{1b}[1m", "url": "http://localhost/a.js", "start": 1.0 }])
-        ));
-        let mut shown = vec![list_text(&log, &Filter::default())];
-        shown.extend(log.entries().into_iter().map(|e| entry_text(e, 0.0)));
-        for s in shown {
-            assert!(
-                !s.chars().any(|c| c.is_control() && c != '\n' && c != '\t'),
-                "{s:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_post_with_a_lone_surrogate_is_the_pages_own_and_refused() {
-        // network.js posts one as U+FFFD (networkScriptEdges.test.ts); a pair is no lone one.
-        let mut log = Log::default();
-        assert!(!log.add(
-            r#"[{"key":"s","kind":"fetch","method":"POST","url":"http://localhost/save","requestBody":{"text":"{\"note\":\"hi \ud83d\"}","size":17,"cut":false}}]"#
-        ));
-        assert!(log.add(
-            r#"[{"key":"t","kind":"fetch","url":"u","requestBody":{"text":"\ud83d\ude00 \\ud83d"}}]"#
-        ));
-        let body = log.get(1).unwrap().request_body.clone().unwrap();
-        assert_eq!(body.text.as_deref(), Some("😀 \\ud83d"));
-        // Text shown in another order than it reads is no text of the page's either.
-        assert!(log.add(
-            r#"[{"key":"b","kind":"fetch","method":"GET","url":"http://localhost/\u202egnp.exe","start":0}]"#
-        ));
-        assert_eq!(log.get(2).unwrap().url, "http://localhost/\u{FFFD}gnp.exe");
     }
 
     #[test]

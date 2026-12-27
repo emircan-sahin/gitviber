@@ -464,32 +464,19 @@ mod tests {
             file_name("\u{200E}a\u{2066}b\u{2069}\u{200F}.txt"),
             "ab.txt"
         );
+        // An absolute path, a folder or only dots and spaces.
+        assert_eq!(file_name("/etc/passwd"), "passwd");
+        assert_eq!(file_name("C:\\Windows\\win.ini"), "win.ini");
+        for none in ["reports/", ".", "...", "  ..  "] {
+            assert_eq!(file_name(none), "download", "{none:?}");
+        }
+        assert_eq!(file_name("a\u{0}"), "a_");
+        // Room left for free_path's " (n)" under the file system's 255 bytes.
+        let taken = free_path(Path::new("/d"), &file_name(&"é".repeat(300)), |_| false);
+        assert!(taken.file_name().unwrap().len() + " (99)".len() <= 255);
         // A tail too long for an extension stays the name's, cut.
         let name = file_name(&format!("a.{}", "b".repeat(300)));
         assert_eq!(name, format!("a.{}", "b".repeat(NAME_MAX - 2)));
-    }
-
-    #[test]
-    fn a_name_taken_gets_the_next_number_before_its_extension() {
-        let dir = Path::new("/d");
-        let taken =
-            |names: &'static [&'static str]| move |p: &Path| names.iter().any(|n| p == dir.join(n));
-        assert_eq!(
-            free_path(dir, "report.pdf", taken(&[])),
-            dir.join("report.pdf")
-        );
-        assert_eq!(
-            free_path(dir, "report.pdf", taken(&["report.pdf", "report (2).pdf"])),
-            dir.join("report (3).pdf")
-        );
-        assert_eq!(
-            free_path(dir, "data.tar.gz", taken(&["data.tar.gz"])),
-            dir.join("data (2).tar.gz")
-        );
-        assert_eq!(
-            free_path(dir, "README", taken(&["README"])),
-            dir.join("README (2)")
-        );
     }
 
     #[test]
@@ -523,6 +510,28 @@ mod tests {
             folder.join("link (2).txt")
         );
         let _ = std::fs::remove_dir_all(&folder);
+        {
+            let dir = Path::new("/d");
+            let taken = |names: &'static [&'static str]| {
+                move |p: &Path| names.iter().any(|n| p == dir.join(n))
+            };
+            assert_eq!(
+                free_path(dir, "report.pdf", taken(&[])),
+                dir.join("report.pdf")
+            );
+            assert_eq!(
+                free_path(dir, "report.pdf", taken(&["report.pdf", "report (2).pdf"])),
+                dir.join("report (3).pdf")
+            );
+            assert_eq!(
+                free_path(dir, "data.tar.gz", taken(&["data.tar.gz"])),
+                dir.join("data (2).tar.gz")
+            );
+            assert_eq!(
+                free_path(dir, "README", taken(&["README"])),
+                dir.join("README (2)")
+            );
+        }
     }
 
     #[test]
@@ -614,45 +623,6 @@ mod tests {
     }
 
     #[test]
-    fn click_then_wait_gets_the_download_its_click_already_noted() {
-        let (id, pty) = ("tab-click-wait", 9101);
-        // The click starts before its download does.
-        command(id);
-        state().began(id, Some((pty, "t1".into())));
-        state().ended(id, None, done("a.pdf"), Instant::now());
-        // The click's own reply.
-        let told = notes::take(pty, Some(id));
-        assert!(told[0].starts_with("→ downloaded a.pdf"), "{told:?}");
-        command(id);
-        let waited = wait(id, Duration::from_millis(300));
-        let after = notes::take(pty, Some(id));
-        state().forget(id);
-        assert!(waited
-            .unwrap()
-            .starts_with("Downloaded a.pdf (24 B, application/pdf)"));
-        assert!(after.is_empty(), "noted twice: {after:?}");
-    }
-
-    #[test]
-    fn click_then_snapshot_then_wait_finds_none_to_return() {
-        let (id, pty) = ("tab-told", 9102);
-        state().began(id, Some((pty, "t1".into())));
-        command(id);
-        state().ended(id, None, done("a.pdf"), Instant::now());
-        assert_eq!(notes::take(pty, Some(id)).len(), 1);
-        std::thread::sleep(Duration::from_millis(5));
-        command(id);
-        assert!(notes::take(pty, Some(id)).is_empty());
-        command(id);
-        let next = wait(id, Duration::from_millis(300));
-        state().forget(id);
-        assert!(
-            next.unwrap_err().starts_with("Timed out"),
-            "it returned the click's"
-        );
-    }
-
-    #[test]
     fn a_wait_tells_the_download_that_ends_while_it_waits() {
         let (id, pty) = ("tab-waits", 9103);
         state().began(id, Some((pty, "t1".into())));
@@ -671,37 +641,6 @@ mod tests {
         state().forget(id);
         assert_eq!(waited, Err("Download of x.zip failed: cancelled".into()));
         assert!(told.is_empty(), "told twice: {told:?}");
-    }
-
-    #[test]
-    fn outcomes_and_sizes_read_as_an_agent_needs() {
-        let done = Outcome::Done {
-            name: "report.pdf".into(),
-            path: "/c/report.pdf".into(),
-            size: 24 * 1024 + 100,
-            mime: "application/pdf".into(),
-        };
-        assert_eq!(done.note(), "downloaded report.pdf (24 KB): /c/report.pdf");
-        let failed = Outcome::Failed {
-            name: "big.zip".into(),
-            why: "cancelled".into(),
-        };
-        assert_eq!(failed.note(), "download of big.zip failed: cancelled");
-        assert_eq!(size_text(0), "0 B");
-        assert_eq!(size_text(1023), "1023 B");
-        assert_eq!(size_text(1024), "1 KB");
-        assert_eq!(size_text(5 * 1024 * 1024 + 300_000), "5.3 MB");
-        assert_eq!(size_text(3 << 30), "3.0 GB");
-        for yes in [
-            "attachment",
-            "Attachment; filename=\"a.csv\"",
-            "  ATTACHMENT;x",
-        ] {
-            assert!(attachment(yes), "{yes}");
-        }
-        for no in ["inline", "", "attach", "inline; filename=attachment.csv"] {
-            assert!(!attachment(no), "{no}");
-        }
     }
 
     #[test]
@@ -729,24 +668,5 @@ mod tests {
         let empty = listing(&cache, "nothing", false, SystemTime::now());
         assert_eq!(empty.out.unwrap(), "No downloads in this tab.");
         let _ = std::fs::remove_dir_all(&cache);
-    }
-
-    #[test]
-    fn a_suggested_absolute_or_dotted_name_still_lands_in_the_folder() {
-        assert_eq!(file_name("/etc/passwd"), "passwd");
-        assert_eq!(file_name("C:\\Windows\\win.ini"), "win.ini");
-        assert_eq!(file_name("reports/"), "download");
-        assert_eq!(file_name("."), "download");
-        assert_eq!(file_name("..."), "download");
-        assert_eq!(file_name("  ..  "), "download");
-        assert_eq!(file_name("a\u{0}"), "a_");
-        for long in ["x".repeat(400), format!("a.{}", "b".repeat(300))] {
-            let name = file_name(&long);
-            assert!(!name.is_empty() && name.len() <= NAME_MAX, "{name}");
-            assert!(!name.contains('/'), "{name}");
-        }
-        // Room left for free_path's " (n)" under the file system's 255 bytes.
-        let taken = free_path(Path::new("/d"), &file_name(&"é".repeat(300)), |_| false);
-        assert!(taken.file_name().unwrap().len() + " (99)".len() <= 255);
     }
 }

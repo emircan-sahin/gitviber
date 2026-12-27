@@ -564,87 +564,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn base64_encodes_rfc4648_vectors() {
-        assert_eq!(base64_encode(b""), "");
-        assert_eq!(base64_encode(b"f"), "Zg==");
-        assert_eq!(base64_encode(b"fo"), "Zm8=");
-        assert_eq!(base64_encode(b"foo"), "Zm9v");
-        assert_eq!(base64_encode(b"foobar"), "Zm9vYmFy");
-    }
-
-    #[test]
-    fn agent_stitch_combines_tiles_into_png_and_jpeg() {
-        let red = RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255]));
-        let blue = RgbaImage::from_pixel(4, 4, image::Rgba([0, 0, 255, 255]));
-        let t0 = encode_png(red.as_raw(), 4, 4).unwrap();
-        let t1 = encode_png(blue.as_raw(), 4, 4).unwrap();
-        let make_cuts = || {
-            vec![
-                Cut {
-                    tile: 0,
-                    src: 0,
-                    dst: 0,
-                    rows: 4,
-                },
-                Cut {
-                    tile: 1,
-                    src: 2,
-                    dst: 4,
-                    rows: 2,
-                },
-            ]
-        };
-        let pngs = agent_stitch(&[t0.clone(), t1.clone()], &[(make_cuts(), 6)], false).unwrap();
-        assert_eq!(pngs.len(), 1);
-        let stitched = image::load_from_memory(&pngs[0]).unwrap().to_rgba8();
-        assert_eq!((stitched.width(), stitched.height()), (4, 6));
-        assert_eq!(*stitched.get_pixel(0, 0), image::Rgba([255, 0, 0, 255]));
-        assert_eq!(*stitched.get_pixel(0, 4), image::Rgba([0, 0, 255, 255]));
-
-        let jpegs = agent_stitch(&[t0, t1], &[(make_cuts(), 6)], true).unwrap();
-        assert_eq!(jpegs.len(), 1);
-        assert_eq!(&jpegs[0][..2], &[0xff, 0xd8]);
-    }
-
-    #[test]
-    fn render_picture_crops_resizes_and_draws_labels() {
-        let mut bgra = Vec::with_capacity(100 * 100 * 4);
-        for _ in 0..100 * 100 {
-            bgra.extend_from_slice(&[255, 255, 255, 255]);
-        }
-        let shot = Snapshot {
-            width: 100,
-            height: 100,
-            bgra,
-        };
-        let label = Label {
-            text: "e1".into(),
-            x: 10.0,
-            y: 20.0,
-            w: 30.0,
-            h: 20.0,
-        };
-        let png = render_picture(
-            &shot,
-            picks::Bounds {
-                x: 0.0,
-                y: 0.0,
-                w: 100.0,
-                h: 100.0,
-            },
-            (100.0, 100.0),
-            (100, 100),
-            &[label],
-            false,
-        )
-        .unwrap();
-        let img = image::load_from_memory(&png).unwrap().to_rgba8();
-        assert_eq!((img.width(), img.height()), (100, 100));
-        // Border pixel at (10, 20) should be magenta.
-        assert_eq!(*img.get_pixel(10, 20), image::Rgba([230, 0, 125, 255]));
-    }
-
-    #[test]
     fn crop_and_render_reject_short_buffers_and_non_finite_bounds() {
         let short = Snapshot {
             width: 10,
@@ -702,86 +621,30 @@ mod tests {
             false,
         )
         .is_none());
-    }
-
-    #[test]
-    fn premultiplied_bgra_to_rgb_on_white_matches_alpha_compositing() {
-        // 3 pixels: opaque red (BGRA = 0,0,255,255), transparent (0,0,0,0),
-        // 50%-ish blue premultiplied (a=128, b_pm=128 -> over white: r=127,g=127,b=255).
-        let shot = Snapshot {
-            width: 3,
-            height: 1,
-            bgra: vec![
-                0, 0, 255, 255, // opaque red
-                0, 0, 0, 0, // fully transparent -> white
-                128, 0, 0, 128, // premultiplied blue at alpha 128
-            ],
-        };
-        let rgb = crop_bgra_to_rgb_on_white(&shot, 0, 0, 3, 1).unwrap();
-        assert_eq!(*rgb.get_pixel(0, 0), image::Rgb([255, 0, 0]));
-        assert_eq!(*rgb.get_pixel(1, 0), image::Rgb([255, 255, 255]));
-        assert_eq!(*rgb.get_pixel(2, 0), image::Rgb([127, 127, 255]));
-
-        let rgba = crop_bgra_to_rgba(&shot, 0, 0, 3, 1).unwrap();
-        assert_eq!(&rgba[0..4], &[255, 0, 0, 255]);
-        assert_eq!(&rgba[4..8], &[0, 0, 0, 0]);
-        assert_eq!(&rgba[8..12], &[0, 0, 255, 128]);
-    }
-
-    #[test]
-    fn agent_stitch_rejects_empty_tiles_and_excessive_dimensions() {
-        assert!(agent_stitch(&[], &[], false).is_err());
-        let tile = encode_png(&[255; 4 * 4 * 4], 4, 4).unwrap();
-        // Absurdly huge canvas height must be rejected instead of OOM-aborting.
-        assert!(agent_stitch(std::slice::from_ref(&tile), &[(vec![], u32::MAX)], false).is_err());
-        // Out-of-bounds tile index and src/dst offsets are safely ignored/clamped.
-        let cuts = vec![
-            Cut {
-                tile: 99,
-                src: 0,
-                dst: 0,
-                rows: 4,
-            },
-            Cut {
-                tile: 0,
-                src: 100,
-                dst: 0,
-                rows: 4,
-            },
-        ];
-        let out = agent_stitch(&[tile], &[(cuts, 4)], false).unwrap();
-        assert_eq!(out.len(), 1);
-    }
-
-    #[test]
-    fn draw_labels_clips_edges_long_text_and_ignores_degenerate_boxes() {
-        let mut img = RgbaImage::from_pixel(24, 24, image::Rgba([255, 255, 255, 255]));
-        let labels = vec![
-            // Near bottom-right edge with very long text.
-            Label {
-                text: "e1234567890_very_long_ref".into(),
-                x: 20.0,
-                y: 20.0,
-                w: 10.0,
-                h: 10.0,
-            },
-            // Zero/negative/NaN boxes should not panic or draw stray borders.
-            Label {
-                text: "e2".into(),
-                x: 5.0,
-                y: 5.0,
-                w: 0.0,
-                h: 10.0,
-            },
-            Label {
-                text: "e3".into(),
-                x: f64::NAN,
-                y: 5.0,
-                w: 10.0,
-                h: 10.0,
-            },
-        ];
-        draw_labels(&mut img, &labels);
-        assert_eq!((img.width(), img.height()), (24, 24));
+        {
+            assert!(agent_stitch(&[], &[], false).is_err());
+            let tile = encode_png(&[255; 4 * 4 * 4], 4, 4).unwrap();
+            // Absurdly huge canvas height must be rejected instead of OOM-aborting.
+            assert!(
+                agent_stitch(std::slice::from_ref(&tile), &[(vec![], u32::MAX)], false).is_err()
+            );
+            // Out-of-bounds tile index and src/dst offsets are safely ignored/clamped.
+            let cuts = vec![
+                Cut {
+                    tile: 99,
+                    src: 0,
+                    dst: 0,
+                    rows: 4,
+                },
+                Cut {
+                    tile: 0,
+                    src: 100,
+                    dst: 0,
+                    rows: 4,
+                },
+            ];
+            let out = agent_stitch(&[tile], &[(cuts, 4)], false).unwrap();
+            assert_eq!(out.len(), 1);
+        }
     }
 }

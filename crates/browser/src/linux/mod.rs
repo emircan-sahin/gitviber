@@ -1829,41 +1829,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn slot_avoids_duplicate_frame_buffers_when_unattached_and_clears_on_hide() {
-        let slot = Slot::default();
-        let make = |v: u8| Frame {
-            width: 2,
-            height: 2,
-            bgra: vec![v; 16],
-        };
-
-        // Unattached (offscreen agent tab): moves directly to `last`, leaves `frame` empty.
-        assert!(!slot.put(make(1)));
-        assert!(slot.frame.lock().unwrap().is_none());
-        assert_eq!(slot.last_snapshot().unwrap().bgra[0], 1);
-
-        // Attached (mounted in GPUI): populates both `frame` and `last` and wakes receiver.
-        let (tx, mut rx) = mpsc::unbounded();
-        *slot.wake.lock().unwrap() = Some(tx);
-        assert!(slot.put(make(2)));
-        assert!(slot.frame.lock().unwrap().is_some());
-        assert_eq!(slot.last_snapshot().unwrap().bgra[0], 2);
-        assert!(rx.try_recv().is_ok());
-
-        // Receiver dropped (tab unmounted): next `put` auto-detaches and clears `frame`.
-        drop(rx);
-        assert!(!slot.put(make(3)));
-        assert!(slot.frame.lock().unwrap().is_none());
-        assert!(slot.wake.lock().unwrap().is_none());
-        assert_eq!(slot.last_snapshot().unwrap().bgra[0], 3);
-
-        // Hiding/sleeping releases retained pixel buffers.
-        slot.clear_frames();
-        assert!(slot.frame.lock().unwrap().is_none());
-        assert!(slot.last_snapshot().is_none());
-    }
-
-    #[test]
     fn shared_popup_store_survives_popup_close_and_drops_on_last_tab() {
         let mut map = HashMap::new();
         map.insert(

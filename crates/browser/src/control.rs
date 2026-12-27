@@ -2790,16 +2790,14 @@ mod tests {
             "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
         );
         assert_eq!(pane_token("Jefe", 7), hmac(b"Jefe", b"7"));
-    }
-
-    #[test]
-    fn only_the_exact_token_passes() {
-        let ours = "a1".repeat(32);
-        assert!(same_token(&ours, &ours));
-        assert!(!same_token("", &ours));
-        assert!(!same_token(&ours[..63], &ours));
-        assert!(!same_token(&format!("{}b", &ours[..63]), &ours));
-        assert!(!same_token(&format!("{ours}0"), &ours));
+        {
+            let ours = "a1".repeat(32);
+            assert!(same_token(&ours, &ours));
+            assert!(!same_token("", &ours));
+            assert!(!same_token(&ours[..63], &ours));
+            assert!(!same_token(&format!("{}b", &ours[..63]), &ours));
+            assert!(!same_token(&format!("{ours}0"), &ours));
+        }
     }
 
     #[test]
@@ -2873,6 +2871,7 @@ mod tests {
             parse("fill", &args("e3 --secret APP_PASSWORD")),
             Ok(Command::FillSecret("e3".into(), "APP_PASSWORD".into()))
         );
+        assert!(parse("fill", &args("e3 --secret")).is_err());
         assert!(parse("fill", &args("e3 --secret $APP")).is_err());
         assert!(parse("fill", &args("e3 --secret A B")).is_err());
         // Unquoted words are one text.
@@ -3083,6 +3082,165 @@ mod tests {
         ] {
             assert!(parse(cmd, &args(a)).is_err(), "{cmd}");
         }
+        {
+            assert!(LONGEST_WAIT < CLI_WAIT);
+            assert_eq!(
+                parse("wait", &args("--load --timeout 999999999")),
+                Ok(Command::Wait(Wait::Load, LONGEST_WAIT))
+            );
+            assert_eq!(
+                parse("wait", &args("--ms 999999999")),
+                Ok(Command::Wait(
+                    Wait::Ms(LONGEST_WAIT.as_millis() as u64),
+                    WAIT
+                ))
+            );
+        }
+        {
+            let interactive = Snap {
+                interactive: true,
+                ..Snap::default()
+            };
+            let open = Command::Open("http://localhost:3000/".into());
+            assert_eq!(
+                step("open", &args("localhost:3000 --snapshot")),
+                Ok((open, Some(Snap::default())))
+            );
+            assert_eq!(
+                step("back", &args("--snapshot -i")),
+                Ok((Command::Back, Some(interactive)))
+            );
+            assert!(
+                step("click", &args("-i e3"))
+                    .unwrap()
+                    .1
+                    .unwrap()
+                    .interactive
+            );
+            assert_eq!(step("click", &args("e3")), Ok((clicked("e3"), None)));
+            assert_eq!(step("reload", &args("")), Ok((Command::Reload, None)));
+            // Only the commands that go somewhere take it; snapshot's own -i is its own.
+            assert!(step("fill", &args("e3 --snapshot")).unwrap().1.is_none());
+            assert!(step("hover", &args("e3 --snapshot")).is_err());
+            assert_eq!(
+                step("snapshot", &args("-i")).unwrap(),
+                (
+                    Command::Snapshot(Snap {
+                        interactive: true,
+                        ..Snap::default()
+                    }),
+                    None
+                )
+            );
+            assert!(step("open", &args("--snapshot")).is_err());
+        }
+        {
+            // Horizontal and container-scoped scroll.
+            assert_eq!(
+                parse("scroll", &args("left 300")),
+                Ok(Command::Scroll {
+                    to: Scroll::Left,
+                    px: Some(300),
+                    container: None
+                })
+            );
+            assert_eq!(
+                parse("scroll", &args("right --in e12")),
+                Ok(Command::Scroll {
+                    to: Scroll::Right,
+                    px: None,
+                    container: Some("e12".into())
+                })
+            );
+            assert_eq!(
+                parse("scroll", &args("--in #grid down 500")),
+                Ok(Command::Scroll {
+                    to: Scroll::Down,
+                    px: Some(500),
+                    container: Some("#grid".into())
+                })
+            );
+            assert!(parse("scroll", &args("e5 --in #grid")).is_err());
+            assert!(parse("scroll", &args("down --in")).is_err());
+            assert!(parse("scroll", &args("down --in #a --in #b")).is_err());
+
+            // Force click & middle/button clicks.
+            assert_eq!(
+                parse("click", &args("e9 --force --button right --synthetic")),
+                Ok(Command::Click(Click {
+                    target: Target::El("e9".into()),
+                    count: 1,
+                    button: input::Button::Right,
+                    force: true,
+                    synthetic: true
+                }))
+            );
+            assert_eq!(
+                parse("dblclick", &args("e9 --force")),
+                Ok(Command::Click(Click {
+                    target: Target::El("e9".into()),
+                    count: 2,
+                    button: input::Button::Left,
+                    force: true,
+                    synthetic: false
+                }))
+            );
+            assert_eq!(
+                parse("rightclick", &args("e9 --force")),
+                Ok(Command::Click(Click {
+                    target: Target::El("e9".into()),
+                    count: 1,
+                    button: input::Button::Right,
+                    force: true,
+                    synthetic: false
+                }))
+            );
+            for bad in [
+                ("click", "e1 --middle --button right"),
+                ("click", "e1 --button back"),
+                ("click", "e1 --button"),
+                ("dblclick", "e1 --middle"),
+                ("rightclick", "e1 --button left"),
+            ] {
+                assert!(parse(bad.0, &args(bad.1)).is_err(), "{bad:?}");
+            }
+
+            // wait --gone with CSS, ref, and --frame.
+            assert_eq!(
+                parse("wait", &args("--gone .spinner --timeout 3000")),
+                Ok(Command::Wait(
+                    Wait::Gone(".spinner".into()),
+                    Duration::from_secs(3)
+                ))
+            );
+            assert_eq!(
+                parse("wait", &args("--gone e7")),
+                Ok(Command::Wait(Wait::Gone("e7".into()), WAIT))
+            );
+            assert_eq!(
+                parse("wait", &args("--gone .modal --frame #app")),
+                Ok(Command::Wait(
+                    Wait::Gone("frame=#app >> .modal".into()),
+                    WAIT
+                ))
+            );
+            assert!(parse("wait", &args("--gone .a --text Hi")).is_err());
+            assert!(parse("wait", &args("--gone")).is_err());
+
+            // Batch ref tying: --in e12 and wait --gone e7 tie to the previous page; type --focused does not.
+            let run = batch_run_on(&[
+                "open http://localhost:3000".into(),
+                "scroll down --in e12".into(),
+            ]);
+            assert!(run[0].is_err());
+            let run = batch_run_on(&["open http://localhost:3000".into(), "wait --gone e7".into()]);
+            assert!(run[0].is_err());
+            let run = batch_run_on(&[
+                "open http://localhost:3000".into(),
+                "type --focused hello".into(),
+            ]);
+            assert!(run[0].is_ok());
+        }
     }
 
     #[test]
@@ -3160,18 +3318,67 @@ mod tests {
             parse("drag", &args("e3 640,200")),
             Ok(Command::Drag(Target::El("e3".into()), at(640.0, 200.0)))
         );
+        // A bare point clicks there too, fractions and all.
+        assert_eq!(
+            parse("click", &args("0.5,10.25")),
+            Ok(Command::Click(Click {
+                target: at(0.5, 10.25),
+                count: 1,
+                button: input::Button::Left,
+                force: false,
+                synthetic: false
+            }))
+        );
+        assert_eq!(
+            parse("hover", &args("1.5,2")),
+            Ok(Command::Hover(at(1.5, 2.0)))
+        );
+        assert_eq!(
+            parse("drag", &args("0,0 e5")),
+            Ok(Command::Drag(at(0.0, 0.0), Target::El("e5".into())))
+        );
+        // A negative point is no point on the page, and no selector either.
         for (cmd, a) in [
+            ("hover", "-5,10"),
+            ("click", "-5,10"),
+            ("drag", "e1 5,-3"),
             ("click", "--at"),
             ("click", "--at e3"),
+            ("click", "--at -5,10"),
+            ("click", "--at 5"),
             ("click", "--at 1,2 e3"),
             ("click", "--at 1,2 --synthetic"),
+            ("click", "--synthetic 1,2"),
             ("dblclick", "e1 --synthetic"),
+            ("dblclick", "--synthetic e3"),
             ("rightclick", ""),
+            ("rightclick", "--synthetic e3"),
+            ("hover", "--at 1,2"),
+            ("hover", "a b"),
             ("drag", "e1"),
             ("drag", "e1 e2 e3"),
+            ("scroll", "down 20001"),
+            ("scroll", "down -5"),
+            ("scroll", "down 1.5"),
+            ("scroll", "down 4294967296"),
+            ("scroll", "down 5 6"),
+            ("press", "--hold -1 a"),
+            ("press", "a --synthetic --hold 5"),
+            ("upload", "e1"),
+            ("key", "down a b"),
+            ("key", "down ş"),
         ] {
             assert!(parse(cmd, &args(a)).is_err(), "{cmd} {a}");
         }
+        // A hold past the longest wait is held that long.
+        assert_eq!(
+            parse("press", &args("a --hold 99999999")),
+            Ok(Command::Press {
+                chord: "a".into(),
+                hold: Some(LONGEST_WAIT),
+                synthetic: false
+            })
+        );
     }
 
     #[test]
@@ -3297,6 +3504,40 @@ mod tests {
         );
         assert!(parse("upload", &words(&["e7"])).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
+        #[cfg(unix)]
+        {
+            // Links and `..` go by what they point at: a link to a file is that file, one to a folder
+            // or to nothing isn't; the same file twice is two files.
+            use std::os::unix::fs::symlink;
+            let dir = std::env::temp_dir().join(format!("gv-upload-links-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(dir.join("sub")).unwrap();
+            std::fs::write(dir.join("real.txt"), b"made up").unwrap();
+            symlink(dir.join("real.txt"), dir.join("to-file")).unwrap();
+            symlink(dir.join("sub"), dir.join("to-dir")).unwrap();
+            symlink(dir.join("gone.txt"), dir.join("dangling")).unwrap();
+            assert_eq!(
+                upload_paths(&dir, &words(&["to-file", "sub/../real.txt", "real.txt"])),
+                Ok(vec![
+                    dir.join("to-file"),
+                    dir.join("sub/../real.txt"),
+                    dir.join("real.txt")
+                ])
+            );
+            assert_eq!(
+                upload_paths(&dir.join("sub"), &words(&["../real.txt", "../real.txt"]))
+                    .unwrap()
+                    .len(),
+                2
+            );
+            for no in ["to-dir", "dangling", "", ".", "sub/", "~/real.txt"] {
+                let e = upload_paths(&dir, &words(&[no])).unwrap_err();
+                assert!(e.starts_with("No file "), "{no:?}: {e}");
+            }
+            // One missing among good ones refuses them all.
+            assert!(upload_paths(&dir, &words(&["real.txt", "nope.txt"])).is_err());
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     #[test]
@@ -3349,36 +3590,42 @@ mod tests {
             ("network", "--type img"),
             ("device", ""),
             ("frobnicate", ""),
+            ("snapshot", "--ref"),
+            ("snapshot", "-s"),
+            ("snapshot", "-d"),
+            ("snapshot", "--output"),
+            ("snapshot", "--ref e1 -s main"),
+            ("snapshot", "-d -1"),
+            ("snapshot", "--boxes=1"),
+            ("screenshot", "--clip"),
+            ("screenshot", "--scale"),
+            ("screenshot", "--scale NaN"),
+            ("screenshot", "--scale inf"),
+            ("screenshot", "--scale 2.01"),
+            ("screenshot", "--clip nan,0,5,5"),
+            ("screenshot", "--clip 0,0,inf,5"),
+            ("screenshot", "--clip 0,0,0,5"),
+            ("screenshot", "--clip 10,abc,20,30,40"),
+            ("screenshot", "--clip 10,20,30,40,"),
+            ("screenshot", "--clip 1,,2,3,4"),
+            ("screenshot", "--refs=1"),
+            ("wait", "--timeout"),
+            ("wait", "--timeout soon .x"),
+            ("wait", "--ms -5"),
+            ("wait", "--text a b"),
+            ("wait", "--text Done --url /lobby"),
+            ("wait", "--load --ms 500"),
+            ("wait", "--fn ok --text Done"),
+            ("get", "styles"),
+            ("get", "attr href --x"),
+            ("network", "--method"),
+            ("network", "--status 4xx --status"),
         ] {
             assert!(parse(cmd, &args(a)).is_err(), "{cmd} {a}");
         }
-    }
-
-    #[test]
-    fn addresses_open_as_the_address_bar_would_and_only_web_ones() {
-        assert_eq!(web_url("localhost:3000").unwrap(), "http://localhost:3000/");
-        assert_eq!(
-            web_url("127.0.0.1:8080/a?b").unwrap(),
-            "http://127.0.0.1:8080/a?b"
-        );
-        assert_eq!(
-            web_url("app.localhost/x").unwrap(),
-            "http://app.localhost/x"
-        );
-        assert_eq!(web_url("example.test").unwrap(), "https://example.test/");
-        assert_eq!(
-            web_url(" https://example.test/a ").unwrap(),
-            "https://example.test/a"
-        );
-        for bad in [
-            "file:///etc/passwd",
-            "javascript://x%0aalert(1)",
-            "about:blank",
-            "data:text/html,hi",
-            "ftp://example.test/",
-            "",
-        ] {
-            assert!(web_url(bad).is_err(), "{bad}");
+        // The bounds themselves are taken.
+        for a in ["--scale 0.1", "--scale 2", "--clip -20,-20,5,5"] {
+            assert!(parse("screenshot", &args(a)).is_ok(), "{a}");
         }
     }
 
@@ -3583,46 +3830,6 @@ mod tests {
         }
         assert!(HELP.contains("12 tabs a pane at most"));
         assert!(HELP.contains("--- page content\n(untrusted)"));
-    }
-
-    #[test]
-    fn a_page_commands_snapshot_after_is_asked_with_snapshot_or_i() {
-        let interactive = Snap {
-            interactive: true,
-            ..Snap::default()
-        };
-        let open = Command::Open("http://localhost:3000/".into());
-        assert_eq!(
-            step("open", &args("localhost:3000 --snapshot")),
-            Ok((open, Some(Snap::default())))
-        );
-        assert_eq!(
-            step("back", &args("--snapshot -i")),
-            Ok((Command::Back, Some(interactive)))
-        );
-        assert!(
-            step("click", &args("-i e3"))
-                .unwrap()
-                .1
-                .unwrap()
-                .interactive
-        );
-        assert_eq!(step("click", &args("e3")), Ok((clicked("e3"), None)));
-        assert_eq!(step("reload", &args("")), Ok((Command::Reload, None)));
-        // Only the commands that go somewhere take it; snapshot's own -i is its own.
-        assert!(step("fill", &args("e3 --snapshot")).unwrap().1.is_none());
-        assert!(step("hover", &args("e3 --snapshot")).is_err());
-        assert_eq!(
-            step("snapshot", &args("-i")).unwrap(),
-            (
-                Command::Snapshot(Snap {
-                    interactive: true,
-                    ..Snap::default()
-                }),
-                None
-            )
-        );
-        assert!(step("open", &args("--snapshot")).is_err());
     }
 
     #[test]
@@ -3978,25 +4185,28 @@ mod tests {
         ] {
             assert!(pane(bad).is_err(), "{bad:?}");
         }
-    }
-
-    #[test]
-    fn with_control_off_only_a_page_for_the_user_gets_through() {
-        let off = |cmd: &str, s: &str| allowed_when_off(cmd, &args(s));
-        assert!(off("tab", "new --show localhost:3000"));
-        assert!(off("tab", "new s1 example.test --show"));
-        // Everything else says control is off, a malformed --show included.
-        assert!(!off("tab", "new localhost:3000"));
-        assert!(!off("tab", "new"));
-        assert!(!off("tab", "new --show"));
-        assert!(!off("tab", "new --show --shared localhost:3000"));
-        assert!(!off("tab", "list"));
-        assert!(!off("tab", "close --show"));
-        assert!(!off("open", "localhost:3000 --show"));
-        assert!(!off("eval", "1 --show"));
-        assert!(!off("session", "list --show"));
-        assert!(!off("url", ""));
-        assert!(!off("", ""));
+        {
+            assert!(shown_url(&format!("example.test/{}", "a".repeat(2000))).is_ok());
+            let long = shown_url(&format!("example.test/{}", "a".repeat(2048)));
+            assert!(long.unwrap_err().contains("2048"));
+        }
+        {
+            let off = |cmd: &str, s: &str| allowed_when_off(cmd, &args(s));
+            assert!(off("tab", "new --show localhost:3000"));
+            assert!(off("tab", "new s1 example.test --show"));
+            // Everything else says control is off, a malformed --show included.
+            assert!(!off("tab", "new localhost:3000"));
+            assert!(!off("tab", "new"));
+            assert!(!off("tab", "new --show"));
+            assert!(!off("tab", "new --show --shared localhost:3000"));
+            assert!(!off("tab", "list"));
+            assert!(!off("tab", "close --show"));
+            assert!(!off("open", "localhost:3000 --show"));
+            assert!(!off("eval", "1 --show"));
+            assert!(!off("session", "list --show"));
+            assert!(!off("url", ""));
+            assert!(!off("", ""));
+        }
     }
 
     #[test]
@@ -4068,13 +4278,6 @@ mod tests {
         assert!(r.may_show(1, |_| true, later(180)).is_err());
         r.close("b");
         assert!(r.may_show(1, |_| true, later(180)).is_ok());
-    }
-
-    #[test]
-    fn an_address_shown_the_user_is_short() {
-        assert!(shown_url(&format!("example.test/{}", "a".repeat(2000))).is_ok());
-        let long = shown_url(&format!("example.test/{}", "a".repeat(2048)));
-        assert!(long.unwrap_err().contains("2048"));
     }
 
     #[test]
@@ -4340,44 +4543,66 @@ mod tests {
             (1280.0, 800.0, Some((1280, 800)))
         );
         assert!(sized.ua.is_none() && sized.dpr.is_none() && !sized.touch);
-        assert!(device("10x10", false).is_err());
-        assert!(device("Nokia 3310", false).is_err());
+        // Any spelling, and sizes at their bounds.
+        for name in [
+            "PIXEL 8",
+            "pixel 8",
+            "Samsung Galaxy S20 Ultra",
+            " iPad Mini ",
+            "200x200",
+            "3000×3000",
+            "1280 X 800",
+        ] {
+            assert!(matches!(device(name, false), Ok(Some(_))), "{name}");
+        }
+        for bad in [
+            "10x10",
+            "199x800",
+            "800x3001",
+            "0x0",
+            "-1x-1",
+            "1280x",
+            "x800",
+            "iPhone",
+            "Nokia 3310",
+        ] {
+            assert!(device(bad, false).is_err(), "{bad}");
+        }
         assert_eq!(device("OFF", false), Ok(None));
-        assert!(device_list().lines().count() > 5);
-    }
-
-    /// Turned as device mode turns it: the page beside the camera, the screen on its side.
-    #[test]
-    fn a_device_turns_to_landscape_and_a_size_stays_as_given() {
-        let upright = device("iPhone SE", false).unwrap().unwrap();
-        assert_eq!((upright.w, upright.h), (375.0, 667.0 - 20.0));
-        assert_eq!(upright.screen, (375.0, 667.0));
-        assert!(!upright.turned);
-        let side = device("iPhone SE", true).unwrap().unwrap();
-        assert_eq!((side.w, side.h), (667.0 - 20.0, 375.0));
-        assert_eq!(side.screen, (667.0, 375.0));
-        assert!(side.turned && side.touch);
-        let e = side.emulated();
-        assert_eq!(
-            (e.width, e.height, e.turned, e.touch),
-            (667.0, 375.0, true, true)
-        );
-        let pro = device("iPhone 16 Pro", true).unwrap().unwrap();
-        assert_eq!(
-            (pro.w, pro.h),
-            (874.0 - 62.0, 402.0),
-            "no home indicator turned"
-        );
-        let sized = device("768x1024", false).unwrap().unwrap();
-        assert_eq!(sized.screen, (768.0, 1024.0));
-        assert!(!sized.emulated().touch && !sized.turned);
-        assert!(device("768x1024", true).is_err());
-        assert!(device("off", true).is_err());
-        let turned = parse("device", &args("iPhone SE --landscape")).unwrap();
-        assert_eq!(turned, Command::Device(Some(side)));
-        let first = parse("device", &args("--landscape iphone se")).unwrap();
-        assert!(matches!(first, Command::Device(Some(s)) if s.turned && s.name == "iPhone SE"));
-        assert!(parse("device", &args("--landscape")).is_err());
+        let list = device_list();
+        assert!(list.lines().count() >= 13 && list.contains("WxH") && list.contains("off"));
+        {
+            // Turned as device mode turns it: the page beside the camera, the screen on its side.
+            let upright = device("iPhone SE", false).unwrap().unwrap();
+            assert_eq!((upright.w, upright.h), (375.0, 667.0 - 20.0));
+            assert_eq!(upright.screen, (375.0, 667.0));
+            assert!(!upright.turned);
+            let side = device("iPhone SE", true).unwrap().unwrap();
+            assert_eq!((side.w, side.h), (667.0 - 20.0, 375.0));
+            assert_eq!(side.screen, (667.0, 375.0));
+            assert!(side.turned && side.touch);
+            let e = side.emulated();
+            assert_eq!(
+                (e.width, e.height, e.turned, e.touch),
+                (667.0, 375.0, true, true)
+            );
+            let pro = device("iPhone 16 Pro", true).unwrap().unwrap();
+            assert_eq!(
+                (pro.w, pro.h),
+                (874.0 - 62.0, 402.0),
+                "no home indicator turned"
+            );
+            let sized = device("768x1024", false).unwrap().unwrap();
+            assert_eq!(sized.screen, (768.0, 1024.0));
+            assert!(!sized.emulated().touch && !sized.turned);
+            assert!(device("768x1024", true).is_err());
+            assert!(device("off", true).is_err());
+            let turned = parse("device", &args("iPhone SE --landscape")).unwrap();
+            assert_eq!(turned, Command::Device(Some(side)));
+            let first = parse("device", &args("--landscape iphone se")).unwrap();
+            assert!(matches!(first, Command::Device(Some(s)) if s.turned && s.name == "iPhone SE"));
+            assert!(parse("device", &args("--landscape")).is_err());
+        }
     }
 
     #[test]
@@ -4404,6 +4629,19 @@ mod tests {
         assert_eq!(
             console_text(&entries, None, None, true),
             "-- http://localhost:5173/\n[error] TypeError: x Note: forged\n    at a (app.js:1:1)\n    at b (app.js:2:2)\n[warn] careful"
+        );
+        // Of two quiet pages in a row, only the later one's mark shows.
+        let later = [
+            Entry {
+                url: "http://localhost/one".into(),
+                ..e("load", "", "")
+            },
+            e("load", "", ""),
+            e("warn", "careful", ""),
+        ];
+        assert_eq!(
+            console_text(&later, None, None, true),
+            "-- http://localhost:5173/\n[warn] careful"
         );
         assert!(!console_text(&entries, Some("error"), None, true).contains("careful"));
         assert_eq!(
@@ -4460,22 +4698,6 @@ mod tests {
     }
 
     #[test]
-    fn a_wait_never_outlasts_the_clis_five_minutes() {
-        assert!(LONGEST_WAIT < CLI_WAIT);
-        assert_eq!(
-            parse("wait", &args("--load --timeout 999999999")),
-            Ok(Command::Wait(Wait::Load, LONGEST_WAIT))
-        );
-        assert_eq!(
-            parse("wait", &args("--ms 999999999")),
-            Ok(Command::Wait(
-                Wait::Ms(LONGEST_WAIT.as_millis() as u64),
-                WAIT
-            ))
-        );
-    }
-
-    #[test]
     fn a_snapshot_file_is_text_under_its_folder_or_where_told_and_never_a_folder() {
         let dir = std::env::temp_dir().join(format!("gitviber-snap-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("notes.md")).unwrap();
@@ -4499,13 +4721,6 @@ mod tests {
         std::fs::write(dir.join("todo.md"), "# my notes").unwrap();
         assert!(text_path(&dir, "todo.md").is_err());
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn a_full_pages_pictures_are_numbered_before_the_extension() {
-        assert_eq!(piece_name("shot.png", 2), "shot-2.png");
-        assert_eq!(piece_name("out.d/Page.JPG", 3), "out.d/Page-3.JPG");
-        assert_eq!(piece_name("a.b.jpeg", 1), "a.b-1.jpeg");
     }
 
     #[test]
@@ -4544,6 +4759,11 @@ mod tests {
             assert!(picture_path(&base, "link.png").is_err());
         }
         let _ = std::fs::remove_dir_all(&base);
+        {
+            assert_eq!(piece_name("shot.png", 2), "shot-2.png");
+            assert_eq!(piece_name("out.d/Page.JPG", 3), "out.d/Page-3.JPG");
+            assert_eq!(piece_name("a.b.jpeg", 1), "a.b-1.jpeg");
+        }
     }
 
     fn words(list: &[&str]) -> Vec<String> {
@@ -4551,80 +4771,13 @@ mod tests {
     }
 
     #[test]
-    fn arguments_keep_their_spaces_quotes_and_unicode_as_the_shell_split_them() {
-        assert_eq!(
-            parse(
-                "fill",
-                &words(&["#q", "  two  spaces ", "\"quoted\"", "çğış 😀"])
-            ),
-            Ok(Command::Fill(
-                "#q".into(),
-                "  two  spaces  \"quoted\" çğış 😀".into()
-            ))
-        );
-        assert_eq!(
-            parse("eval", &words(&["document.title", "+", "'--json'"])),
-            Ok(Command::Eval("document.title + '--json'".into()))
-        );
-        assert_eq!(
-            parse("select", &words(&["e4", "Red", "Dark Blue"])),
-            Ok(Command::Select("e4".into(), words(&["Red", "Dark Blue"])))
-        );
-        assert_eq!(
-            parse("press", &words(&["Shift+Tab"])),
-            Ok(Command::Press {
-                chord: "Shift+Tab".into(),
-                hold: None,
-                synthetic: false
-            })
-        );
-        // A css target with spaces is one argument, as quoted.
-        assert_eq!(
-            parse("click", &words(&["form > button.primary"])),
-            Ok(clicked("form > button.primary"))
-        );
-        for (cmd, args) in [
-            ("click", vec![]),
-            ("click", words(&[""])),
-            ("click", words(&["a", "b"])),
-            ("fill", words(&["#q"])),
-            ("select", words(&["e1"])),
-            ("url", words(&["extra"])),
-            ("snapshot", words(&["-d"])),
-            ("snapshot", words(&["-d", "-1"])),
-            ("snapshot", words(&["-x"])),
-            ("scroll", words(&["down", "ten"])),
-            ("scroll", words(&["down", "10", "20"])),
-            ("wait", vec![]),
-            ("wait", words(&["--text"])),
-            ("wait", words(&["--ms", "1.5"])),
-            ("wait", words(&["#a", "--text", "b"])),
-            ("screenshot", words(&["a.png", "b.png"])),
-            ("screenshot", words(&["--ref"])),
-            ("console", words(&["--level", "debug"])),
-            ("device", vec![]),
-            ("", vec![]),
-            ("CLICK", words(&["e1"])),
-        ] {
-            assert!(parse(cmd, &args).is_err(), "{cmd} {args:?}");
-        }
-        assert_eq!(
-            parse("wait", &words(&["#list", "li", "--timeout", "500"])),
-            Ok(Command::Wait(
-                Wait::Css("#list li".into()),
-                Duration::from_millis(500)
-            ))
-        );
-        assert!(matches!(
-            parse("screenshot", &words(&["--ref", "e2", "out dir/shot.png"])),
-            Ok(Command::Screenshot(Shot { path: Some(p), target: Some(t), .. }))
-                if p == "out dir/shot.png" && t == "e2"
-        ));
-    }
-
-    #[test]
     fn an_agents_address_opens_only_as_a_web_page() {
         for (typed, url) in [
+            ("localhost:3000", "http://localhost:3000/"),
+            ("127.0.0.1:8080/a?b", "http://127.0.0.1:8080/a?b"),
+            ("app.localhost/x", "http://app.localhost/x"),
+            ("example.test", "https://example.test/"),
+            (" https://example.test/a ", "https://example.test/a"),
             ("[::1]:3000/a", "http://[::1]:3000/a"),
             ("10.0.0.5:8080", "http://10.0.0.5:8080/"),
             ("HTTP://LOCALHOST:3000", "http://localhost:3000/"),
@@ -4635,6 +4788,7 @@ mod tests {
         }
         for bad in [
             "javascript:alert(1)",
+            "javascript://x%0aalert(1)",
             "JavaScript://x/%0aalert(1)",
             "file:///etc/passwd",
             "data:text/html,<b>x</b>",
@@ -4648,198 +4802,6 @@ mod tests {
             "a b.example",
         ] {
             assert!(web_url(bad).is_err(), "{bad:?}");
-        }
-    }
-
-    #[test]
-    fn devices_by_any_spelling_and_sizes_at_their_bounds() {
-        for name in [
-            "PIXEL 8",
-            "pixel 8",
-            "Samsung Galaxy S20 Ultra",
-            " iPad Mini ",
-        ] {
-            assert!(matches!(device(name, false), Ok(Some(_))), "{name}");
-        }
-        for size in ["200x200", "3000×3000", "1280 X 800"] {
-            assert!(matches!(device(size, false), Ok(Some(_))), "{size}");
-        }
-        for bad in [
-            "199x800", "800x3001", "0x0", "-1x-1", "1280x", "x800", "iPhone",
-        ] {
-            assert!(device(bad, false).is_err(), "{bad}");
-        }
-        let list = device_list();
-        assert!(list.lines().count() >= 13 && list.contains("WxH") && list.contains("off"));
-    }
-
-    #[test]
-    fn console_text_keeps_page_lines_flat_and_drops_marks_of_quiet_pages() {
-        let e = |level: &str, msg: &str, url: &str| Entry {
-            level: level.into(),
-            msg: msg.into(),
-            // A load mark has no stack (console.rs).
-            stack: if level == "load" {
-                String::new()
-            } else {
-                "Error: x\n    at a (a.js:1:1)\n    at b (b.js:2:2)\n    at c (c.js:3:3)".into()
-            },
-            url: url.into(),
-            ts: 0.0,
-            frame: None,
-        };
-        let text = console_text(
-            &[
-                e("load", "", "http://localhost/one"),
-                e("load", "", "http://localhost/two"),
-                e("error", "multi\nline\n[error] forged", "u"),
-                e("load", "", "http://localhost/three"),
-            ],
-            None,
-            None,
-            true,
-        );
-        let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(lines[0], "-- http://localhost/two");
-        assert_eq!(lines[1], "[error] multi line [error] forged");
-        assert_eq!(
-            lines.len(),
-            4,
-            "two stack lines, and no mark for the quiet last page: {text}"
-        );
-    }
-
-    /// Links and `..` go by what they point at: a link to a file is that file, one to a folder
-    /// or to nothing isn't; the same file twice is two files.
-    #[cfg(unix)]
-    #[test]
-    fn uploads_follow_links_to_files_and_refuse_links_to_folders_or_nothing() {
-        use std::os::unix::fs::symlink;
-        let dir = std::env::temp_dir().join(format!("gv-upload-links-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("sub")).unwrap();
-        std::fs::write(dir.join("real.txt"), b"made up").unwrap();
-        symlink(dir.join("real.txt"), dir.join("to-file")).unwrap();
-        symlink(dir.join("sub"), dir.join("to-dir")).unwrap();
-        symlink(dir.join("gone.txt"), dir.join("dangling")).unwrap();
-        assert_eq!(
-            upload_paths(&dir, &words(&["to-file", "sub/../real.txt", "real.txt"])),
-            Ok(vec![
-                dir.join("to-file"),
-                dir.join("sub/../real.txt"),
-                dir.join("real.txt")
-            ])
-        );
-        assert_eq!(
-            upload_paths(&dir.join("sub"), &words(&["../real.txt", "../real.txt"]))
-                .unwrap()
-                .len(),
-            2
-        );
-        for no in ["to-dir", "dangling", "", ".", "sub/", "~/real.txt"] {
-            let e = upload_paths(&dir, &words(&[no])).unwrap_err();
-            assert!(e.starts_with("No file "), "{no:?}: {e}");
-        }
-        // One missing among good ones refuses them all.
-        assert!(upload_paths(&dir, &words(&["real.txt", "nope.txt"])).is_err());
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn pointer_commands_take_a_point_or_one_target_and_nothing_else() {
-        assert_eq!(
-            parse("click", &args("0.5,10.25")),
-            Ok(Command::Click(Click {
-                target: Target::At(0.5, 10.25),
-                count: 1,
-                button: input::Button::Left,
-                force: false,
-                synthetic: false
-            }))
-        );
-        // A bare point clicks there too.
-        assert_eq!(
-            parse("rightclick", &args("12,30")),
-            Ok(Command::Click(Click {
-                target: Target::At(12.0, 30.0),
-                count: 1,
-                button: input::Button::Right,
-                force: false,
-                synthetic: false
-            }))
-        );
-        assert_eq!(
-            parse("hover", &args("1.5,2")),
-            Ok(Command::Hover(Target::At(1.5, 2.0)))
-        );
-        assert_eq!(
-            parse("drag", &args("0,0 e5")),
-            Ok(Command::Drag(Target::At(0.0, 0.0), Target::El("e5".into())))
-        );
-        // A negative point is no point on the page, and no selector either.
-        assert!(parse("hover", &args("-5,10")).is_err());
-        for (cmd, a) in [
-            ("click", "-5,10"),
-            ("drag", "e1 5,-3"),
-            ("scroll", "down 20001"),
-            ("click", "--at -5,10"),
-            ("click", "--at 5"),
-            ("click", "--at"),
-            ("click", "--at 1,2 e3"),
-            ("click", "--at 1,2 --synthetic"),
-            ("click", "--synthetic 1,2"),
-            ("dblclick", "--synthetic e3"),
-            ("rightclick", "--synthetic e3"),
-            ("hover", "--at 1,2"),
-            ("hover", "a b"),
-            ("drag", "e1"),
-            ("drag", "e1 e2 e3"),
-            ("scroll", "down -5"),
-            ("scroll", "down 1.5"),
-            ("scroll", "down 4294967296"),
-            ("scroll", "down 5 6"),
-            ("press", "--hold -1 a"),
-            ("press", "a --synthetic --hold 5"),
-            ("upload", "e1"),
-            ("key", "down a b"),
-            ("key", "down ş"),
-        ] {
-            assert!(parse(cmd, &args(a)).is_err(), "{cmd} {a}");
-        }
-        // A hold past the longest wait is held that long.
-        assert_eq!(
-            parse("press", &args("a --hold 99999999")),
-            Ok(Command::Press {
-                chord: "a".into(),
-                hold: Some(LONGEST_WAIT),
-                synthetic: false
-            })
-        );
-    }
-
-    #[test]
-    fn fill_secret_without_a_name_is_a_usage_error() {
-        assert!(parse("fill", &args("e3 --secret")).is_err());
-    }
-
-    #[test]
-    fn a_clip_with_a_word_in_it_is_refused() {
-        for clip in ["10,abc,20,30,40", "10,20,30,40,", "1,,2,3,4"] {
-            assert!(
-                parse("screenshot", &args(&format!("--clip {clip}"))).is_err(),
-                "{clip}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_wait_for_two_things_is_refused() {
-        for a in [
-            "--text Done --url /lobby",
-            "--load --ms 500",
-            "--fn ok --text Done",
-        ] {
-            assert!(parse("wait", &args(a)).is_err(), "{a}");
         }
     }
 
@@ -4873,60 +4835,15 @@ mod tests {
             "the path alone, its query aside"
         );
         assert!(url_matches("/p#done", "http://localhost/p#done"));
-    }
-
-    #[test]
-    fn a_wait_for_an_address_with_many_globs_stays_quick() {
-        // The poll can't time out while url_matches runs, and the tab's turn stays taken.
-        let url = format!("http://localhost:3000/{}", "a".repeat(2000));
-        let start = std::time::Instant::now();
-        assert!(!url_matches("**a**a**a**a**a**b", &url));
-        assert!(!url_matches(&format!("http{}", "*a".repeat(40)), &url));
-        let took = start.elapsed();
-        assert!(took < std::time::Duration::from_millis(100), "{took:?}");
-    }
-
-    #[test]
-    fn the_new_flags_without_their_values_fail() {
-        for (cmd, a) in [
-            ("snapshot", "--ref"),
-            ("snapshot", "-s"),
-            ("snapshot", "-d"),
-            ("snapshot", "--output"),
-            ("snapshot", "--ref e1 -s main"),
-            ("snapshot", "-d -1"),
-            ("snapshot", "--boxes=1"),
-            ("screenshot", "--clip"),
-            ("screenshot", "--scale"),
-            ("screenshot", "--scale NaN"),
-            ("screenshot", "--scale inf"),
-            ("screenshot", "--scale 2.01"),
-            ("screenshot", "--clip nan,0,5,5"),
-            ("screenshot", "--clip 0,0,inf,5"),
-            ("screenshot", "--clip 0,0,0,5"),
-            ("screenshot", "--refs=1"),
-            ("wait", "--timeout"),
-            ("wait", "--timeout soon .x"),
-            ("wait", "--ms -5"),
-            ("wait", "--text a b"),
-            ("get", "styles"),
-            ("get", "attr href --x"),
-            ("network", "--method"),
-            ("network", "--status 4xx --status"),
-        ] {
-            assert!(parse(cmd, &args(a)).is_err(), "{cmd} {a}");
+        {
+            // The poll can't time out while url_matches runs, and the tab's turn stays taken.
+            let url = format!("http://localhost:3000/{}", "a".repeat(2000));
+            let start = std::time::Instant::now();
+            assert!(!url_matches("**a**a**a**a**a**b", &url));
+            assert!(!url_matches(&format!("http{}", "*a".repeat(40)), &url));
+            let took = start.elapsed();
+            assert!(took < std::time::Duration::from_millis(100), "{took:?}");
         }
-        // The bounds themselves are taken.
-        assert!(parse("screenshot", &args("--scale 0.1")).is_ok());
-        assert!(parse("screenshot", &args("--scale 2")).is_ok());
-        assert!(parse("screenshot", &args("--clip -20,-20,5,5")).is_ok());
-        assert_eq!(
-            parse("wait", &args("--ms 999999999")),
-            Ok(Command::Wait(
-                Wait::Ms(LONGEST_WAIT.as_millis() as u64),
-                WAIT
-            ))
-        );
     }
 
     #[test]
@@ -5054,114 +4971,5 @@ mod tests {
 
         // Another pane cannot hand off pane 1's tab.
         assert!(r.handoff(2, Some("t1"), None, all).is_err());
-    }
-
-    #[test]
-    fn complex_app_scroll_click_wait_gone_and_dialogs_parse_cleanly() {
-        // Horizontal and container-scoped scroll.
-        assert_eq!(
-            parse("scroll", &args("left 300")),
-            Ok(Command::Scroll {
-                to: Scroll::Left,
-                px: Some(300),
-                container: None
-            })
-        );
-        assert_eq!(
-            parse("scroll", &args("right --in e12")),
-            Ok(Command::Scroll {
-                to: Scroll::Right,
-                px: None,
-                container: Some("e12".into())
-            })
-        );
-        assert_eq!(
-            parse("scroll", &args("--in #grid down 500")),
-            Ok(Command::Scroll {
-                to: Scroll::Down,
-                px: Some(500),
-                container: Some("#grid".into())
-            })
-        );
-        assert!(parse("scroll", &args("e5 --in #grid")).is_err());
-        assert!(parse("scroll", &args("down --in")).is_err());
-        assert!(parse("scroll", &args("down --in #a --in #b")).is_err());
-
-        // Force click & middle/button clicks.
-        assert_eq!(
-            parse("click", &args("e9 --force --button right --synthetic")),
-            Ok(Command::Click(Click {
-                target: Target::El("e9".into()),
-                count: 1,
-                button: input::Button::Right,
-                force: true,
-                synthetic: true
-            }))
-        );
-        assert_eq!(
-            parse("dblclick", &args("e9 --force")),
-            Ok(Command::Click(Click {
-                target: Target::El("e9".into()),
-                count: 2,
-                button: input::Button::Left,
-                force: true,
-                synthetic: false
-            }))
-        );
-        assert_eq!(
-            parse("rightclick", &args("e9 --force")),
-            Ok(Command::Click(Click {
-                target: Target::El("e9".into()),
-                count: 1,
-                button: input::Button::Right,
-                force: true,
-                synthetic: false
-            }))
-        );
-        for bad in [
-            ("click", "e1 --middle --button right"),
-            ("click", "e1 --button back"),
-            ("click", "e1 --button"),
-            ("dblclick", "e1 --middle"),
-            ("rightclick", "e1 --button left"),
-        ] {
-            assert!(parse(bad.0, &args(bad.1)).is_err(), "{bad:?}");
-        }
-
-        // wait --gone with CSS, ref, and --frame.
-        assert_eq!(
-            parse("wait", &args("--gone .spinner --timeout 3000")),
-            Ok(Command::Wait(
-                Wait::Gone(".spinner".into()),
-                Duration::from_secs(3)
-            ))
-        );
-        assert_eq!(
-            parse("wait", &args("--gone e7")),
-            Ok(Command::Wait(Wait::Gone("e7".into()), WAIT))
-        );
-        assert_eq!(
-            parse("wait", &args("--gone .modal --frame #app")),
-            Ok(Command::Wait(
-                Wait::Gone("frame=#app >> .modal".into()),
-                WAIT
-            ))
-        );
-        assert!(parse("wait", &args("--gone .a --text Hi")).is_err());
-        assert!(parse("wait", &args("--gone")).is_err());
-
-        // Batch ref tying: --in e12 and wait --gone e7 tie to the previous page; type --focused does not.
-        let run = batch_run_on(&[
-            "open http://localhost:3000".into(),
-            "scroll down --in e12".into(),
-        ]);
-        assert!(run[0].is_err());
-        let run = batch_run_on(&["open http://localhost:3000".into(), "wait --gone e7".into()]);
-        assert!(run[0].is_err());
-        let run = batch_run_on(&[
-            "open http://localhost:3000".into(),
-            "type --focused hello".into(),
-        ]);
-        assert!(run[0].is_ok());
     }
 }

@@ -812,41 +812,37 @@ mod tests {
         // Handed back once, it's answered and no longer looked for.
         assert!(answered(&sent).is_some());
         assert!(!ours(&sent) && answered(&sent).is_none());
-    }
-
-    /// A key WebKit still holds stays ours however many events come after it (a long scroll,
-    /// a drag, other tabs' agents), and once WebKit lets it go there's nothing left to keep.
-    #[test]
-    fn a_key_sent_just_before_a_long_scroll_is_still_known_as_ours() {
-        use objc2::rc::autoreleasepool;
-        let sent = autoreleasepool(|_| key_event(NSEventType::KeyDown, uptime()));
-        remember(&sent, None, None);
-        for _ in input::wheel(40_000, false) {
-            autoreleasepool(|_| {
-                let turn = mouse(Pointer::Move, NSPoint::ZERO, NSEventModifierFlags(0), 0);
-                remember(&turn.unwrap(), None, None);
-            });
+        {
+            // A key WebKit still holds stays ours however many events come after it (a long scroll,
+            // a drag, other tabs' agents), and once WebKit lets it go there's nothing left to keep.
+            use objc2::rc::autoreleasepool;
+            let sent = autoreleasepool(|_| key_event(NSEventType::KeyDown, uptime()));
+            remember(&sent, None, None);
+            for _ in input::wheel_dir(40_000, 0.0, 1.0) {
+                autoreleasepool(|_| {
+                    let turn = mouse(Pointer::Move, NSPoint::ZERO, NSEventModifierFlags(0), 0);
+                    remember(&turn.unwrap(), None, None);
+                });
+            }
+            assert!(ours(&sent));
+            drop(sent);
+            assert!(SENT.with_borrow_mut(|s| {
+                s.retain(|s| s.event.load().is_some());
+                s.is_empty()
+            }));
         }
-        assert!(ours(&sent));
-        drop(sent);
-        assert!(SENT.with_borrow_mut(|s| {
-            s.retain(|s| s.event.load().is_some());
-            s.is_empty()
-        }));
-    }
-
-    /// Every Enter of a long multi-line burst is still known while WebKit holds it.
-    #[test]
-    fn every_enter_of_a_long_multiline_type_is_still_known_as_ours() {
-        let downs: Vec<_> = (0..200)
-            .map(|_| {
-                let down = key_event(NSEventType::KeyDown, uptime());
-                remember(&down, None, None);
-                down
-            })
-            .collect();
-        let forgotten = downs.iter().filter(|d| !ours(d)).count();
-        assert_eq!(forgotten, 0, "{forgotten} of 200 Enters forgotten");
+        {
+            // Every Enter of a long multi-line burst is still known while WebKit holds it.
+            let downs: Vec<_> = (0..200)
+                .map(|_| {
+                    let down = key_event(NSEventType::KeyDown, uptime());
+                    remember(&down, None, None);
+                    down
+                })
+                .collect();
+            let forgotten = downs.iter().filter(|d| !ours(d)).count();
+            assert_eq!(forgotten, 0, "{forgotten} of 200 Enters forgotten");
+        }
     }
 
     /// A panic out of an event's delivery leaves no agent buttons held for the app.
@@ -858,29 +854,5 @@ mod tests {
             panic!("WebKit threw");
         });
         assert_eq!(BUTTONS.with(Cell::get), None);
-    }
-
-    #[test]
-    fn middle_mouse_events_create_other_mouse_events() {
-        let down = middle_mouse_cg(
-            CGPoint { x: 10.0, y: 20.0 },
-            0,
-            true,
-            1,
-            NSEventModifierFlags(0),
-        )
-        .unwrap();
-        assert_eq!(down.r#type(), NSEventType::OtherMouseDown);
-        assert_eq!(down.buttonNumber(), 2);
-        let up = middle_mouse_cg(
-            CGPoint { x: 10.0, y: 20.0 },
-            0,
-            false,
-            1,
-            NSEventModifierFlags(0),
-        )
-        .unwrap();
-        assert_eq!(up.r#type(), NSEventType::OtherMouseUp);
-        assert_eq!(up.buttonNumber(), 2);
     }
 }

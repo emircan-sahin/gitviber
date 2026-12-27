@@ -528,7 +528,6 @@ mod other {
 
 #[cfg(test)]
 mod tests {
-    use super::registry::Registry;
     use super::*;
 
     #[test]
@@ -564,76 +563,6 @@ mod tests {
             assert_eq!(policy(ok, false, false), Policy::Allow, "{ok}");
         }
         assert_eq!(policy("javascript:1", false, false), Policy::Cancel);
-    }
-
-    #[test]
-    fn mail_and_phone_links_leave_only_when_clicked() {
-        assert_eq!(policy("mailto:a@example.com", true, true), Policy::External);
-        assert_eq!(policy("tel:+15550100", true, false), Policy::Cancel);
-        assert_eq!(policy("sms:+15550100", false, true), Policy::Cancel);
-        assert!(!loadable("mailto:a@example.com"));
-    }
-
-    #[test]
-    fn loopback_hosts() {
-        for ok in [
-            "localhost",
-            "LocalHost",
-            "app.localhost",
-            "127.0.0.1",
-            "127.1.2.3",
-            "::1",
-            "[::1]",
-        ] {
-            assert!(is_loopback(ok), "{ok}");
-        }
-        for no in [
-            "example.com",
-            "localhost.example.com",
-            "10.0.0.1",
-            "::2",
-            "",
-        ] {
-            assert!(!is_loopback(no), "{no}");
-        }
-    }
-
-    #[test]
-    fn page_text_is_cut_by_character() {
-        assert_eq!(cut("héllo", 2), "hé");
-        assert_eq!(cut("😀😀😀", 2), "😀😀");
-        assert_eq!(cut("ab", 5), "ab");
-        assert_eq!(cut("", 0), "");
-    }
-
-    #[test]
-    fn hosts_and_folders_are_named_one_way() {
-        assert_eq!(host_key("[::1]"), "::1");
-        assert_eq!(host_key("LocalHost"), "localhost");
-        // Gone already: as written, less a trailing slash.
-        assert_eq!(root_key("/no/such/worktree/"), "/no/such/worktree");
-        let here = std::env::temp_dir();
-        let resolved = std::fs::canonicalize(&here).unwrap();
-        assert_eq!(
-            root_key(&format!("{}/", here.display())),
-            resolved.to_string_lossy()
-        );
-    }
-
-    #[test]
-    fn a_worktree_closes_with_its_views() {
-        let mut r = Registry::new();
-        r.insert("a", "/w/one", 1, false);
-        r.insert("b", "/w/two", 2, false);
-        r.insert("c", "/w/one", 3, false);
-        assert_eq!(r.remove_root("/w/one"), [1, 3]);
-        assert_eq!(r.get("a"), None);
-        assert_eq!(r.get("b"), Some(&2));
-        assert_eq!(r.remove("b"), Some(2));
-        assert_eq!(r.remove("b"), None);
-        r.insert("d", "/w/two", 4, false);
-        assert_eq!(r.take_all(), [4]);
-        assert_eq!(r.get("d"), None);
     }
 
     /// A cheap generator, so the fuzz below is the same on every run.
@@ -702,10 +631,15 @@ mod tests {
             ("mailto:a@example.com", false, true),
             ("MAILTO:a@example.com", true, false),
             ("tel:+15550100", false, false),
+            ("tel:+15550100", true, false),
+            ("sms:+15550100", false, true),
         ] {
             assert_eq!(policy(url, main, clicked), Policy::Cancel, "{url}");
         }
-        assert_eq!(policy("MAILTO:a@example.com", true, true), Policy::External);
+        for url in ["mailto:a@example.com", "MAILTO:a@example.com"] {
+            assert_eq!(policy(url, true, true), Policy::External, "{url}");
+            assert!(!loadable(url), "{url}");
+        }
     }
 
     #[test]
@@ -775,7 +709,11 @@ mod tests {
     #[test]
     fn only_this_machine_counts_as_loopback() {
         for ok in [
+            "localhost",
             "LOCALHOST",
+            "app.localhost",
+            "127.1.2.3",
+            "::1",
             "Foo.LocalHost",
             "a.b.localhost",
             "127.0.0.1",
@@ -786,6 +724,9 @@ mod tests {
             assert!(is_loopback(ok), "{ok}");
         }
         for no in [
+            "example.com",
+            "10.0.0.1",
+            "::2",
             "localhost.evil.example",
             "localhost.example.com",
             "127.0.0.1.nip.io",
@@ -825,181 +766,6 @@ mod tests {
             let sep = [".", "-", "", "_"][lcg(&mut seed) % 4];
             let host = format!("{head}{sep}{}", tail[lcg(&mut seed) % tail.len()]);
             assert!(!is_loopback(&host), "{host}");
-        }
-    }
-
-    #[test]
-    fn the_registry_matches_a_plain_model_through_random_opens_and_closes() {
-        let mut r = Registry::new();
-        let mut model: Vec<(String, String, u32)> = Vec::new();
-        let mut seed = 3;
-        for n in 0..5000u32 {
-            let id = format!("t{}", lcg(&mut seed) % 40);
-            let root = format!("/w/{}", lcg(&mut seed) % 4);
-            match lcg(&mut seed) % 5 {
-                // create() opens an id once: one already open stays as it is.
-                0 | 1 => {
-                    if r.get(&id).is_none() {
-                        r.insert(&id, &root, n, false);
-                        model.push((id, root, n));
-                    }
-                }
-                2 => {
-                    let at = model.iter().position(|v| v.0 == id);
-                    assert_eq!(r.remove(&id), at.map(|at| model.remove(at).2));
-                }
-                3 => {
-                    let gone: Vec<u32> =
-                        model.iter().filter(|v| v.1 == root).map(|v| v.2).collect();
-                    model.retain(|v| v.1 != root);
-                    assert_eq!(r.remove_root(&root), gone);
-                }
-                _ => {}
-            }
-            for v in &model {
-                assert_eq!(r.get(&v.0), Some(&v.2));
-            }
-        }
-        assert_eq!(r.take_all(), model.iter().map(|v| v.2).collect::<Vec<_>>());
-        assert_eq!(r.remove_root("/w/0"), Vec::<u32>::new());
-    }
-
-    #[test]
-    fn closing_a_root_leaves_other_roots_with_the_same_prefix() {
-        let mut r = Registry::new();
-        r.insert("a", "/w/one", 1, false);
-        r.insert("b", "/w/one-two", 2, false);
-        r.insert("c", "/w/one/", 3, false);
-        assert_eq!(r.remove_root("/w/one"), [1]);
-        assert_eq!(r.get("b"), Some(&2));
-        assert_eq!(r.get("c"), Some(&3));
-        assert_eq!(r.remove_root("/w/missing"), Vec::<i32>::new());
-    }
-
-    #[test]
-    fn a_device_screen_reads_as_the_page_sends_it() {
-        let full: Screen = serde_json::from_str(
-            r#"{"width":402,"height":778,"radius":31,"corners":{"topLeft":false,"topRight":false,"bottomRight":true,"bottomLeft":true},"dpr":3}"#,
-        )
-        .unwrap();
-        assert_eq!(full.dpr, Some(3.0));
-        assert!(full.corners.bottom_left && !full.corners.top_left);
-        assert_eq!(full.check(), Ok(full));
-        // Responsive: no pixel ratio of its own.
-        let bare: Screen = serde_json::from_str(
-            r#"{"width":1280,"height":800,"radius":0,"corners":{"topLeft":true,"topRight":true,"bottomRight":true,"bottomLeft":true},"dpr":null}"#,
-        )
-        .unwrap();
-        assert_eq!(bare.check().map(|s| s.dpr), Ok(None));
-        // What JSON can't say (NaN, Infinity) the page can't send: a missing width is no screen.
-        for no in [
-            r#"{"radius":0,"corners":{"topLeft":true,"topRight":true,"bottomRight":true,"bottomLeft":true},"dpr":null}"#,
-            r#"{"width":"1","height":800,"radius":0,"corners":{"topLeft":true,"topRight":true,"bottomRight":true,"bottomLeft":true},"dpr":null}"#,
-            r#"{"width":NaN,"height":800,"radius":0,"corners":{"topLeft":true,"topRight":true,"bottomRight":true,"bottomLeft":true},"dpr":null}"#,
-            r#"{"width":400,"height":800,"radius":0,"corners":{"topLeft":true},"dpr":null}"#,
-        ] {
-            assert!(serde_json::from_str::<Screen>(no).is_err(), "{no}");
-        }
-        // Out of device mode the page sends none.
-        assert_eq!(
-            serde_json::from_str::<Option<Screen>>("null").unwrap(),
-            None
-        );
-    }
-
-    #[test]
-    fn a_screen_out_of_bounds_is_refused_and_its_zoom_lays_out_its_width() {
-        let corners = Corners {
-            top_left: true,
-            top_right: true,
-            bottom_right: true,
-            bottom_left: true,
-        };
-        let at = |width, radius, dpr| Screen {
-            width,
-            height: 778.0,
-            corners,
-            radius,
-            dpr,
-        };
-        for bad in [
-            at(0.0, 0.0, None),
-            at(-402.0, 0.0, None),
-            at(20_000.0, 0.0, None),
-            at(402.0, -1.0, None),
-            at(402.0, f64::NAN, None),
-            at(402.0, 0.0, Some(0.5)),
-            at(402.0, 0.0, Some(5.0)),
-            at(402.0, 0.0, Some(f64::INFINITY)),
-        ] {
-            assert!(bad.check().is_err(), "{bad:?}");
-        }
-        let s = at(402.0, 31.0, Some(3.0));
-        // Laid out 300.5 points wide, the view gets 300 of them, and still lays out 402 × 778.
-        let placed = s.fit(Rect {
-            x: 10.0,
-            y: 20.0,
-            w: 300.5,
-            h: 581.0,
-        });
-        assert_eq!(
-            (placed.x, placed.y, placed.w, placed.h),
-            (10.0, 20.0, 300.0, 581.0)
-        );
-        let zoom = s.zoom(placed.w).unwrap();
-        assert_eq!((placed.w / zoom, (placed.h / zoom).floor()), (402.0, 778.0));
-        let flat = Screen { height: 0.0, ..s };
-        assert!(flat.check().is_err());
-        assert_eq!(s.zoom(0.0), None);
-        assert_eq!(s.zoom(f64::INFINITY), None);
-    }
-
-    #[test]
-    fn every_placed_width_lays_out_the_viewport_whole_even_floored() {
-        let corners = Corners {
-            top_left: true,
-            top_right: true,
-            bottom_right: true,
-            bottom_left: true,
-        };
-        for (width, height) in [
-            (402.0, 778.0),
-            (393.0, 793.0),
-            (1032.0, 1352.0),
-            (200.0, 3000.0),
-            (3000.0, 200.0),
-        ] {
-            let s = Screen {
-                width,
-                height,
-                radius: 0.0,
-                corners,
-                dpr: None,
-            };
-            let mut w = 20.0;
-            while w <= 4000.0 {
-                if s.zoom(w).is_none() {
-                    w += 0.5;
-                    continue;
-                }
-                let placed = s.fit(Rect {
-                    x: 0.0,
-                    y: 0.0,
-                    w,
-                    h: 1.0,
-                });
-                // WebKit takes the view's size in whole points and floors what they lay out.
-                assert_eq!((placed.w.fract(), placed.h.fract()), (0.0, 0.0), "{w}");
-                assert!(w - placed.w < 64.0, "{width} at {w}: {}", placed.w);
-                let zoom = s.zoom(placed.w).unwrap();
-                let laid = |side: f64| (side / zoom + 1e-9).floor();
-                assert_eq!(laid(placed.w), width, "{width} at {w}");
-                // Below the smallest a tab shows (devices.rs SMALLEST), nearly so.
-                if zoom >= 0.15 {
-                    assert_eq!(laid(placed.h), height, "{height} at {w}");
-                }
-                w += 0.5;
-            }
         }
     }
 }

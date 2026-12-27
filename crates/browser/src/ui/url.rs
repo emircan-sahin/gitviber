@@ -180,6 +180,16 @@ mod tests {
                 "http://example.com\\@evil.example",
                 "http://example.com/@evil.example",
             ),
+            // 127 shorthand is this machine.
+            ("127.1", "http://127.0.0.1/"),
+            ("127.1:5173/a", "http://127.0.0.1:5173/a"),
+            ("127.0.1", "http://127.0.0.1/"),
+            // A port with a path, query or hash is this machine's page there.
+            ("5199/device.html", "http://localhost:5199/device.html"),
+            (":5199/x?y#z", "http://localhost:5199/x?y#z"),
+            ("3000?q=1", "http://localhost:3000/?q=1"),
+            ("3000#top", "http://localhost:3000/#top"),
+            ("8080/", "http://localhost:8080/"),
         ] {
             assert_eq!(normalize_url(typed).as_deref(), Some(url), "{typed:?}");
         }
@@ -231,6 +241,17 @@ mod tests {
             "[fe80::1%en0]:3000",
             "127.0.0.1:8080/a b",
             "localhost:3000@evil.example",
+            // No user name, no port 0.
+            "user:pw@example.com",
+            "http://user:pw@localhost:3000/",
+            "https://user@example.com/",
+            "localhost:0",
+            ":0",
+            "http://localhost:0/",
+            "0/x",
+            "70000/x",
+            "5199x",
+            "5199 /x",
         ] {
             assert_eq!(normalize_url(typed), None, "{typed:?}");
         }
@@ -268,45 +289,6 @@ mod tests {
         assert_eq!(canonical_page_url(BLANK).as_deref(), Some(BLANK));
         assert_eq!(canonical_page_url("javascript:alert(1)"), None);
         assert_eq!(canonical_page_url("http://user:pw@localhost:3000"), None);
-    }
-
-    #[test]
-    fn no_user_name_no_port_0_and_127_shorthand_is_this_machine() {
-        for typed in [
-            "user:pw@example.com",
-            "http://user:pw@localhost:3000/",
-            "https://user@example.com/",
-            "localhost:0",
-            ":0",
-            "http://localhost:0/",
-        ] {
-            assert_eq!(normalize_url(typed), None, "{typed:?}");
-        }
-        assert_eq!(normalize_url("127.1").as_deref(), Some("http://127.0.0.1/"));
-        assert_eq!(
-            normalize_url("127.1:5173/a").as_deref(),
-            Some("http://127.0.0.1:5173/a")
-        );
-        assert_eq!(
-            normalize_url("127.0.1").as_deref(),
-            Some("http://127.0.0.1/")
-        );
-    }
-
-    #[test]
-    fn a_port_with_a_path_query_or_hash_is_this_machines_page_there() {
-        for (typed, url) in [
-            ("5199/device.html", "http://localhost:5199/device.html"),
-            (":5199/x?y#z", "http://localhost:5199/x?y#z"),
-            ("3000?q=1", "http://localhost:3000/?q=1"),
-            ("3000#top", "http://localhost:3000/#top"),
-            ("8080/", "http://localhost:8080/"),
-        ] {
-            assert_eq!(normalize_url(typed).as_deref(), Some(url), "{typed:?}");
-        }
-        for typed in ["0/x", "70000/x", "5199x", "5199 /x"] {
-            assert_eq!(normalize_url(typed), None, "{typed:?}");
-        }
     }
 
     /// A cheap fuzz: whatever comes out loads as typed again and is a page a stored tab may reopen.

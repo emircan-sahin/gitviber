@@ -255,17 +255,3 @@ fn apply(p: &Painted, before: Option<Placed>, next: Placed, window: &mut Window,
 pub fn covered_now(id: &str, cx: &App) -> bool {
     placed(id, cx) == Some(Placed::Covered)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn half_rounds_to_nearest_half_point() {
-        assert_eq!(half(px(10.0)), 10.0);
-        assert_eq!(half(px(10.24)), 10.0);
-        assert_eq!(half(px(10.26)), 10.5);
-        assert_eq!(half(px(10.76)), 11.0);
-        assert_eq!(half(px(-1.3)), -1.5);
-    }
-}

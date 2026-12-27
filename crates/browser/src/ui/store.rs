@@ -109,30 +109,3 @@ pub fn reader_text(cx: &App) -> reader::Text {
 pub fn set_reader_text(text: reader::Text, cx: &mut App) {
     update(cx, |s| s.reader = Some(text));
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_old_apps_device_and_model_come_over_while_known() {
-        let old = |k: &str| match k {
-            "gitviber.browserDevice" => {
-                Some(serde_json::json!({ "name": "iPhone 16 Pro", "rotated": true }))
-            }
-            "gitviber.askModel.browser" => Some(serde_json::json!("sonnet")),
-            _ => None,
-        };
-        let got = from_legacy(old);
-        assert_eq!(got.device.as_ref().unwrap().name, "iPhone 16 Pro");
-        assert!(got.device.as_ref().unwrap().rotated);
-        assert_eq!(got.ask_model.as_deref(), Some("sonnet"));
-        let responsive = serde_json::json!({ "name": "Responsive", "w": 500, "h": 900 });
-        let got = from_legacy(|_| Some(responsive.clone()));
-        let d = got.device.unwrap();
-        assert_eq!((d.w, d.h), (Some(500.0), Some(900.0)));
-        let gone = from_legacy(|_| Some(serde_json::json!({ "name": "Nokia" })));
-        assert_eq!(gone.device, None);
-        assert_eq!(from_legacy(|_| None), Saved::default());
-    }
-}

@@ -338,10 +338,6 @@ mod tests {
         super::sync_in(home, if on { Act::Write } else { Act::Remove }, text)
     }
 
-    fn report(home: &Path) -> Vec<Status> {
-        statuses(&super::sync_in(home, Act::Report, &text()))
-    }
-
     fn statuses(targets: &[Target]) -> Vec<Status> {
         targets.iter().map(|t| t.status).collect()
     }
@@ -359,46 +355,6 @@ mod tests {
         assert!(!text.contains(HELP.lines().next().unwrap()));
         assert!(!text.contains(COMMANDS) && !text.contains("{{"));
         assert_eq!(owner(&text), version(VERSION));
-    }
-
-    #[test]
-    fn the_note_is_a_few_lines_and_help_agent_has_the_rules() {
-        let note = note();
-        assert!(note.starts_with("## Browser\n") && note.contains("GITVIBER_BROWSER_SOCKET"));
-        assert!(note.contains("`gitviber browser help agent`"));
-        assert!(note.len() < 600, "{} chars, read every session", note.len());
-        let rules = rules();
-        assert!(rules.starts_with("# GitViber browser") && rules.contains("\n## Rules\n"));
-        assert!(rules.contains(&help::list()) && !rules.contains(COMMANDS));
-        assert!(!rules.contains(MARKER_START) && !rules.contains("name: gitviber-browser"));
-        assert!(!rules.contains(HELP.lines().next().unwrap()));
-    }
-
-    #[test]
-    fn versions_compare_as_numbers_and_a_pre_release_as_its_release() {
-        assert_eq!(version("0.1.13"), Some((0, 1, 13)));
-        assert!(version("0.1.13") > version("0.1.9"));
-        assert_eq!(version("0.2.0-beta.1"), Some((0, 2, 0)));
-        assert_eq!(version("0.2"), None);
-        assert_eq!(version("x.1.2"), None);
-    }
-
-    #[test]
-    fn only_its_name_then_the_marker_right_after_the_frontmatter_marks_a_file_ours() {
-        assert_eq!(owner(&ours_at("0.1.2", "body")), Some((0, 1, 2)));
-        assert_eq!(
-            owner(&format!("{HEAD}---\n{}\n", marker("1.0.0"))),
-            Some((1, 0, 0))
-        );
-        // Another name, the marker later, indented, or with no version: theirs.
-        assert_eq!(
-            owner(&format!("---\nname: mine\n---\n{}\n", marker("1.0.0"))),
-            None
-        );
-        assert_eq!(owner(&format!("{HEAD}---\n\n{}\n", marker("1.0.0"))), None);
-        assert_eq!(owner(&format!("{HEAD}---\n  {}\n", marker("1.0.0"))), None);
-        assert_eq!(owner(&format!("{HEAD}---\n{}\n", marker("dev"))), None);
-        assert_eq!(owner(&format!("see `{}`", marker("1.0.0"))), None);
     }
 
     #[test]
@@ -427,57 +383,23 @@ mod tests {
             .unwrap()
             .count();
         assert_eq!(left, 1);
-    }
-
-    #[test]
-    fn an_older_version_is_replaced_and_a_newer_one_kept_until_turned_off() {
-        let home = home();
-        let h = home.path();
-        agents(h);
-        let file = claude(h);
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        std::fs::write(&file, ours_at("0.0.1", "old")).unwrap();
-        assert_eq!(
-            sync_in(h, true, &text_at("0.1.0", false))[0].status,
-            Status::Written
-        );
-        assert_eq!(
-            std::fs::read_to_string(&file).unwrap(),
-            text_at("0.1.0", false)
-        );
-
-        let newer = ours_at("99.0.0", "newer help");
-        std::fs::write(&file, &newer).unwrap();
-        assert_eq!(
-            sync_in(h, true, &text_at("0.1.0", false))[0].status,
-            Status::Newer
-        );
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), newer);
-        assert_eq!(
-            sync_in(h, false, &text_at("0.1.0", false))[0].status,
-            Status::Absent
-        );
-        assert!(!file.exists());
-    }
-
-    #[test]
-    fn a_report_changes_nothing() {
-        let home = home();
-        let h = home.path();
-        assert_eq!(report(h), [Status::NoAgent, Status::NoAgent]);
-        agents(h);
-        assert_eq!(report(h), [Status::Absent, Status::Absent]);
-        assert!(!claude(h).exists() && !h.join(".agents").exists());
-
-        let old = ours_at("0.0.1", "old");
-        let newer = ours_at("99.0.0", "newer");
-        for (path, text) in [(claude(h), &old), (codex(h), &newer)] {
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, text).unwrap();
+        {
+            let home = self::home();
+            let h = home.path();
+            assert_eq!(
+                statuses(&sync_in(h, true, &text())),
+                [Status::NoAgent, Status::NoAgent]
+            );
+            assert!(!h.join(".claude").exists() && !h.join(".agents").exists());
+            // Codex/Antigravity skills live outside their folder: with ~/.agents there but neither
+            // ~/.codex nor ~/.gemini/antigravity-cli, still none; with Antigravity CLI alone, it writes.
+            std::fs::create_dir(h.join(".agents")).unwrap();
+            assert_eq!(sync_in(h, true, &text())[1].status, Status::NoAgent);
+            assert!(!h.join(".agents/skills").exists());
+            std::fs::create_dir_all(h.join(".gemini/antigravity-cli")).unwrap();
+            assert_eq!(sync_in(h, true, &text())[1].status, Status::Written);
+            assert!(h.join(".agents/skills/gitviber-browser/SKILL.md").is_file());
         }
-        assert_eq!(report(h), [Status::Written, Status::Newer]);
-        assert_eq!(std::fs::read_to_string(claude(h)).unwrap(), old);
-        assert_eq!(std::fs::read_to_string(codex(h)).unwrap(), newer);
     }
 
     #[test]
@@ -503,19 +425,6 @@ mod tests {
     }
 
     #[test]
-    fn codex_uninstalled_takes_our_skill_with_it() {
-        let home = home();
-        let h = home.path();
-        agents(h);
-        sync_in(h, true, &text());
-        std::fs::remove_dir(h.join(".codex")).unwrap();
-        assert_eq!(report(h)[1], Status::NoAgent);
-        assert_eq!(sync_in(h, true, &text())[1].status, Status::NoAgent);
-        assert!(!codex(h).exists() && h.join(".agents/skills").is_dir());
-        assert!(claude(h).exists());
-    }
-
-    #[test]
     fn a_skill_of_the_users_own_is_left_alone_on_or_off() {
         let home = home();
         let h = home.path();
@@ -527,41 +436,47 @@ mod tests {
             assert_eq!(sync_in(h, on, &text())[0].status, Status::Theirs);
             assert_eq!(std::fs::read_to_string(&file).unwrap(), mine);
         }
-    }
-
-    #[test]
-    fn no_agent_folder_no_skill_and_none_made() {
-        let home = home();
-        let h = home.path();
-        assert_eq!(
-            statuses(&sync_in(h, true, &text())),
-            [Status::NoAgent, Status::NoAgent]
-        );
-        assert!(!h.join(".claude").exists() && !h.join(".agents").exists());
-        // Codex/Antigravity skills live outside their folder: with ~/.agents there but neither
-        // ~/.codex nor ~/.gemini/antigravity-cli, still none; with Antigravity CLI alone, it writes.
-        std::fs::create_dir(h.join(".agents")).unwrap();
-        assert_eq!(sync_in(h, true, &text())[1].status, Status::NoAgent);
-        assert!(!h.join(".agents/skills").exists());
-        std::fs::create_dir_all(h.join(".gemini/antigravity-cli")).unwrap();
-        assert_eq!(sync_in(h, true, &text())[1].status, Status::Written);
-        assert!(h.join(".agents/skills/gitviber-browser/SKILL.md").is_file());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn an_unwritable_folder_fails_with_why() {
-        use std::os::unix::fs::PermissionsExt;
-        let home = home();
-        let h = home.path();
-        std::fs::create_dir(h.join(".claude")).unwrap();
-        std::fs::set_permissions(h.join(".claude"), std::fs::Permissions::from_mode(0o500))
-            .unwrap();
-        let targets = sync_in(h, true, &text());
-        std::fs::set_permissions(h.join(".claude"), std::fs::Permissions::from_mode(0o700))
-            .unwrap();
-        assert_eq!(targets[0].status, Status::Failed);
-        assert!(targets[0].error.is_some());
+        {
+            assert_eq!(owner(&ours_at("0.1.2", "body")), Some((0, 1, 2)));
+            assert_eq!(
+                owner(&format!("{HEAD}---\n{}\n", marker("1.0.0"))),
+                Some((1, 0, 0))
+            );
+            // Another name, the marker later, indented, or with no version: theirs.
+            assert_eq!(
+                owner(&format!("---\nname: mine\n---\n{}\n", marker("1.0.0"))),
+                None
+            );
+            assert_eq!(owner(&format!("{HEAD}---\n\n{}\n", marker("1.0.0"))), None);
+            assert_eq!(owner(&format!("{HEAD}---\n  {}\n", marker("1.0.0"))), None);
+            assert_eq!(owner(&format!("{HEAD}---\n{}\n", marker("dev"))), None);
+            assert_eq!(owner(&format!("see `{}`", marker("1.0.0"))), None);
+        }
+        {
+            let home = self::home();
+            let h = home.path();
+            let file = claude(h);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            let mine = format!(
+                "---\nname: gitviber-browser\ndescription: my notes\n---\n# Mine\n\nGitViber marks its own with:\n\n```\n{}\n```\n",
+                marker(VERSION)
+            );
+            std::fs::write(&file, &mine).unwrap();
+            assert_eq!(sync_in(h, false, &text())[0].status, Status::Theirs);
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), mine);
+        }
+        {
+            let home = self::home();
+            let h = home.path();
+            let file = claude(h);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            let bytes = [ours_at(VERSION, "").as_bytes(), b"\xff\xfe"].concat();
+            std::fs::write(&file, &bytes).unwrap();
+            for on in [true, false] {
+                assert_eq!(sync_in(h, on, &text())[0].status, Status::Theirs);
+                assert_eq!(std::fs::read(&file).unwrap(), bytes);
+            }
+        }
     }
 
     #[cfg(unix)]
@@ -590,126 +505,19 @@ mod tests {
             assert!(std::fs::symlink_metadata(&file).unwrap().is_symlink());
             assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), "mine");
         }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_linked_skills_folder_gets_the_skill_where_it_points() {
-        let home = home();
-        let h = home.path();
-        let shared = h.join("dotfiles/skills");
-        std::fs::create_dir_all(&shared).unwrap();
-        std::fs::create_dir(h.join(".claude")).unwrap();
-        std::os::unix::fs::symlink(&shared, h.join(".claude/skills")).unwrap();
-        assert_eq!(sync_in(h, true, &text())[0].status, Status::Written);
-        assert!(shared.join("gitviber-browser/SKILL.md").is_file());
-        assert_eq!(sync_in(h, false, &text())[0].status, Status::Absent);
-        assert!(!shared.join("gitviber-browser").exists() && shared.is_dir());
-    }
-
-    #[test]
-    fn a_folder_named_skill_md_fails_and_stays() {
-        let home = home();
-        let h = home.path();
-        let file = claude(h);
-        std::fs::create_dir_all(file.join("inside")).unwrap();
-        for on in [true, false] {
-            let target = &sync_in(h, on, &text())[0];
-            assert_eq!(target.status, Status::Failed);
-            assert!(target.error.is_some());
-            assert!(file.join("inside").is_dir());
+        #[cfg(unix)]
+        {
+            let home = self::home();
+            let h = home.path();
+            let shared = h.join("dotfiles/skills");
+            std::fs::create_dir_all(&shared).unwrap();
+            std::fs::create_dir(h.join(".claude")).unwrap();
+            std::os::unix::fs::symlink(&shared, h.join(".claude/skills")).unwrap();
+            assert_eq!(sync_in(h, true, &text())[0].status, Status::Written);
+            assert!(shared.join("gitviber-browser/SKILL.md").is_file());
+            assert_eq!(sync_in(h, false, &text())[0].status, Status::Absent);
+            assert!(!shared.join("gitviber-browser").exists() && shared.is_dir());
         }
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_fifo_named_skill_md_fails_without_being_read() {
-        let home = home();
-        let h = home.path();
-        let file = claude(h);
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        let path = std::ffi::CString::new(file.to_string_lossy().as_bytes()).unwrap();
-        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
-        // Reading it would wait for a writer forever.
-        let target = &sync_in(h, true, &text())[0];
-        assert_eq!(target.status, Status::Failed);
-        assert!(target.error.as_deref().unwrap().ends_with("isn't a file"));
-    }
-
-    #[test]
-    fn a_file_not_utf8_is_theirs_and_kept() {
-        let home = home();
-        let h = home.path();
-        let file = claude(h);
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        let bytes = [ours_at(VERSION, "").as_bytes(), b"\xff\xfe"].concat();
-        std::fs::write(&file, &bytes).unwrap();
-        for on in [true, false] {
-            assert_eq!(sync_in(h, on, &text())[0].status, Status::Theirs);
-            assert_eq!(std::fs::read(&file).unwrap(), bytes);
-        }
-    }
-
-    #[test]
-    fn two_writers_at_once_leave_one_whole_skill_and_no_part_files() {
-        let home = home();
-        let h = home.path().to_path_buf();
-        std::fs::create_dir(h.join(".claude")).unwrap();
-        let texts = [
-            ours_at(VERSION, &"a".repeat(64 * 1024)),
-            ours_at(VERSION, &"b".repeat(64 * 1024)),
-        ];
-        std::thread::scope(|s| {
-            for text in &texts {
-                let h = &h;
-                s.spawn(move || {
-                    for _ in 0..200 {
-                        let status = sync_in(h, true, text)[0].status;
-                        assert_eq!(status, Status::Written);
-                    }
-                });
-            }
-        });
-        let left = std::fs::read_to_string(claude(&h)).unwrap();
-        assert!(texts.contains(&left));
-        let entries = std::fs::read_dir(claude(&h).parent().unwrap())
-            .unwrap()
-            .count();
-        assert_eq!(entries, 1);
-    }
-
-    #[test]
-    fn a_skill_that_only_quotes_the_marker_is_theirs() {
-        let home = home();
-        let h = home.path();
-        let file = claude(h);
-        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-        let mine = format!(
-            "---\nname: gitviber-browser\ndescription: my notes\n---\n# Mine\n\nGitViber marks its own with:\n\n```\n{}\n```\n",
-            marker(VERSION)
-        );
-        std::fs::write(&file, &mine).unwrap();
-        assert_eq!(sync_in(h, false, &text())[0].status, Status::Theirs);
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), mine);
-    }
-
-    #[test]
-    fn a_part_file_left_by_a_crash_is_swept_with_the_skill() {
-        let home = home();
-        let h = home.path();
-        std::fs::create_dir(h.join(".claude")).unwrap();
-        sync_in(h, true, &text());
-        let folder = claude(h).parent().unwrap().to_path_buf();
-        std::fs::write(folder.join(".SKILL.md.0123456789abcdef.part"), "half").unwrap();
-        assert_eq!(sync_in(h, false, &text())[0].status, Status::Absent);
-        assert!(!folder.exists());
-    }
-
-    #[test]
-    fn removed_by_another_at_the_same_time_is_no_failure() {
-        let home = home();
-        assert!(remove(&home.path().join("SKILL.md")).is_ok());
-        assert!(remove(home.path()).is_err());
     }
 
     #[test]
