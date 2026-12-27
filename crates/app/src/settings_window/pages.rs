@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use gitviber_core::notifications::Permission;
 use gitviber_refs::names::thousands;
-use gitviber_terminal::{lift_contrast, theme_from as terminal_theme_from};
+use gitviber_terminal::{text_color, theme_from as terminal_theme_from};
 use gitviber_ui::actions::browser as browser_cmds;
 use gitviber_ui::backup::{Backup, Backups};
 use gitviber_ui::keymap::IS_MAC;
@@ -687,7 +687,7 @@ fn terminal_preview(cx: &App) -> AnyElement {
     let bold_w = gpui_kit::FontWeight(gitviber_terminal::terminal_bold_weight(
         t.fonts.terminal_weight.0,
     ));
-    let adj = |c: gpui_kit::Hsla| lift_contrast(c, term.background, term.minimum_contrast);
+    let adj = |c: gpui_kit::Hsla| text_color(c, term.background, &term);
     let fg = adj(term.foreground);
     let bold_blue = adj(if s.terminal_bold_is_bright {
         term.ansi[12]

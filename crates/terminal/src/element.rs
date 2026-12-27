@@ -238,8 +238,13 @@ impl Palette<'_> {
             let light = luminance(self.theme.background) > 0.5;
             let dim = cell.flags.contains(Flags::DIM);
             let picture = matches!(cell.c, '\u{2580}'..='\u{259f}' | '\u{e0b0}'..='\u{e0d7}');
-            if (light && !picture) || (!light && !dim) {
-                fg = lift_contrast(fg, bg, self.theme.minimum_contrast);
+            // Box drawing is a frame, not text: its faint greys stay faint.
+            if matches!(cell.c, '\u{2500}'..='\u{257f}') {
+                if light || !dim {
+                    fg = lift_contrast(fg, bg, self.theme.minimum_contrast);
+                }
+            } else if (light && !picture) || (!light && !dim) {
+                fg = text_color(fg, bg, self.theme);
             }
             if dim {
                 fg = fg.opacity(0.5);
@@ -263,6 +268,62 @@ fn luminance(c: Hsla) -> f32 {
 
 fn ratio(a: f32, b: f32) -> f32 {
     (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// Under this contrast nobody writing for a light terminal prints text.
+const FAINT_CONTRAST: f32 = 1.7;
+/// A color whose sRGB channels are closer together than this reads as a grey.
+const GREY_SPREAD: f32 = 0.22;
+
+/// A program's text color as drawn on `bg`: kept at the theme's minimum contrast. Where the light
+/// colors stand in for a dark palette, a grey that all but vanishes was picked for a dark
+/// terminal, so its lightness is mirrored first: white, the main text there, comes out darkest.
+pub fn text_color(mut fg: Hsla, bg: Hsla, theme: &TerminalTheme) -> Hsla {
+    if theme.stands_in {
+        fg = mirror_faint_grey(fg, bg);
+    }
+    lift_contrast(fg, bg, theme.minimum_contrast)
+}
+
+/// `fg` with its perceived lightness (CIE L*) turned to 100 - L*, if it is a grey too faint on
+/// `bg`; its tint stays.
+fn mirror_faint_grey(fg: Hsla, bg: Hsla) -> Hsla {
+    let c = fg.to_rgb();
+    let spread = c.r.max(c.g).max(c.b) - c.r.min(c.g).min(c.b);
+    if fg.a < 1. || spread >= GREY_SPREAD {
+        return fg;
+    }
+    let y = luminance(fg);
+    if ratio(y, luminance(bg)) >= FAINT_CONTRAST {
+        return fg;
+    }
+    let lightness = if y > 0.008856 {
+        116. * y.cbrt() - 16.
+    } else {
+        903.3 * y
+    };
+    let mirrored = 100. - lightness;
+    let to = if mirrored > 8. {
+        ((mirrored + 16.) / 116.).powi(3)
+    } else {
+        mirrored / 903.3
+    };
+    let encode = |v: f32| {
+        if v <= 0.0031308 {
+            12.92 * v
+        } else {
+            1.055 * v.powf(1. / 2.4) - 0.055
+        }
+    };
+    let shift = encode(to) - encode(y);
+    let moved = |v: f32| (v + shift).clamp(0., 1.);
+    Rgba {
+        r: moved(c.r),
+        g: moved(c.g),
+        b: moved(c.b),
+        a: c.a,
+    }
+    .into()
 }
 
 /// `fg` moved toward white or black by the smallest lightness shift that reaches `min` contrast.
@@ -1397,6 +1458,94 @@ mod tests {
             ..Cell::default()
         };
         assert_eq!(palette.cell(&cell, 0).0, theme.ansi[0].opacity(0.5));
+    }
+
+    #[test]
+    fn where_light_stands_in_a_faint_grey_has_its_lightness_mirrored() {
+        use crate::config::hex;
+        use alacritty_terminal::vte::ansi::Rgb;
+
+        let mut theme = TerminalTheme::light();
+        theme.minimum_contrast = 3.;
+        theme.stands_in = true;
+        let spec = |v: &str| {
+            let n = u32::from_str_radix(v.trim_start_matches('#'), 16).expect("hex");
+            Color::Spec(Rgb {
+                r: (n >> 16) as u8,
+                g: (n >> 8) as u8,
+                b: n as u8,
+            })
+        };
+        let shown = |theme: &TerminalTheme, cell: &Cell| {
+            let palette = Palette {
+                selected: None,
+                theme,
+                colors: Colors::default(),
+                bold_is_bright: false,
+            };
+            let rgba = palette.cell(cell, 0).0.to_rgb();
+            let byte = |v: f32| (v * 255.).round() as u8;
+            format!(
+                "#{:02x}{:02x}{:02x}",
+                byte(rgba.r),
+                byte(rgba.g),
+                byte(rgba.b)
+            )
+        };
+        let text = |fg: &str| Cell {
+            fg: spec(fg),
+            ..Cell::default()
+        };
+
+        // White, the main text, is the darkest; light grey next; a mid grey only gets the floor.
+        assert_eq!(shown(&theme, &text("#ffffff")), "#000000");
+        assert_eq!(shown(&theme, &text("#c8c8c8")), "#2f2f2f");
+        assert_eq!(shown(&theme, &text("#999999")), "#959595");
+        // A tinted near-white is still a grey, and keeps its tint.
+        assert_eq!(shown(&theme, &text("#cdd6f4")), "#1a2341");
+        // A color gets the floor only, however faint.
+        let yellow = lift_contrast(hex("#ffff00"), theme.background, 3.);
+        let palette = Palette {
+            selected: None,
+            theme: &theme,
+            colors: Colors::default(),
+            bold_is_bright: false,
+        };
+        assert_eq!(palette.cell(&text("#ffff00"), 0).0, yellow);
+        // The theme's near-black default text on a program's dark green line comes out light.
+        let on_green = Cell {
+            bg: spec("#022800"),
+            ..Cell::default()
+        };
+        assert_eq!(shown(&theme, &on_green), "#e0e0e2");
+        // Box drawing is a frame: the floor only.
+        let frame = Cell {
+            c: '\u{2502}',
+            ..text("#ffffff")
+        };
+        assert_eq!(shown(&theme, &frame), "#959595");
+        // Dim comes after.
+        let dim = Cell {
+            flags: Flags::DIM,
+            ..text("#ffffff")
+        };
+        let palette = Palette {
+            selected: None,
+            theme: &theme,
+            colors: Colors::default(),
+            bold_is_bright: false,
+        };
+        assert_eq!(shown(&theme, &dim), "#000000");
+        assert_eq!(palette.cell(&dim, 0).0.a, 0.5);
+
+        // A light terminal that stands in for nothing keeps the floor alone.
+        theme.stands_in = false;
+        assert_eq!(shown(&theme, &text("#ffffff")), "#959595");
+        // A dark one draws exactly what the program sent.
+        let theme = TerminalTheme::dark();
+        for fg in ["#ffffff", "#c8c8c8", "#999999", "#171718"] {
+            assert_eq!(shown(&theme, &text(fg)), fg);
+        }
     }
 
     #[test]
