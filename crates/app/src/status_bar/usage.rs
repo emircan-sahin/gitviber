@@ -329,8 +329,9 @@ impl Monitor {
         if self.task.is_some() {
             return;
         }
+        // The color stays with its number; the readings before the pause don't count towards
+        // the next one.
         self.recent.clear();
-        self.cpu_level = Level::Calm;
         self.task = Some(cx.spawn(async move |this, cx| {
             let mut meter = Meter::default();
             let mut read = 0u32;
@@ -1108,6 +1109,31 @@ mod tests {
             vcx.run_until_parked();
         }
         vcx.update(|_, cx| cx.assert_no_new_leaks(&snapshot));
+    }
+
+    /// A look away doesn't turn a busy CPU's number grey.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[gpui_kit::test]
+    fn a_red_cpu_is_still_red_when_the_window_comes_back(cx: &mut TestAppContext) {
+        gitviber_ui::test_support::config_dir("app-usage-red");
+        cx.update(gitviber_ui::init);
+        let window = open(std::env::temp_dir(), cx);
+        let mut vcx = VisualTestContext::from_window(window, cx);
+        vcx.update(|window, _| window.activate_window());
+        draw(&mut vcx);
+        pass(&mut vcx, 3);
+        vcx.deactivate_window();
+        pass(&mut vcx, 3);
+        for _ in 0..RISE {
+            vcx.update(|_, cx| take_for_test(97., cx));
+        }
+        let level = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| Monitor::shared(cx).read(cx).shown.as_ref().unwrap().cpu_level)
+        };
+        assert_eq!(level(&mut vcx), Level::Red);
+        vcx.update(|window, _| window.activate_window());
+        vcx.run_until_parked();
+        assert_eq!(level(&mut vcx), Level::Red);
     }
 
     /// Every process is walked only while the pointer is on the numbers: then the tooltip lists
