@@ -3103,6 +3103,46 @@ mod tests {
             }
         }
 
+        /// One divider follows the last recent project, one the free space; each inside the bar.
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[gpui_kit::test]
+        fn the_status_bars_groups_are_divided(cx: &mut TestAppContext) {
+            let project = setup("dividers", cx);
+            cx.update(|cx| {
+                UiState::update(cx, |s| s.add_recent_project("/w/other"));
+            });
+            let cx = &mut launch(Some(project), START, cx);
+            for (size, scale) in [
+                (START, 1.),
+                (MIN_SIZE, 1.),
+                (MIN_SIZE, 1.5),
+                ((700., 560.), 1.),
+            ] {
+                cx.update(|_, cx| Settings::update(cx, |s| s.ui_scale = scale));
+                resize(cx, size);
+                cx.update(|_, cx| crate::status_bar::take_for_test(50., cx));
+                draw(cx);
+                let at = |cx: &mut VisualTestContext, id| cx.debug_bounds(id).expect(id);
+                let tile = at(cx, "recent-project-0");
+                let line = at(cx, "status-divider-projects");
+                assert!(
+                    line.left() >= tile.right() && line.left() - tile.right() < px(12.),
+                    "{size:?} {scale}: {line:?} after {tile:?}"
+                );
+                let disk = at(cx, "status-disk");
+                let line = at(cx, "status-divider-tail");
+                assert!(
+                    line.left() >= disk.right() && line.left() - disk.right() < px(12.),
+                    "{size:?} {scale}: {line:?} after {disk:?}"
+                );
+                assert!(cx.debug_bounds("status-divider-usage").is_none());
+                assert!(
+                    at(cx, "status-end").right() <= px(size.0),
+                    "{size:?} {scale}"
+                );
+            }
+        }
+
         /// How often each counting panel was rendered.
         static RENDERED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 

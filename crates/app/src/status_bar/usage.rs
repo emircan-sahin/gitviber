@@ -184,7 +184,7 @@ struct Fit {
 /// `scale` is the setting itself: a scaled length is rounded to whole pixels, so dividing by one
 /// would take 1.5 for 2. A merge or rebase under way takes room of its own.
 fn fit(width: f32, scale: f32, operation: bool) -> Fit {
-    let room = width / scale - if operation { 160. } else { 0. };
+    let room = width / scale - if operation { 170. } else { 0. };
     Fit {
         words: room >= 900.,
         bar: room >= 820.,
@@ -782,20 +782,27 @@ impl Render for Item {
     }
 }
 
-/// The status bar's item for the window's project at `root`; None where nothing can be read.
+/// The status bar's item for the window's project at `root`, and whether it has anything to say
+/// yet; None where nothing can be read.
 pub(super) fn item(
     root: Option<PathBuf>,
     operation: bool,
     window: &mut Window,
     cx: &mut App,
-) -> Option<AnyElement> {
+) -> Option<(AnyElement, bool)> {
     SUPPORTED.then(|| {
         let item = window.use_keyed_state("status-usage", cx, Item::new);
         item.update(cx, |i, cx| {
             i.operation = operation;
             i.look_at(root, cx);
         });
-        item.into_any_element()
+        let filled = {
+            let item = item.read(cx);
+            let monitor = item.monitor.read(cx);
+            let disk = |root| monitor.disks.get(root)?.1.as_ref();
+            monitor.shown.is_some() || item.root.as_ref().and_then(disk).is_some()
+        };
+        (item.into_any_element(), filled)
     })
 }
 
@@ -1023,7 +1030,7 @@ mod tests {
     struct Host(PathBuf);
     impl Render for Host {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            div().children(item(Some(self.0.clone()), false, window, cx))
+            div().children(item(Some(self.0.clone()), false, window, cx).map(|i| i.0))
         }
     }
 

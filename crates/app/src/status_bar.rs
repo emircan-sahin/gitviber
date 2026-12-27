@@ -10,6 +10,7 @@ pub(crate) use usage::take_for_test;
 
 use gitviber_ui::ActiveAppTheme;
 use gitviber_ui::memory;
+use gitviber_ui::widgets::BarWords;
 use gitviber_ui::workspace::{BarSlot, PanelContext, Registry};
 use gpui_kit::{
     AnyElement, App, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Styled as _,
@@ -17,9 +18,28 @@ use gpui_kit::{
 };
 
 use crate::open_in_button::OpenInButton;
+use crate::top_bar::{divider, named};
 use crate::voice_overlay::VoiceOverlay;
 
 pub const STATUS_BAR_HEIGHT: f32 = 24.;
+
+/// One of the right side's groups: whether it shows anything, its name, and what's in it.
+type Group<T> = (bool, &'static str, Vec<T>);
+
+/// The groups side by side with a divider between those that show: none at an outer edge, none
+/// beside an empty group, never two together.
+fn separated<T>(groups: Vec<Group<T>>, divider: impl Fn(&'static str) -> T) -> Vec<T> {
+    let mut out = Vec::new();
+    let mut after = false;
+    for (shows, name, items) in groups {
+        if shows && after {
+            out.push(divider(name));
+        }
+        after |= shows;
+        out.extend(items);
+    }
+    out
+}
 
 fn item(id: &'static str, cx: &App) -> gpui_kit::Stateful<gpui_kit::Div> {
     let t = cx.app_theme();
@@ -85,14 +105,14 @@ pub fn status_bar(
         .into_iter()
         .filter_map(|i| (i.render)(ctx, window, cx))
         .collect();
-    left.push(recent);
+    left.extend(recent);
     let operation = operation(ctx, cx);
     let root = ctx
         .project
         .as_ref()
         .map(|p| p.read(cx).root().to_path_buf());
     let usage = usage::item(root, operation.is_some(), window, cx);
-    let right: Vec<AnyElement> = Registry::get(cx)
+    let language: Vec<AnyElement> = Registry::get(cx)
         .bar_items(BarSlot::StatusRight)
         .into_iter()
         .filter_map(|i| (i.render)(ctx, window, cx))
@@ -100,6 +120,60 @@ pub fn status_bar(
     let t = cx.app_theme().clone();
     // Open in is about a repo.
     let repo = ctx.project.is_some();
+    let mut tail: Vec<AnyElement> = crate::voice_overlay::status_bar_button(voice, cx)
+        .into_iter()
+        .collect();
+    if memory::readout_enabled() {
+        let footprint = memory::footprint()
+            .map(memory::format_bytes)
+            .unwrap_or_default();
+        let detail = memory::live_counts()
+            .iter()
+            .map(|(k, n)| format!("{k} {n}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        tail.push(
+            item("status-memory", cx)
+                .text_color(t.subtle)
+                .font_family(t.fonts.code.clone())
+                .child(format!("{footprint} · {} live", memory::live_total()))
+                .tooltip(move |window, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(detail.clone()).build(window, cx)
+                })
+                .into_any_element(),
+        );
+    }
+    if repo {
+        tail.push(open_in.clone().into_any_element());
+    }
+    let (usage, used) = usage.map_or((None, false), |(e, shows)| (Some(e), shows));
+    let groups = vec![
+        (
+            operation.is_some(),
+            "operation",
+            operation.into_iter().collect(),
+        ),
+        (used, "usage", usage.into_iter().collect()),
+        // Features' own (the open file's language).
+        (!language.is_empty(), "language", language),
+        (!tail.is_empty(), "tail", tail),
+    ];
+    let words = BarWords::of(window, cx);
+    // Named by the group each stands before.
+    let line = |before: &'static str| {
+        let id = match before {
+            "usage" => "status-divider-usage",
+            "language" => "status-divider-language",
+            "tail" => "status-divider-tail",
+            _ => "status-divider-operation",
+        };
+        named(id, divider(words, cx)).into_any_element()
+    };
+    // The one after the projects: only between them and something.
+    if !left.is_empty() && groups.iter().any(|g| g.0) {
+        left.push(named("status-divider-projects", divider(words, cx)).into_any_element());
+    }
+    let right = separated(groups, line);
     div()
         .flex()
         .flex_none()
@@ -127,38 +201,42 @@ pub fn status_bar(
         )
         .child(
             div()
+                .debug_selector(|| "status-end".into())
                 .flex()
                 .flex_none()
                 .items_center()
                 .h_full()
                 .gap_px()
                 .whitespace_nowrap()
-                .children(operation)
-                .children(usage)
-                // Features' own (the open file's language).
-                .children(right)
-                .children(crate::voice_overlay::status_bar_button(voice, cx))
-                .when(memory::readout_enabled(), |d| {
-                    let footprint = memory::footprint()
-                        .map(memory::format_bytes)
-                        .unwrap_or_default();
-                    let detail = memory::live_counts()
-                        .iter()
-                        .map(|(k, n)| format!("{k} {n}"))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    d.child(
-                        item("status-memory", cx)
-                            .text_color(t.subtle)
-                            .font_family(t.fonts.code.clone())
-                            .child(format!("{footprint} · {} live", memory::live_total()))
-                            .tooltip(move |window, cx| {
-                                gpui_kit::component::tooltip::Tooltip::new(detail.clone())
-                                    .build(window, cx)
-                            }),
-                    )
-                })
-                .when(repo, |d| d.child(open_in.clone())),
+                .children(right),
         )
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_divider_stands_only_between_groups_that_show() {
+        let joined = |shows: [bool; 4]| {
+            let groups = ["o", "u", "l", "t"]
+                .into_iter()
+                .zip(shows)
+                .map(|(name, shows)| {
+                    let items = if shows { vec![name] } else { Vec::new() };
+                    (shows, name, items)
+                })
+                .collect();
+            separated(groups, |_| "|").concat()
+        };
+        assert_eq!(joined([true; 4]), "o|u|l|t");
+        assert_eq!(joined([false, true, false, true]), "u|t");
+        assert_eq!(joined([false, true, false, false]), "u");
+        assert_eq!(joined([true, false, false, true]), "o|t");
+        assert_eq!(joined([false; 4]), "");
+        // Waiting on its first reading, the usage item is there with nothing to see.
+        let waiting = vec![(false, "u", vec!["_"]), (true, "t", vec!["t"])];
+        assert_eq!(separated(waiting, |_| "|").concat(), "_t");
+    }
 }

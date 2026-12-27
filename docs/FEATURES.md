@@ -683,7 +683,8 @@ worktree.
 - **Projects.** The top bar's project list has a filter, pins, folders you name, and last opened or
   your own drag order on top of them. Each project wears a color of its own on its tile, picked
   for it unless you choose one; drag a row onto a folder or header to move it, or right-click it.
-- **Status bar.** Recent projects on the left, a click away. On the right: a merge or rebase in
+- **Status bar.** Recent projects on the left, a click away. Thin lines set its groups apart. On the
+  right: a merge or rebase in
   progress, the whole computer's CPU and memory in percent, and the free space on the project's
   disk. The numbers are grey while fine. CPU turns amber at 80% and red at 90% (after a few readings,
   so a spike doesn't blink); memory at 90% and 95%, or when the system says it is short of it; disk

@@ -55,12 +55,13 @@ impl Bar<'_> {
     }
 }
 
-/// A button the tests find on screen by its id.
-fn named(id: &'static str, button: impl IntoElement) -> impl IntoElement {
+/// An element the tests find on screen by its id.
+pub(crate) fn named(id: &'static str, button: impl IntoElement) -> impl IntoElement {
     div().debug_selector(move || id.into()).child(button)
 }
 
-fn divider(words: BarWords, cx: &App) -> AnyElement {
+/// The line between two groups, in this bar and the status bar.
+pub(crate) fn divider(words: BarWords, cx: &App) -> AnyElement {
     div()
         .flex_none()
         .w(px(1.))
