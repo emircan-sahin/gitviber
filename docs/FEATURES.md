@@ -265,8 +265,9 @@ reading.
   Tap Left `⌘` inside GitViber on macOS (or press `⌥⌘V` / `Ctrl+Alt+V` on Linux) to open a
   non-focus-stealing bottom pill with live timer, waveform, and real-time preview, then insert
   sanitized text into the original terminal if it is still active. If you switch panes or windows,
-  or hide the terminal before the result arrives, use Copy to keep the transcript. Automatic
-  submission is off by default.
+  or hide the terminal before the result arrives, use Copy to keep the transcript. Dismiss that
+  by mistake and Undo brings it back for a few seconds, as it does a long recording you cancel.
+  Automatic submission is off by default.
 - The terminal has its own font, size, line height, cursor and scrollback in Settings. `⌘=` / `⌘−`
   in the terminal, a pinch or Ctrl+scroll over it size its text.
 - `⌘F` finds in the terminal and its scrollback, with match case, whole word and regex.

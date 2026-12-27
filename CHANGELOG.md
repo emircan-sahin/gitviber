@@ -11,6 +11,7 @@ on GitHub are its section below.
 - **Deleting an issue** from its tab, swapping sides in Compare and following a markdown link to a line of the same file no longer quit GitViber.
 - **Deleting a worktree** now names the files with typing you haven't saved, which would be out of reach without its folder. Clean up leaves such a worktree alone.
 - **A preview tab you typed in** now stays when you click another file, instead of being replaced.
+- **A dictation waiting to be copied** can be brought back with Undo after Escape or ✕ dismissed it.
 
 ## [0.1.40] - 2026-12-26
 
