@@ -63,7 +63,8 @@ its place: opening one moves nothing and a new one goes to the end. GitViber loo
 for a picture in the project, then shows its language. **Icon** in the menu picks an image or a
 website's icon instead, and **Automatic** goes back. An open
 folder is a card round its projects, and the open list heads the pinned projects **Pinned** and the
-ones in no folder **Projects**; drop a project on either to move it there.
+ones in no folder **Projects**; drop a project on either to move it there. Closed, a small pin stands
+over the pinned ones.
 
 ### Terminals
 

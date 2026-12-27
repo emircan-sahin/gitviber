@@ -58,7 +58,7 @@ enum RowId {
 #[derive(Clone, Debug, PartialEq)]
 enum Kind {
     /// Over the pinned projects, and over those in no folder. The open list names it; the column
-    /// has only the hairline over the latter.
+    /// has a pin over the former and a hairline over the latter.
     Heading(Section),
     Folder {
         id: u64,
@@ -711,6 +711,27 @@ impl ProjectRail {
                     Section::Projects => ("Projects", Place::Loose),
                 };
                 base.child(wash)
+                    // The pin, like the hairline below, gives way to the name as the list opens.
+                    .when(*section == Section::Pinned && shown < 1., |d| {
+                        d.child(
+                            div()
+                                .debug_selector(|| "rail-pin".into())
+                                .absolute()
+                                .left_0()
+                                .top_0()
+                                .h_full()
+                                .w(t.scaled(CELL))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .opacity(1. - shown)
+                                .child(
+                                    Icon::new(IconName::Pin)
+                                        .size(t.scaled(11.))
+                                        .text_color(t.subtle),
+                                ),
+                        )
+                    })
                     // The hairline gives way to the name as the list opens, so neither pops.
                     .when(*section == Section::Projects && shown < 1., |d| {
                         d.child(
