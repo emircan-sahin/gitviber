@@ -78,6 +78,7 @@ on GitHub are its section below.
 - **A dictation waiting to be copied** can be brought back with Undo after Escape or ✕ dismissed it.
 - **A setting that couldn't be written**, on a full disk say, is written by the next save instead of being forgotten.
 - **Notices** end above the status bar instead of covering it.
+- **The Changes heading** is no longer cut off by its buttons: when their words don't fit beside it, they become icons with their words on hover.
 - **One order for files.** Changes, a commit's and a comparison's files, a pull request's, a stash's, the all-files diff and Find in Files list them as the Explorer does: folders first, and `file-2` before `file-10`.
 - **A split terminal's unfocused panes** keep the background's color, in light themes no longer a heavy grey: only their text fades.
 - **"Committed · Undo" no longer stays until you close it.** Every notice with an Undo goes after 8 seconds, waiting while you point at it or the window is in the background; `⌘Z` and the top bar still undo.

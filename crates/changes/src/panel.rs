@@ -43,7 +43,7 @@ use gpui_kit::{
     AnyElement, AnyWindowHandle, App, AppContext as _, ClickEvent, Context, Entity, FocusHandle,
     Focusable, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, Modifiers,
     ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, UniformListScrollHandle, WeakEntity, Window, div,
+    Subscription, Task, TextRun, UniformListScrollHandle, WeakEntity, Window, div,
     prelude::FluentBuilder as _, px, uniform_list,
 };
 use std::cell::Cell;
@@ -2291,6 +2291,36 @@ fn row_button(
         })
 }
 
+/// A button of a section's line, before it's known whether its words fit.
+struct HeadButton {
+    button: Button,
+    label: String,
+    icon: Option<Lucide>,
+}
+
+impl HeadButton {
+    fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
+        self.button = self.button.on_click(f);
+        self
+    }
+
+    fn disabled(mut self, disabled: bool) -> Self {
+        self.button = self.button.disabled(disabled);
+        self
+    }
+
+    fn into_button(self, words: bool) -> Button {
+        match self.icon.filter(|_| !words) {
+            Some(icon) => self
+                .button
+                .icon(icon)
+                .accessibility_label(self.label.clone())
+                .tooltip(self.label),
+            None => self.button.label(self.label),
+        }
+    }
+}
+
 impl ChangesPanel {
     fn render_rows(
         &mut self,
@@ -2312,14 +2342,15 @@ impl ChangesPanel {
             .flatten();
         range
             .filter_map(|ix| {
-                self.rows
-                    .get(ix)
-                    .cloned()
-                    .map(|row| self.render_row(ix, row, &t, ws.as_ref(), cursor == Some(ix), cx))
+                self.rows.get(ix).cloned().map(|row| {
+                    let at_cursor = cursor == Some(ix);
+                    self.render_row(ix, row, &t, ws.as_ref(), at_cursor, window, cx)
+                })
             })
             .collect()
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_row(
         &self,
         ix: usize,
@@ -2327,6 +2358,7 @@ impl ChangesPanel {
         t: &AppTheme,
         ws: Option<&Entity<Workspace>>,
         at_cursor: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let row_key = self.keys[ix].clone();
@@ -2342,7 +2374,7 @@ impl ChangesPanel {
                 .group("row")
         };
         match row {
-            Row::Section(section, count) => self.section_row(ix, section, count, t, cx),
+            Row::Section(section, count) => self.section_row(ix, section, count, t, window, cx),
             Row::Note(text) => base()
                 .pl_6()
                 .text_color(t.subtle)
@@ -2493,32 +2525,27 @@ impl ChangesPanel {
         section: Section,
         count: usize,
         t: &AppTheme,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let collapsed = self.collapsed.contains(&section);
         let filtering = self.filtering(cx);
-        let mut buttons: Vec<Button> = vec![];
-        let narrow = self.narrow(t);
-        // In a narrow sidebar the ones with an icon keep it alone, their words on hover.
-        let small = |id: &str, label: String| {
-            let button = Button::new(SharedString::from(format!("{id}-{ix}")))
+        let mut buttons: Vec<HeadButton> = vec![];
+        let small = |id: &str, label: String| HeadButton {
+            icon: match id {
+                "open-all" | "open-all-staged" | "open-all-branch" => Some(Lucide::Files),
+                "discard-all" | "discard-picked" => Some(Lucide::RotateCcw),
+                "stage-all" | "stage-picked" => Some(Lucide::Plus),
+                "stage-viewed" => Some(Lucide::CheckCheck),
+                "unstage-all" | "unstage-picked" => Some(Lucide::Minus),
+                "resolve-picked" => Some(Lucide::Check),
+                _ => None,
+            },
+            button: Button::new(SharedString::from(format!("{id}-{ix}")))
                 .ghost()
                 .xsmall()
-                .px_1();
-            let icon = match id {
-                "open-all" | "open-all-staged" | "open-all-branch" => Some(Lucide::Files),
-                "discard-all" => Some(Lucide::RotateCcw),
-                "stage-all" => Some(Lucide::Plus),
-                "unstage-all" => Some(Lucide::Minus),
-                _ => None,
-            };
-            match icon.filter(|_| narrow) {
-                Some(icon) => button
-                    .icon(icon)
-                    .accessibility_label(label.clone())
-                    .tooltip(label),
-                None => button.label(label),
-            }
+                .px_1(),
+            label,
         };
         let shown = self.shown_lists(cx);
         let picked_of = |kind: Kind| -> Vec<Arc<FileChange>> {
@@ -2683,6 +2710,37 @@ impl ChangesPanel {
         } else {
             t.muted_foreground
         };
+        let title = section.title().to_uppercase();
+        // Every button says its words while the whole line fits with them; else the ones with an
+        // icon keep that alone, their words on hover.
+        let words = self.width <= px(0.) || {
+            let rem = window.rem_size();
+            let wide = |text: &str, size: f32, weight: gpui_kit::FontWeight| {
+                let mut font = gpui_kit::font(t.fonts.ui.clone());
+                font.weight = weight;
+                let run = TextRun {
+                    len: text.len(),
+                    font,
+                    color: t.foreground,
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                };
+                window
+                    .text_system()
+                    .shape_line(text.to_string().into(), rem * size, &[run], None)
+                    .width
+            };
+            let heading = wide(&title, 0.6875, gpui_kit::FontWeight::SEMIBOLD)
+                + wide(&count.to_string(), 0.6875, t.fonts.ui_weight);
+            // Each button: its words, a quarter rem either side, its border and the gap to the next.
+            let all = (buttons.iter())
+                .map(|b| wide(&b.label, 0.71875, t.fonts.ui_weight) + rem * 0.625 + px(2.))
+                .fold(px(0.), |sum, w| sum + w);
+            // With the row's padding, its chevron and the gaps around the spacer.
+            heading + all + rem * 2.375 <= self.width
+        };
+        let buttons = buttons.into_iter().map(|b| b.into_button(words));
         h_flex()
             .id(("changes-row", ix))
             .h(t.scaled(ROW))
@@ -2711,7 +2769,8 @@ impl ChangesPanel {
                     .truncate()
                     .text_color(tone)
                     .font_weight(gpui_kit::FontWeight::SEMIBOLD)
-                    .child(section.title().to_uppercase()),
+                    .debug_selector(move || format!("heading-{}", section.title()))
+                    .child(title),
             )
             .child(
                 div()
@@ -4803,6 +4862,30 @@ mod tests {
         assert_eq!(at(600., cx), (false, true));
         assert_eq!(at(220., cx), (true, false));
         assert_eq!(at(600., cx), (false, true));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[gpui_kit::test]
+    fn a_section_heading_stays_whole_beside_its_buttons(cx: &mut TestAppContext) {
+        let dir = repo("heading");
+        setup(cx);
+        let (_ws, _host, cx) = open(cx, &dir);
+        let heading = |width: f32, cx: &mut VisualTestContext| {
+            cx.simulate_resize(gpui_kit::size(px(width), px(800.)));
+            // The width is learnt in one frame and used in the next.
+            for _ in 0..2 {
+                cx.update(|window, _| window.refresh());
+                cx.run_until_parked();
+            }
+            cx.debug_bounds("heading-Changes")
+                .expect("drawn")
+                .size
+                .width
+        };
+        let whole = heading(900., cx);
+        for width in [240., 260., 280., 300., 340.] {
+            assert_eq!(heading(width, cx), whole, "at {width}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
