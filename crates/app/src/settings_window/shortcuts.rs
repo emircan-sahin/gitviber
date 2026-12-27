@@ -3,6 +3,8 @@
 //! new one in its place, + adds one; Esc cancels. Rebinds are kept in settings' `keybindings`
 //! (command id → chords, an empty list unbinds), only while they differ from the preset's.
 
+use std::time::Duration;
+
 use gitviber_ui::keymap::edit::{clash_note, recorded, with_binding};
 use gitviber_ui::keymap::{self, IS_MAC, Preset, SwitchNotice, bindings_for, format_chord};
 use gitviber_ui::widgets::Keycaps;
@@ -231,8 +233,8 @@ pub fn record(id: &str, index: usize, chord: &str, cx: &mut App) {
     set_keys(id, Some(recorded(&keys, index, chord)), cx);
 }
 
-/// For a user from before presets (`keymap::switch_notice`): where their keys went. It stays
-/// until a button or its close button, and comes back at the next launch until then.
+/// For a user from before presets (`keymap::switch_notice`): where their keys went. It goes by
+/// itself after `TOLD_FOR` and then doesn't come back.
 pub fn preset_toast(notice: SwitchNotice, cx: &mut App) {
     let open_settings =
         |_: &mut Window, cx: &mut App| super::open(Some(super::Section::Shortcuts), cx);
@@ -258,8 +260,15 @@ pub fn preset_toast(notice: SwitchNotice, cx: &mut App) {
         .title("Keyboard shortcuts")
         .action("Open Settings", open_settings),
     };
-    crate::help::toast(toast.on_close(|_, cx| keymap::notice_closed(cx)), cx);
+    crate::help::toast(
+        toast
+            .lasting(TOLD_FOR)
+            .on_close(|_, cx| keymap::notice_closed(cx)),
+        cx,
+    );
 }
+
+const TOLD_FOR: Duration = Duration::from_secs(20);
 
 /// Why a chord can't be recorded: macOS takes it before the app sees it.
 pub fn refusal(chord: &str) -> Option<String> {
@@ -425,6 +434,36 @@ pub fn page(w: &SettingsWindow, cx: &App) -> Page {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct Host;
+    impl gpui_kit::Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut gpui_kit::Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+
+    /// The word about the keys goes by itself, buttons and all, and isn't told again.
+    #[gpui_kit::test]
+    fn the_shortcuts_notice_goes_by_itself_for_good(cx: &mut gpui_kit::TestAppContext) {
+        use gpui_kit::AppContext as _;
+        use gpui_kit::component::WindowExt as _;
+        gitviber_ui::test_support::config_dir("shortcuts-notice");
+        cx.update(gitviber_ui::init);
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let host = cx.new(|_| Host);
+            gpui_kit::base::Root::new(gpui_kit::AnyView::from(host), window, cx)
+        });
+        cx.update(|window, _| window.activate_window());
+        cx.update(|_, cx| preset_toast(SwitchNotice::Moved, cx));
+        cx.run_until_parked();
+        assert_eq!(cx.update(|window, cx| window.notifications(cx).len()), 1);
+        for _ in 0..30 {
+            cx.background_executor.advance_clock(Duration::from_secs(1));
+            cx.run_until_parked();
+        }
+        assert_eq!(cx.update(|window, cx| window.notifications(cx).len()), 0);
+        assert!(cx.update(|_, cx| gitviber_ui::UiState::get(cx).keymap_preset_told));
+    }
 
     #[test]
     fn categories_start_with_general_and_list_each_once() {

@@ -5,9 +5,10 @@
 //! while the pointer is on it or the window is in the background. An error stays until closed,
 //! and so does a toast whose button is the only way forward (Sign in, Locate…, Retry). One whose
 //! buttons are all optional goes like any success: Undo (`Toast::undo`) is a second chance, Show
-//! Logs (`Toast::extra`) a way to learn more.
+//! Logs (`Toast::extra`) a way to learn more. Every one has a close button in sight.
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui_kit::base::text::{TextView, TextViewStyle};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -43,6 +44,8 @@ pub struct Toast {
     pub closed: Option<ToastClosed>,
     /// How many of its buttons are optional (Undo, an extra): with only those, it goes by itself.
     pub optional: usize,
+    /// Goes by itself after this long, whatever its buttons.
+    pub lasting: Option<Duration>,
 }
 
 /// `Toast::on_close`'s hook.
@@ -84,6 +87,7 @@ impl Toast {
             detail: None,
             closed: None,
             optional: 0,
+            lasting: None,
         }
     }
     pub fn info(message: impl Into<SharedString>) -> Self {
@@ -106,6 +110,13 @@ impl Toast {
     /// Text shown folded under Details: a hook's output, git's own words under an explanation.
     pub fn detail(mut self, detail: impl Into<SharedString>) -> Self {
         self.detail = Some(detail.into()).filter(|d| !d.is_empty());
+        self
+    }
+
+    /// Goes by itself after `time`, whatever its buttons: for a word that needs longer than
+    /// most and no answer.
+    pub fn lasting(mut self, time: Duration) -> Self {
+        self.lasting = Some(time);
         self
     }
 
@@ -163,7 +174,7 @@ impl Toast {
     /// nor one with a button that's the way forward.
     pub fn autohides(&self) -> bool {
         let buttons = usize::from(self.action.is_some()) + self.more.len();
-        self.kind != ToastKind::Error && buttons == self.optional
+        self.lasting.is_some() || (self.kind != ToastKind::Error && buttons == self.optional)
     }
 
     /// Shows it in `window` now.
@@ -202,6 +213,10 @@ impl Toast {
         };
         // After `action`, which keeps any toast with a button up.
         let note = note.autohide(autohide);
+        let note = match self.lasting {
+            Some(time) => note.hide_after(time),
+            None => note,
+        };
         let (more, detail) = (self.more, self.detail);
         let note = if more.is_empty() && detail.is_none() {
             note

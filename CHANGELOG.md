@@ -29,6 +29,7 @@ on GitHub are its section below.
 
 ### Fixed
 
+- **Notices** always show their close button. The one about the new keyboard shortcuts goes by itself after 20 seconds and doesn't come back.
 - **Naming a project folder** replaces "New Folder" as you type, and Escape unmakes a folder just created.
 - **Right-click menus in the worktree, branch and project lists** work all over: an item past the list's edge no longer closes the list without running.
 - **Settings** survive updates: a terminal font, size or theme you chose is no longer reset, and changing one setting no longer rewrites others. A data file that can't be read is set aside instead of being overwritten.
