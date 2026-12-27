@@ -47,6 +47,10 @@ pub fn init(cx: &mut App) {
         }),
     );
     register_opener(cx, "vault", open_selection);
+    gitviber_ui::kept_edits::register_holds(
+        cx,
+        |_, selection, cx| matches!(selection, Selection::Vault { vault, path } if edits::get(vault, path, cx).is_some()),
+    );
 }
 
 /// Shows the vault's tree: the Explorer shown, its vault section opened and focused. False when Obsidian lists no vault to show (or is turned off).

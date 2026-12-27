@@ -3270,6 +3270,44 @@ mod tests {
             assert!(shown(0));
         }
 
+        /// A restored tab that wasn't opened yet shows its dot: typing is kept for it.
+        #[gpui_kit::test]
+        fn a_restored_tab_shows_that_typing_is_kept_for_it(cx: &mut TestAppContext) {
+            let project = setup("kept-dot", cx);
+            let root = project.to_string_lossy().into_owned();
+            let edits =
+                serde_json::json!({ root.as_str(): { "a.txt": { "text": "mine", "base": 1 } } });
+            let config = gitviber_ui::store::config_dir();
+            std::fs::create_dir_all(&config).unwrap();
+            std::fs::write(config.join("file-edits.json"), edits.to_string()).unwrap();
+            let tab = |key: &str, sel: serde_json::Value| {
+                serde_json::from_value(
+                    serde_json::json!({ "key": key, "sel": sel, "preview": false }),
+                )
+                .unwrap()
+            };
+            // The note's tab is the one in front: nothing here builds it, nor the file's.
+            let file = serde_json::json!({ "kind": "file", "path": "a.txt" });
+            let note = serde_json::json!({ "kind": "vault", "vault": "/v", "path": "n.md" });
+            cx.update(|cx| {
+                gitviber_files::init(cx);
+                UiState::update(cx, |s| {
+                    let snapshot = gitviber_ui::state::WorkspaceSnapshot {
+                        tabs: vec![tab("file", file), tab("note", note)],
+                        active: Some("note".into()),
+                        ..Default::default()
+                    };
+                    s.save_workspace(&root, snapshot);
+                });
+            });
+            let cx = &mut launch(Some(project), START, cx);
+            draw(cx);
+            assert!(
+                cx.debug_bounds("tab-unsaved-dot").is_some(),
+                "the dot of the tab not opened yet"
+            );
+        }
+
         /// A notice ends above the status bar, at any interface scale.
         #[gpui_kit::test]
         fn notices_end_above_the_status_bar(cx: &mut TestAppContext) {

@@ -35,6 +35,13 @@ use gpui_kit::{App, AppContext as _};
 pub fn init(cx: &mut App) {
     store::import_legacy(cx);
     gitviber_ui::kept_edits::register(cx, store::KEPT);
+    gitviber_ui::kept_edits::register_holds(cx, |root, selection, cx| {
+        // A file's tab has the file view's own typing.
+        !matches!(selection, gitviber_ui::workspace::Selection::File { .. })
+            && selection
+                .edit_path()
+                .is_some_and(|path| store::edit(root, &path, cx).is_some())
+    });
     gitviber_diff::init_local(cx);
     panel::bind_keys(cx);
     sync::install(cx);
