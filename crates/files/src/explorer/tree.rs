@@ -256,17 +256,61 @@ fn same(shown: &[Node], listed: &[Node]) -> bool {
 /// The filter shows this many entries at most: the tree draws every row it has.
 pub const MAX_MATCHES: usize = 1000;
 
+/// The type a file's type button stands for: its ending in lower case, endings of one kind as
+/// one. None: no ending (`Makefile`, `.gitignore`).
+pub fn file_type(path: &str) -> Option<String> {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let (stem, end) = name.rsplit_once('.')?;
+    if stem.is_empty() || end.is_empty() {
+        return None;
+    }
+    Some(match end.to_lowercase().as_str() {
+        "md" | "markdown" | "mdx" => "md".into(),
+        "jpg" | "jpeg" => "jpg".into(),
+        "yml" | "yaml" => "yml".into(),
+        "ts" | "tsx" => "ts".into(),
+        "js" | "jsx" | "mjs" | "cjs" => "js".into(),
+        other => other.into(),
+    })
+}
+
+/// How many of the files have each type, the most frequent first, then by name.
+pub fn type_counts(listed: &[Node]) -> Vec<(String, usize)> {
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for node in listed.iter().filter(|n| !n.is_dir) {
+        if let Some(kind) = file_type(&node.path) {
+            *counts.entry(kind).or_default() += 1;
+        }
+    }
+    let mut counts: Vec<(String, usize)> = counts.into_iter().collect();
+    counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| natural_cmp(&a.0, &b.0)));
+    counts
+}
+
 /// What the filter shows: the entries whose path holds `needle` (any case) and the folders down
 /// to them, all open, in the tree's order; how many matched (up to MAX_MATCHES), and whether there
-/// were more.
-pub fn matching_rows(listed: &[Node], needle: &str) -> (Vec<Row>, usize, bool) {
+/// were more. A needle like `.md` or `*.md` is a file's ending, exactly. With `types`, only files
+/// of one of them.
+pub fn matching_rows(listed: &[Node], needle: &str, types: &[String]) -> (Vec<Row>, usize, bool) {
     let needle = needle.to_lowercase();
+    let ending = Some(needle.strip_prefix('*').unwrap_or(&needle))
+        .filter(|e| e.len() > 1 && e.starts_with('.') && !e.contains(['/', '*']));
     let mut children: HashMap<SharedString, Vec<Node>> = HashMap::new();
     let mut folders: HashSet<SharedString> = HashSet::new();
     let mut found = 0;
     let mut capped = false;
     for node in listed {
-        if !node.path.to_lowercase().contains(&needle) {
+        if !types.is_empty()
+            && (node.is_dir || file_type(&node.path).is_none_or(|k| !types.contains(&k)))
+        {
+            continue;
+        }
+        let path = node.path.to_lowercase();
+        let fits = match ending {
+            Some(end) => !node.is_dir && path.ends_with(end),
+            None => path.contains(&needle),
+        };
+        if !fits {
             continue;
         }
         found += 1;
@@ -484,7 +528,7 @@ mod tests {
             node("docs/main.md", false),
             node("README.md", false),
         ];
-        let (rows, found, capped) = matching_rows(&listed, "MAIN");
+        let (rows, found, capped) = matching_rows(&listed, "MAIN", &[]);
         let paths: Vec<(&str, usize)> = rows
             .iter()
             .map(|r| (r.node.path.as_ref(), r.depth))
@@ -502,11 +546,97 @@ mod tests {
         let many: Vec<Node> = (0..MAX_MATCHES + 5)
             .map(|i| node(&format!("f{i}.txt"), false))
             .collect();
-        let (rows, found, capped) = matching_rows(&many, "f");
+        let (rows, found, capped) = matching_rows(&many, "f", &[]);
         assert_eq!(
             (rows.len(), found, capped),
             (MAX_MATCHES, MAX_MATCHES, true)
         );
+    }
+
+    fn files(paths: &[&str]) -> Vec<Node> {
+        paths.iter().map(|p| node(p, false)).collect()
+    }
+
+    fn shown(listed: &[Node], needle: &str, types: &[&str]) -> Vec<String> {
+        let types: Vec<String> = types.iter().map(|t| t.to_string()).collect();
+        let (rows, _, _) = matching_rows(listed, needle, &types);
+        rows.iter().map(|r| r.node.path.to_string()).collect()
+    }
+
+    #[test]
+    fn endings_of_one_kind_are_one_type() {
+        let mut listed = files(&[
+            "a.md",
+            "b.MARKDOWN",
+            "c.mdx",
+            "d.ts",
+            "e.tsx",
+            "f.mjs",
+            "g.yaml",
+            "h.jpeg",
+            "i.rs",
+            ".gitignore",
+            "Makefile",
+            "v1.2/notes",
+        ]);
+        listed.push(node("out.app", true));
+        let counts = type_counts(&listed);
+        let counts: Vec<(&str, usize)> = counts.iter().map(|(t, n)| (t.as_str(), *n)).collect();
+        assert_eq!(
+            counts,
+            [
+                ("md", 3),
+                ("ts", 2),
+                ("jpg", 1),
+                ("js", 1),
+                ("rs", 1),
+                ("yml", 1)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_dotted_needle_is_the_ending_exactly() {
+        let listed = files(&["a.md", "b.mdx", "c.md.bak", "docs.md/d.txt"]);
+        assert_eq!(shown(&listed, ".MD", &[]), ["a.md"]);
+        assert_eq!(shown(&listed, "*.md", &[]), ["a.md"]);
+        // Anything else matches anywhere in the path, as before.
+        assert_eq!(
+            shown(&listed, "md", &[]),
+            ["docs.md", "docs.md/d.txt", "a.md", "b.mdx", "c.md.bak"]
+        );
+        assert_eq!(shown(&listed, ".md/", &[]), ["docs.md", "docs.md/d.txt"]);
+    }
+
+    #[test]
+    fn types_and_text_both_fit_and_empty_folders_go() {
+        let mut listed = files(&[
+            "docs/guide.md",
+            "docs/logo.png",
+            "src/guide.rs",
+            "notes.mdx",
+        ]);
+        listed.push(node("guide.md.d", true));
+        assert_eq!(
+            shown(&listed, "", &["md"]),
+            ["docs", "docs/guide.md", "notes.mdx"]
+        );
+        assert_eq!(shown(&listed, "guide", &["md"]), ["docs", "docs/guide.md"]);
+        assert_eq!(
+            shown(&listed, "", &["md", "png"]),
+            ["docs", "docs/guide.md", "docs/logo.png", "notes.mdx"]
+        );
+        assert!(shown(&listed, "logo", &["md"]).is_empty());
+        let many = files(
+            &(0..MAX_MATCHES + 5)
+                .map(|i| format!("f{i}.md"))
+                .collect::<Vec<_>>()
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+        );
+        let (_, found, capped) = matching_rows(&many, "", &["md".to_string()]);
+        assert_eq!((found, capped), (MAX_MATCHES, true));
     }
 
     #[test]

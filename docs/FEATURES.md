@@ -545,6 +545,13 @@ writes a skill for them while agent control is on:
 
 ### The file explorer
 
+- **Filter** (the button at the panel's top right, or `⌘F` there) matches paths as you type; `.md` or `*.md`
+  is that ending exactly. Under the box are the project's six most common file types that fit, with
+  counts, and the rest under More: click one or several to see only those files, in their folders.
+  Endings of one kind are one button (`md`/`markdown`/`mdx`, `jpg`/`jpeg`, `yml`/`yaml`, `ts`/`tsx`,
+  `js`/`jsx`/`mjs`/`cjs`). The types stay on for that project, through restarts, until **Show all**.
+  By keys: `Tab` from the box, `←` `→` between types, `Space` to toggle; `Esc` clears the text, then the
+  types, then closes. Ignored files count; what is inside an ignored folder is not listed.
 - Change bars in the gutter, quick open (`⌘P`), and rename, create and delete from the right-click menu.
   Changing only a name's letter case reaches git too, as a rename to commit.
 - Open in (`⇧⌘O`) opens the project, or a file at its line, in an editor or terminal you have. On macOS it

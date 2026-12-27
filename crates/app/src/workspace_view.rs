@@ -884,6 +884,9 @@ impl WorkspaceView {
                     .track_scroll(&self.header_tabs[at])
                     .children(tabs),
             )
+            .when(active == Some(gitviber_files::explorer::PANEL_ID), |d| {
+                d.children(self.filter_button(cx))
+            })
             .when(!is_left, |d| {
                 d.child(
                     gpui_kit::component::button::Button::new(("hide-slot", slot as usize))
@@ -899,17 +902,39 @@ impl WorkspaceView {
             .into_any_element()
     }
 
-    /// The explorer's Filter (⌘F in the tree) and Collapse folders, over the tree's top right
-    /// while the pointer is over the panel: in the header they squeezed its tabs.
+    /// The explorer's Filter (⌘F in the tree), in the header so it's always in sight, marked
+    /// while the tree is filtered.
+    fn filter_button(&self, cx: &App) -> Option<AnyElement> {
+        use gitviber_files::explorer::{ExplorerPanel, PANEL_ID};
+        use gitviber_ui::widgets::Toggle as _;
+        use gpui_kit::component::button::Button;
+        let explorer = self.workspace.read(cx).built_panel(PANEL_ID)?;
+        let explorer = explorer.view().downcast::<ExplorerPanel>().ok()?;
+        let on = explorer.read(cx).filtering();
+        let find = gitviber_ui::widgets::command_kbd("editor.find", cx);
+        let button = Button::new("explorer-filter")
+            .ghost()
+            .xsmall()
+            .icon(gpui_kit::assets::IconName::ListFilter)
+            .tooltip("Filter files")
+            .tooltip_key_binding(find)
+            .toggle(on, cx)
+            .on_click(move |_, window, cx| {
+                explorer.update(cx, |e, cx| e.toggle_filter(window, cx))
+            });
+        Some(button.into_any_element())
+    }
+
+    /// The explorer's Collapse folders, over the tree's top right while the pointer is over the
+    /// panel: in the header it squeezed the tabs.
     fn explorer_buttons(&self, cx: &App) -> AnyElement {
         use gitviber_files::explorer::{ExplorerPanel, PANEL_ID};
         use gpui_kit::component::button::Button;
-        let (filter_ws, collapse_ws) = (self.workspace.downgrade(), self.workspace.downgrade());
+        let collapse_ws = self.workspace.downgrade();
         let panel = |ws: &WeakEntity<Workspace>, cx: &App| {
             ws.upgrade()
                 .and_then(|ws| ws.read(cx).built_panel(PANEL_ID).cloned())
         };
-        let find = gitviber_ui::widgets::command_kbd("editor.find", cx);
         let t = cx.app_theme();
         div()
             .absolute()
@@ -930,20 +955,6 @@ impl WorkspaceView {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                Button::new("explorer-filter")
-                    .ghost()
-                    .xsmall()
-                    .icon(gpui_kit::assets::IconName::Search)
-                    .tooltip("Filter files")
-                    .tooltip_key_binding(find)
-                    .on_click(move |_, window, cx| {
-                        if let Some(f) = panel(&filter_ws, cx).and_then(|p| p.focus_handle(cx)) {
-                            f.focus(window, cx);
-                            f.dispatch_action(&editor::Find, window, cx);
-                        }
-                    }),
-            )
             .child(
                 Button::new("explorer-collapse")
                     .ghost()
