@@ -1,0 +1,105 @@
+{
+  "codeFont": "Geist Mono",
+  "customCodeFont": "Fira Code",
+  "codeFontSize": 16.0,
+  "readingFontOffset": 1.5,
+  "readingFont": "Custom",
+  "customReadingFont": "Inter",
+  "codeFontWeight": 600,
+  "lineHeight": 1.8,
+  "appearance": "dark",
+  "darkTheme": "nord",
+  "lightTheme": "catppuccin-latte",
+  "windowOpacity": 80.0,
+  "backgroundBlur": 10.0,
+  "terminalGlass": true,
+  "uiFont": "Geist",
+  "customUiFont": "Inter",
+  "uiFontWeight": 400,
+  "syntaxTheme": "vesper",
+  "lightSyntaxTheme": "one-light",
+  "sideBySide": true,
+  "hideUnchanged": false,
+  "ignoreWhitespace": true,
+  "whitespaceMode": "all",
+  "wordWrap": true,
+  "ligatures": true,
+  "uiScale": 1.2,
+  "optionAsMeta": "both",
+  "shellIntegration": false,
+  "resumeAgents": "off",
+  "askBeforeQuit": false,
+  "terminalInactiveDim": 35,
+  "terminalFont": "Geist Mono",
+  "customTerminalFont": "Iosevka",
+  "terminalFontSize": 17.0,
+  "terminalLineHeight": 1.3,
+  "terminalCursor": "underline",
+  "terminalCursorBlink": false,
+  "terminalScrollback": 50000,
+  "terminalScreenReader": true,
+  "markdownPreview": false,
+  "obsidian": false,
+  "hiddenVaults": [
+    "/vaults/a"
+  ],
+  "browserLiveHidden": 3,
+  "browserParkAfterMin": 30,
+  "browserAgentDrawn": 16,
+  "browserReloadOnAgentDone": true,
+  "browserConsole": false,
+  "browserAgentControl": true,
+  "browserShowAgentTabs": false,
+  "browserMuteAgentTabs": false,
+  "browserAgentSkill": false,
+  "svgPreview": true,
+  "imageCompare": "onion",
+  "blame": true,
+  "shortcutOverlay": false,
+  "keymapPreset": "classic",
+  "keybindings": {
+    "git.push": [
+      "cmd+u"
+    ]
+  },
+  "signOffRepos": [
+    "/repo"
+  ],
+  "backgroundFetch": 15,
+  "notify": true,
+  "notifyAgentDone": false,
+  "notifyAgentWaiting": false,
+  "notifyTerminal": false,
+  "notifyLongCommand": true,
+  "longCommandSeconds": 60,
+  "notifyGit": false,
+  "autoUpdate": false,
+  "cloneParent": "/clones",
+  "worktreeRoot": "/worktrees",
+  "suggestEnabled": false,
+  "suggestCommand": "codex exec",
+  "suggestModels": {
+    "claude": "opus"
+  },
+  "suggestEfforts": {
+    "claude": "high"
+  },
+  "reviewCommand": "codex exec",
+  "reviewModels": {
+    "codex": "gpt-6-luna"
+  },
+  "reviewEfforts": {
+    "codex": "high"
+  },
+  "reviewLanguage": "Turkish",
+  "openInApp": "mine",
+  "openInCustom": [
+    {
+      "id": "mine",
+      "name": "Mine",
+      "command": "open {path}"
+    }
+  ],
+  "openInHideBuiltins": true,
+  "sidebarProjects": true
+}

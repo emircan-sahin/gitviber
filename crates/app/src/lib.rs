@@ -69,6 +69,9 @@ pub fn init(cx: &mut App) {
     gitviber_core::api::app::set_build_commit(env!("GITVIBER_COMMIT"));
     // On the first launch the old app's data goes into the files the stores load from here on.
     gitviber_ui::legacy::import_once();
+    // A new version's first write comes after a copy of what was there.
+    let backups = gitviber_ui::backup::on_launch(env!("CARGO_PKG_VERSION"));
+    cx.set_global(backups);
     gitviber_ui::init(cx);
     let core = gitviber_ui::start_core(cx);
     // After core's own panic hook, which it wraps; a snapshot isn't a session to warn about.

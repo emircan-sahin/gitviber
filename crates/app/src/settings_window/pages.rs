@@ -1,13 +1,17 @@
 //! The sections that set what the app looks like and how its views and terminals behave:
 //! Appearance, Editor, Diff, Terminal, Open In, Notifications, Obsidian, Browser and Updates.
 
+use std::path::PathBuf;
+
 use gitviber_core::notifications::Permission;
 use gitviber_refs::names::thousands;
 use gitviber_terminal::{lift_contrast, theme_from as terminal_theme_from};
 use gitviber_ui::actions::browser as browser_cmds;
+use gitviber_ui::backup::{Backup, Backups};
 use gitviber_ui::keymap::IS_MAC;
 use gitviber_ui::settings::*;
 use gitviber_ui::theme::{ThemeId, appearance_floor};
+use gitviber_ui::workspace::Toast;
 use gitviber_ui::{ActiveAppTheme, Settings};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::input::Rope;
@@ -643,6 +647,19 @@ pub fn diff() -> Page {
     ]))
 }
 
+fn restore_terminal_defaults(cx: &mut App) {
+    let before = Settings::get(cx).clone();
+    Settings::update(cx, Settings::reset_terminal_appearance);
+    if *Settings::get(cx) == before {
+        return;
+    }
+    let toast = Toast::success("Restored the terminal's default look.").undo(move |_, cx| {
+        // The look alone: what else changed since stays.
+        Settings::update(cx, |s| s.take_terminal_appearance(&before))
+    });
+    crate::help::toast(toast, cx);
+}
+
 fn terminal_preview(cx: &App) -> AnyElement {
     let t = cx.app_theme();
     let s = Settings::get(cx);
@@ -901,7 +918,7 @@ pub fn terminal(cx: &App) -> Page {
             "Terminal defaults",
             "JetBrains Mono 14 Light, Gruber Darker, a blinking bar and smooth trackpad scrolling.",
             "Restore defaults",
-            |_, cx| Settings::update(cx, Settings::reset_terminal_appearance),
+            |_, cx| restore_terminal_defaults(cx),
         )),
         Group::new().title("Font").items(font),
         Group::new().title("Colors").items(colors),
@@ -1406,7 +1423,7 @@ pub fn updates(cx: &App) -> Page {
     let available = crate::updates::available(cx);
     let enabled = crate::updates::enabled(cx);
     let checking = crate::updates::checking(cx);
-    Page::new().group(
+    let mut groups = vec![
         Group::new().items([
             switch(
                 "Check for updates automatically",
@@ -1438,7 +1455,62 @@ pub fn updates(cx: &App) -> Page {
             )
             .description(status),
         ]),
-    )
+    ];
+    if let Some(backups) = cx.try_global::<Backups>().filter(|b| !b.0.is_empty()) {
+        groups.push(
+            Group::new().title("Settings from before an update").items(
+                backups
+                    .0
+                    .iter()
+                    .enumerate()
+                    .map(|(ix, b)| backup_row(ix, b)),
+            ),
+        );
+    }
+    Page::new().groups(groups)
+}
+
+/// One backup, with a button that puts its settings back.
+fn backup_row(ix: usize, backup: &Backup) -> Row {
+    let (dir, version) = (backup.dir.clone(), backup.version.clone());
+    Row::new(format!("Before {version}"), move |_, _, _| {
+        let (dir, version) = (dir.clone(), version.clone());
+        Button::new(("restore-backup", ix))
+            .small()
+            .outline()
+            .label("Restore")
+            .on_click(move |_, _, cx| restore_backup(dir.clone(), version.clone(), cx))
+            .into_any_element()
+    })
+    .description(gitviber_ui::widgets::full_date(backup.at as i64))
+    .keywords([
+        "restore settings",
+        "backup",
+        "undo update",
+        "reset after update",
+    ])
+}
+
+fn restore_backup(dir: PathBuf, version: String, cx: &mut App) {
+    let read =
+        cx.background_spawn(async move { std::fs::read_to_string(dir.join("settings.json")) });
+    cx.spawn(async move |cx| {
+        let text = read.await.map_err(|e| e.to_string());
+        cx.update(|cx| {
+            let before = Settings::get(cx).clone();
+            let toast = match text.and_then(|t| before.restored(&t)) {
+                Ok(old) if old == before => Toast::info("They are the settings you have now."),
+                Ok(old) => {
+                    Settings::update(cx, |s| *s = old);
+                    Toast::success(format!("Restored your settings from before {version}"))
+                        .undo(move |_, cx| Settings::update(cx, |s| *s = before.clone()))
+                }
+                Err(err) => Toast::error(err).title("Couldn't restore the settings"),
+            };
+            crate::help::toast(toast, cx);
+        });
+    })
+    .detach();
 }
 
 /// Where Obsidian keeps its vault list, as shown when it has none.
@@ -1798,6 +1870,9 @@ mod tests {
         assert!(!s.terminal_bold_is_bright);
         assert_eq!(s.terminal_minimum_contrast, 1.);
         assert_eq!(s.code_font, original.code_font);
+        let mut undone = s.clone();
+        undone.take_terminal_appearance(&original);
+        assert_eq!(undone, original, "the Undo brings every changed value back");
         assert_eq!(s.terminal_scrollback, original.terminal_scrollback);
     }
 

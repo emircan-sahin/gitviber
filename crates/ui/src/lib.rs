@@ -7,6 +7,7 @@ extern crate gpui_kit as gpui;
 
 pub use gitviber_assets::{assets, avatars, fonts};
 mod backend;
+pub mod backup;
 pub mod colors;
 pub mod dev;
 pub mod fuzzy;

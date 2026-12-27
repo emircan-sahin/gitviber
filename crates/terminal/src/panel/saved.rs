@@ -1,14 +1,15 @@
 //! The session save: every window's tabs (names, splits, where each shell was, the agent it ran)
 //! in terminals.json, and each pane's history in a file of its own beside it, so saving one pane
 //! doesn't rewrite them all. They're offered back in the next run's first window, its agents
-//! resumed as Settings → Terminal says. A round runs SAVE_MS after output, taking the stalest
+//! resumed as Settings → Terminal says, and kept beside this run's own (`previous`) until they're
+//! restored or forgotten. A round runs SAVE_MS after output, taking the stalest
 //! pane due (serializing is milliseconds a pane), and everything goes at quit.
 
 use std::collections::{BTreeMap, HashSet};
 use std::time::Instant;
 
 use gitviber_ui::settings::ResumeMode as SettingsResume;
-use gitviber_ui::store::{config_dir, write_atomic, write_in_background};
+use gitviber_ui::store::{config_dir, keep_copy, quarantine, write_atomic, write_in_background};
 use gitviber_ui::workspace::Toast;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -23,6 +24,10 @@ const FILE: &str = "terminals.json";
 const HISTORY_DIR: &str = "terminal-history";
 const HINT_KEY: &str = "agentNotifyHint";
 const TABS_KEY: &str = "tabs";
+/// Tabs on offer from earlier runs, once `tabs` holds this run's own.
+const PREVIOUS_KEY: &str = "previous";
+/// Tabs on offer at most: the newest stay.
+const MAX_OFFER: usize = 40;
 
 fn path() -> PathBuf {
     config_dir().join(FILE)
@@ -75,11 +80,15 @@ pub(super) struct SavedPane {
 /// shown.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Store {
-    /// Last run's tabs, offered once in this one.
+    /// The tabs earlier runs left, on offer in this one.
     saved: SavedSet,
     /// Each window's tabs this run, by its panel's `save_key`: written one window after another.
     windows: BTreeMap<u64, SavedSet>,
     offered: bool,
+    /// The offer was restored or forgotten: it isn't kept any more.
+    taken: bool,
+    /// Part of the file didn't read: a copy of it is kept before it's written over.
+    unreadable: bool,
     hint_shown: bool,
     /// Tabs were dropped as read: the file is written again, and their histories go.
     stale: bool,
@@ -89,8 +98,19 @@ impl gpui::Global for Store {}
 
 impl Store {
     fn read() -> Store {
-        let text = std::fs::read_to_string(path()).unwrap_or_default();
-        Store::parse(&text, |dir| Path::new(dir).is_dir())
+        let text = match std::fs::read_to_string(path()) {
+            Ok(text) => text,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Store::default(),
+            Err(_) => {
+                quarantine(&path());
+                return Store::default();
+            }
+        };
+        let store = Store::parse(&text, |dir| Path::new(dir).is_dir());
+        if store.unreadable {
+            keep_copy(&path());
+        }
+        store
     }
 
     /// The tabs whose folders are still there (`exists`): a removed worktree's would come back,
@@ -98,12 +118,21 @@ impl Store {
     /// each worktree had its own tabs comes back as one list, the most recently used last.
     fn parse(text: &str, exists: impl Fn(&str) -> bool) -> Store {
         let Ok(mut map) = serde_json::from_str::<serde_json::Map<String, Value>>(text) else {
-            return Store::default();
+            return Store {
+                unreadable: true,
+                ..Default::default()
+            };
         };
         let hint_shown = map.remove(HINT_KEY).and_then(|v| v.as_bool()) == Some(true);
-        let (saved, old) = match map.remove(TABS_KEY) {
-            Some(v) => (serde_json::from_value(v).unwrap_or_default(), false),
-            None => {
+        let mut unreadable = false;
+        let mut set = |v: Value| {
+            serde_json::from_value::<SavedSet>(v).unwrap_or_else(|_| {
+                unreadable = true;
+                SavedSet::default()
+            })
+        };
+        let (saved, old) = match (map.remove(PREVIOUS_KEY), map.remove(TABS_KEY)) {
+            (None, None) => {
                 let sets: Vec<SavedSet> = map
                     .into_iter()
                     .filter_map(|(_, v)| serde_json::from_value(v).ok())
@@ -113,23 +142,38 @@ impl Store {
                 let dropped = sets.len() < n;
                 (merge(sets), dropped)
             }
+            (previous, tabs) => {
+                let older = previous.map(&mut set).unwrap_or_default();
+                let newer = tabs.map(&mut set).unwrap_or_default();
+                (carry(older, newer), false)
+            }
         };
         let (saved, gone) = present(saved, exists);
         Store {
             saved,
             hint_shown,
+            unreadable,
             stale: old || gone,
             ..Default::default()
         }
     }
 
-    /// What the file holds: the windows' tabs, or last run's until a window has saved.
+    /// What the file holds as `tabs`: the windows' tabs, or what's on offer until a window has
+    /// saved.
     fn tabs(&self) -> SavedSet {
-        if self.windows.is_empty() {
+        if !self.windows.is_empty() {
+            merge(self.windows.values().cloned().collect())
+        } else if !self.taken {
             self.saved.clone()
         } else {
-            merge(self.windows.values().cloned().collect())
+            SavedSet::default()
         }
+    }
+
+    /// Tabs still on offer that `tabs` no longer holds.
+    fn previous(&self) -> Option<&SavedSet> {
+        (!self.taken && !self.windows.is_empty() && !self.saved.groups.is_empty())
+            .then_some(&self.saved)
     }
 
     fn text(&self) -> String {
@@ -139,6 +183,12 @@ impl Store {
             map.insert(
                 TABS_KEY.into(),
                 serde_json::to_value(tabs).unwrap_or_default(),
+            );
+        }
+        if let Some(previous) = self.previous() {
+            map.insert(
+                PREVIOUS_KEY.into(),
+                serde_json::to_value(previous).unwrap_or_default(),
             );
         }
         if self.hint_shown {
@@ -184,6 +234,30 @@ fn merge(sets: Vec<SavedSet>) -> SavedSet {
         }
         out.groups.extend(set.groups);
     }
+    out
+}
+
+/// What to offer: the tabs left unanswered by earlier runs, then the last run's. One the last
+/// run had just the same (name, folders and agents) shows once, so that terminals nobody restores
+/// don't pile up run after run.
+fn carry(mut older: SavedSet, newer: SavedSet) -> SavedSet {
+    let same = |a: &SavedGroup, b: &SavedGroup| {
+        a.name == b.name
+            && a.panes.len() == b.panes.len()
+            && a.panes.iter().zip(&b.panes).all(|(a, b)| {
+                (&a.cwd, &a.dir, &a.name, &a.agent) == (&b.cwd, &b.dir, &b.name, &b.agent)
+            })
+    };
+    if older.groups.is_empty() {
+        return newer;
+    }
+    older
+        .groups
+        .retain(|old| !newer.groups.iter().any(|new| same(old, new)));
+    let mut out = merge(vec![older, newer]);
+    let over = out.groups.len().saturating_sub(MAX_OFFER);
+    out.groups.drain(..over);
+    out.active = out.active.saturating_sub(over);
     out
 }
 
@@ -579,11 +653,21 @@ impl TerminalPanel {
                 .map(|id| self.panes.get(id).and_then(|s| s.agent.as_ref()))
                 .collect::<Vec<_>>(),
         );
+        // A restored pane keeps its resume command until something takes its place.
+        let running: HashSet<&str> = agents
+            .iter()
+            .flatten()
+            .map(|a| a.command.as_str())
+            .collect();
         let agent_of = |id: PaneId| {
-            infos
+            let live = infos
                 .iter()
                 .position(|p| *p == id)
-                .and_then(|i| agents[i].clone())
+                .and_then(|i| agents[i].clone());
+            live.or_else(|| {
+                let resume = self.panes.get(&id)?.resume.clone()?;
+                (!running.contains(resume.command.as_str())).then_some(resume)
+            })
         };
         SavedSet {
             saved_at: now_secs(),
@@ -632,11 +716,7 @@ impl TerminalPanel {
     /// This window's tabs into the store: the file is written when they changed, and history
     /// files it no longer names go.
     fn write_tabs(&mut self, now: bool, cx: &mut Context<Self>) {
-        // Offered and none opened since: last run's stay for the offer.
-        let mine = match &self.offer {
-            Some(offer) if self.tabs.groups.is_empty() => offer.clone(),
-            _ => self.saved_set(&self.tabs, cx),
-        };
+        let mine = self.saved_set(&self.tabs, cx);
         let same = |a: &SavedSet, b: &SavedSet| {
             SavedSet {
                 saved_at: 0.,
@@ -729,20 +809,18 @@ impl TerminalPanel {
     }
 
     /// Last run's terminals, offered in this run's first window: asked, not automatic, as each
-    /// starts a shell. Until then (or if the toast is closed) the save keeps them, unless
-    /// terminals opened since take their place.
+    /// starts a shell. Until they're restored or forgotten (the + menu has both, so a toast closed
+    /// by mistake loses nothing) the save keeps them, for the next run too.
     pub(super) fn restore(&mut self, cx: &mut Context<Self>) {
         if self.bound.is_none() {
             return;
         }
         let s = store(cx);
-        if std::mem::replace(&mut s.offered, true) || s.saved.groups.is_empty() {
+        if std::mem::replace(&mut s.offered, true) || s.taken || s.saved.groups.is_empty() {
             return;
         }
         let saved = s.saved.clone();
-        s.windows.insert(self.save_key, saved.clone());
         let (title, folders) = offer_text(&saved, resume_mode(cx));
-        self.offer = Some(saved);
         let weak = cx.weak_entity();
         let toast = Toast::info(folders)
             .title(title)
@@ -754,12 +832,29 @@ impl TerminalPanel {
         }
     }
 
+    /// Drops the offered terminals: they aren't offered again.
+    pub(super) fn forget_restore(&mut self, cx: &mut Context<Self>) {
+        let s = store(cx);
+        s.taken = true;
+        s.stale = true;
+        self.write_tabs(false, cx);
+    }
+
     /// The offered terminals, after any opened since; their agents resumed where their folder is
     /// still there.
     pub fn accept_restore(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(saved) = self.offer.take() else {
+        let s = store(cx);
+        if s.taken || s.saved.groups.is_empty() {
+            // The palette's command, or the toast's button after the + menu's.
+            if let Some(ws) = self.workspace() {
+                let toast = Toast::info("There are no terminals left to restore.");
+                ws.update(cx, |ws, cx| ws.toast(toast, cx));
+            }
             return;
-        };
+        }
+        s.taken = true;
+        s.stale = true;
+        let saved = s.saved.clone();
         let mode = resume_mode(cx);
         let dir = history_dir();
         let when = gitviber_ui::widgets::full_date(saved.saved_at as i64);
@@ -769,12 +864,11 @@ impl TerminalPanel {
             for p in &g.panes {
                 let shell_dir = p.dir.as_ref().map(PathBuf::from).filter(|d| d.is_dir());
                 let agent: Option<SavedAgent> = agent::restored_agent(p.agent.as_ref());
-                let resume = agent
-                    .filter(|a| {
-                        Some(a.cwd.as_str()) == p.dir.as_deref().or(Some(p.cwd.as_str()))
-                            && Path::new(&a.cwd).is_dir()
-                    })
-                    .and_then(|a| resume_of(&a, mode));
+                let agent = agent.filter(|a| {
+                    Some(a.cwd.as_str()) == p.dir.as_deref().or(Some(p.cwd.as_str()))
+                        && Path::new(&a.cwd).is_dir()
+                });
+                let resume = agent.as_ref().and_then(|a| resume_of(a, mode));
                 let history = p
                     .history
                     .as_deref()
@@ -790,6 +884,7 @@ impl TerminalPanel {
                 );
                 if let Some(slot) = self.panes.get_mut(&id) {
                     slot.name = p.name.clone();
+                    slot.resume = agent;
                     slot.avatar = p
                         .avatar
                         .map(|idx| (idx as usize % gitviber_ui::avatars::ALL.len()) as u8);
@@ -841,9 +936,78 @@ impl TerminalPanel {
             ws.update(cx, |ws, cx| ws.set_open(Slot::Bottom, true, cx));
             self.focus_active(window, cx);
         }
+        // The restored tabs are on disk as this window's as the offer leaves the file.
+        self.write_tabs(false, cx);
         self.save_soon(cx);
         cx.notify();
     }
+
+    /// A command ended in `id`: anything but the resume line itself (which may have failed, to
+    /// be tried again) means the pane moved on from the agent it was restored with.
+    pub(super) fn pane_ran(&mut self, id: PaneId, command: Option<&str>) {
+        if let Some(slot) = self.panes.get_mut(&id)
+            && slot
+                .resume
+                .as_ref()
+                .is_some_and(|r| !is_command(command, &r.command))
+        {
+            slot.resume = None;
+        }
+    }
+
+    /// `agent` runs in `id`: it, not the one the pane was restored with, is what to resume.
+    pub(super) fn pane_runs(&mut self, id: PaneId, agent: &agent::PaneAgent) {
+        if let Some(slot) = self.panes.get_mut(&id)
+            && slot
+                .resume
+                .as_ref()
+                // One that doesn't say yet how to resume it leaves the command as it was.
+                .is_some_and(|r| agent.command.is_some() || agent.name != r.name)
+        {
+            slot.resume = None;
+        }
+    }
+}
+
+/// Whether the shell's report of a command (whitespace collapsed, a long one cut with "…") is
+/// `command`.
+fn is_command(ran: Option<&str>, command: &str) -> bool {
+    let Some(ran) = ran else { return false };
+    let command = command.split_whitespace().collect::<Vec<_>>().join(" ");
+    match ran.strip_suffix('…') {
+        Some(start) => command.starts_with(start),
+        None => ran == command,
+    }
+}
+
+/// The + menu's ways to the terminals on offer, besides the toast.
+pub(super) fn offer_items(
+    menu: PopupMenu,
+    panel: &WeakEntity<TerminalPanel>,
+    cx: &App,
+) -> PopupMenu {
+    let Some(n) = cx
+        .try_global::<Store>()
+        .filter(|s| !s.taken)
+        .map(|s| s.saved.groups.iter().map(|g| g.panes.len()).sum::<usize>())
+        .filter(|n| *n > 0)
+    else {
+        return menu;
+    };
+    let (restore, forget) = (panel.clone(), panel.clone());
+    menu.item(
+        PopupMenuItem::new(format!("Restore Last Terminals ({n})")).on_click(
+            move |_, window, cx| {
+                let _ = restore.update(cx, |p, cx| p.accept_restore(window, cx));
+            },
+        ),
+    )
+    .item(
+        PopupMenuItem::new("Forget Last Terminals").on_click(move |_, _, cx| {
+            let _ = forget.update(cx, |p, cx| p.forget_restore(cx));
+        }),
+    )
+    .separator()
 }
 
 #[cfg(test)]
@@ -980,7 +1144,7 @@ mod tests {
         panel.update_in(cx, |p, window, cx| {
             let saved = p.saved_set(&p.tabs, cx);
             p.close_all(cx);
-            p.offer = Some(saved);
+            store(cx).saved = saved;
             p.accept_restore(window, cx);
         });
         let (after, reopened) = tabs(cx);
@@ -1415,5 +1579,297 @@ mod tests {
         assert_eq!((names(&tabs), tabs.active), (vec!["last run", "x", "y"], 2));
         store.windows.insert(2, SavedSet::default());
         assert_eq!(names(&store.tabs()), ["last run"]);
+    }
+
+    struct Host;
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
+
+    /// The app at launch over a terminals.json with `groups` from last run, the config folder and
+    /// HOME the test's own; `open`: the terminal panel was left open. The panel, built, and its
+    /// workspace, which the window only holds weakly.
+    fn launched<'a>(
+        name: &str,
+        groups: impl Fn(&str) -> Value,
+        open: bool,
+        cx: &'a mut TestAppContext,
+    ) -> (
+        PathBuf,
+        (Entity<Workspace>, Entity<TerminalPanel>),
+        &'a mut VisualTestContext,
+    ) {
+        let home = gitviber_ui::test_support::config_dir(name);
+        let tabs = json!({"tabs": {"savedAt": 1.0, "active": 0, "groups": groups(&home.to_string_lossy())}});
+        std::fs::write(path(), tabs.to_string()).unwrap();
+        // SAFETY: nextest gives each test its own process; no shell has started yet.
+        unsafe {
+            std::env::set_var("SHELL", "/bin/sh");
+            std::env::set_var("HOME", &home);
+        }
+        cx.update(|cx| {
+            gitviber_ui::init(cx);
+            gitviber_ui::install_core(cx);
+            crate::init(cx);
+        });
+        let (_, cx) = cx.add_window_view(|_, _| Host);
+        let built = cx.update(|window, cx| {
+            let ws = cx.new(Workspace::new);
+            Workspace::register_window(&ws, window, cx);
+            window.activate_window();
+            ws.update(cx, |ws, cx| ws.set_open(Slot::Bottom, open, cx));
+            let panel = Workspace::ensure_panel(&ws, "terminal", window, cx)
+                .and_then(|p| p.view().downcast::<TerminalPanel>().ok())
+                .expect("the terminal panel");
+            (ws, panel)
+        });
+        cx.run_until_parked();
+        (home, built, cx)
+    }
+
+    /// The resume commands in terminals.json's tabs, tab by tab.
+    fn resumes() -> Vec<String> {
+        let file: Value = serde_json::from_str(&std::fs::read_to_string(path()).unwrap()).unwrap();
+        file[TABS_KEY]["groups"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|g| g["panes"].as_array().into_iter().flatten())
+            .filter_map(|p| p["agent"]["command"].as_str().map(String::from))
+            .collect()
+    }
+
+    /// A restored agent that hasn't run again yet (its tab never opened, or its command typed and
+    /// not entered) is still offered next time, until it runs, something else does, or its pane
+    /// goes.
+    #[gpui::test]
+    fn a_resume_command_stays_until_its_agent_runs_or_gives_way(cx: &mut TestAppContext) {
+        let agent_pane = |home: &str, session: &str| {
+            json!({"focused": 0, "panes": [{"cwd": home, "agent": {
+                "name": "Claude Code", "command": format!("claude --resume {session}"), "cwd": home
+            }}]})
+        };
+        let (home, (_ws, panel), cx) = launched(
+            "term-resume",
+            |home| {
+                json!([
+                    agent_pane(home, "s-1"),
+                    agent_pane(home, "s-2"),
+                    agent_pane(home, "s-3")
+                ])
+            },
+            false,
+            cx,
+        );
+        let save = |cx: &mut VisualTestContext| {
+            panel.update(cx, |p, cx| p.save_at_quit(cx));
+            cx.run_until_parked();
+            resumes()
+        };
+        panel.update_in(cx, |p, window, cx| p.accept_restore(window, cx));
+        assert_eq!(
+            save(cx),
+            [
+                "claude --resume s-1",
+                "claude --resume s-2",
+                "claude --resume s-3"
+            ]
+        );
+        let ids: Vec<PaneId> = panel.read_with(cx, |p, _| {
+            p.tabs.groups.iter().map(|g| g.panes[0]).collect()
+        });
+        let ran = |command: &str| {
+            PaneEvent::CommandEnded(CommandEnd {
+                command: Some(command.into()),
+                duration: std::time::Duration::from_secs(1),
+                exit: Some(1),
+            })
+        };
+        panel.update_in(cx, |p, window, cx| {
+            // Something else in the first; the resume itself failing in the second; an agent in
+            // the third.
+            p.on_pane_event(ids[0], &ran("ls -la"), window, cx);
+            p.on_pane_event(ids[1], &ran("claude --resume s-2"), window, cx);
+            let live = crate::agent::PaneAgent {
+                name: "Claude Code".into(),
+                command: Some("claude --resume s-9".into()),
+                session: Some("s-9".into()),
+                cwd: Some(home.to_string_lossy().into_owned()),
+                state: None,
+            };
+            p.apply_agent(ids[2], Some(live), false, cx);
+        });
+        assert_eq!(save(cx), ["claude --resume s-2", "claude --resume s-9"]);
+        panel.update_in(cx, |p, window, cx| p.close_pane(ids[1], window, cx));
+        assert_eq!(save(cx), ["claude --resume s-9"]);
+    }
+
+    /// The panel left open opens a terminal of its own at launch: last run's tabs, not yet
+    /// restored, stay on offer through it and a restart.
+    #[gpui::test]
+    fn the_offer_outlives_the_terminal_the_launch_opens(cx: &mut TestAppContext) {
+        let (_, (_ws, panel), cx) = launched(
+            "term-offer",
+            |home| json!([{"name": "last run", "focused": 0, "panes": [{"cwd": home}]}]),
+            true,
+            cx,
+        );
+        assert_eq!(
+            panel.read_with(cx, |p, _| p.panes.len()),
+            1,
+            "a new terminal"
+        );
+        panel.update(cx, |p, cx| p.save_at_quit(cx));
+        cx.run_until_parked();
+        let next = Store::read();
+        assert!(names(&next.saved).contains(&"last run"), "{:?}", next.saved);
+    }
+
+    /// A toast closed by mistake loses nothing: the command restores, once. Forgetting, the + menu's
+    /// other item, takes the offer out of the file.
+    #[gpui::test]
+    fn the_offer_is_restored_by_command_or_forgotten(cx: &mut TestAppContext) {
+        let (_, (_ws, panel), cx) = launched(
+            "term-offer-command",
+            |home| json!([{"name": "last run", "focused": 0, "panes": [{"cwd": home}]}]),
+            false,
+            cx,
+        );
+        let named = |cx: &mut VisualTestContext| {
+            panel.read_with(cx, |p, _| {
+                p.tabs
+                    .groups
+                    .iter()
+                    .filter(|g| g.name.as_deref() == Some("last run"))
+                    .count()
+            })
+        };
+        assert_eq!(named(cx), 0);
+        cx.dispatch_action(terminal::RestoreLast);
+        cx.run_until_parked();
+        assert_eq!(named(cx), 1);
+        cx.dispatch_action(terminal::RestoreLast);
+        cx.run_until_parked();
+        assert_eq!(named(cx), 1, "not twice");
+        // Another run's offer, dropped for good.
+        cx.update(|_, cx| {
+            panel.update(cx, |p, cx| p.close_all(cx));
+            let s = store(cx);
+            s.taken = false;
+            panel.update(cx, |p, cx| p.forget_restore(cx));
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| gitviber_ui::store::flush(cx));
+        let next = Store::read();
+        assert!(next.saved.groups.is_empty(), "{:?}", next.saved);
+    }
+
+    /// What nobody restores is offered again with the last run's tabs after it, a tab the same as
+    /// one of those once, the newest forty at most.
+    #[test]
+    fn unanswered_tabs_carry_over_without_piling_up() {
+        let set = |names: &[&str]| SavedSet {
+            saved_at: 1.,
+            active: 0,
+            groups: names.iter().map(|n| tab(&["/w/a"], n)).collect(),
+        };
+        let carried = carry(set(&["work", "shell"]), set(&["shell", "new"]));
+        assert_eq!(names(&carried), ["work", "shell", "new"]);
+        assert_eq!(carried.active, 1, "the last run's open tab");
+        assert_eq!(
+            names(&carry(carried.clone(), SavedSet::default())),
+            names(&carried)
+        );
+        let many: Vec<String> = (0..MAX_OFFER + 5).map(|i| format!("t{i}")).collect();
+        let many: Vec<&str> = many.iter().map(String::as_str).collect();
+        let capped = carry(set(&many), set(&["new"]));
+        assert_eq!(capped.groups.len(), MAX_OFFER);
+        assert_eq!(names(&capped).last(), Some(&"new"));
+        assert_eq!(capped.groups[capped.active].name.as_deref(), Some("new"));
+    }
+
+    /// Once this run has tabs of its own, the file holds both, and reads back as one offer.
+    #[test]
+    fn the_file_keeps_the_offer_beside_this_runs_tabs() {
+        let mut store = Store {
+            saved: SavedSet {
+                groups: vec![tab(&["/w/a"], "last run")],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        store.windows.insert(
+            1,
+            SavedSet {
+                saved_at: 2.,
+                groups: vec![tab(&["/w/b"], "now")],
+                ..Default::default()
+            },
+        );
+        let read = Store::parse(&store.text(), |_| true);
+        assert_eq!(names(&read.saved), ["last run", "now"]);
+        assert!(!read.unreadable);
+        store.taken = true;
+        assert_eq!(names(&Store::parse(&store.text(), |_| true).saved), ["now"]);
+    }
+
+    #[test]
+    fn a_save_that_doesnt_read_is_copied_before_its_written_over() {
+        let dir = gitviber_ui::test_support::config_dir("term-unreadable");
+        let text = r#"{"tabs": {"groups": "from a later build"}}"#;
+        std::fs::write(path(), text).unwrap();
+        assert!(Store::read().saved.groups.is_empty());
+        let copy = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .find(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("terminals.json.bad-")
+            })
+            .expect("a copy");
+        assert_eq!(std::fs::read_to_string(copy.path()).unwrap(), text);
+    }
+
+    struct MenuHost(Entity<PopupMenu>);
+    impl Render for MenuHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(self.0.clone())
+        }
+    }
+
+    /// The + menu's first item restores what's on offer; once taken, the items are gone.
+    #[gpui::test]
+    fn the_plus_menu_restores_the_offer(cx: &mut TestAppContext) {
+        let (_, (_ws, panel), cx) = launched(
+            "term-offer-menu",
+            |home| json!([{"name": "last run", "focused": 0, "panes": [{"cwd": home}]}]),
+            false,
+            cx,
+        );
+        let weak = panel.downgrade();
+        let (host, vcx) = cx.cx.add_window_view(|window, cx| {
+            MenuHost(PopupMenu::build(window, cx, |menu, _, cx| {
+                offer_items(menu, &weak, cx)
+            }))
+        });
+        vcx.update(|window, cx| {
+            let focus = host.read(cx).0.focus_handle(cx);
+            window.focus(&focus, cx);
+            window.draw(cx).clear(cx);
+        });
+        vcx.simulate_keystrokes("down enter");
+        vcx.run_until_parked();
+        let names = panel.read_with(vcx, |p, _| {
+            p.tabs
+                .groups
+                .iter()
+                .filter_map(|g| g.name.clone())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(names, ["last run"]);
+        assert!(vcx.update(|_, cx| store(cx).taken));
     }
 }

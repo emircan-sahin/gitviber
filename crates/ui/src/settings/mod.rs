@@ -2,9 +2,13 @@
 //! A value that is missing, of the wrong type or out of range falls back to its default, field by
 //! field; keys this build doesn't know are kept as they were, for the build that wrote them.
 //!
+//! Only what the user changes is written over: a value this build can't read stays in the file as
+//! it was, for the build that can. `migrate` brings files of earlier versions up to date.
+//!
 //! Read with `Settings::get(cx)`, change with `Settings::update(cx, |s| ..)`, follow with
 //! `cx.observe_global::<Settings>(..)`.
 
+mod migrate;
 mod schema;
 
 use std::path::PathBuf;
@@ -97,6 +101,27 @@ impl Settings {
         }
     }
 
+    /// These with what `text`, a settings.json from an earlier version, says over them. A setting
+    /// the file lacks stays as it is, and so does what `reset` keeps.
+    pub fn restored(&self, text: &str) -> Result<Settings, String> {
+        let Ok(Value::Object(mut file)) = serde_json::from_str(text) else {
+            return Err("it isn't a settings file".into());
+        };
+        migrate::run(&mut file);
+        let mut map = self.to_map();
+        for (key, value) in file {
+            if let Some(now) = map.get_mut(&key) {
+                *now = value;
+            }
+        }
+        let mut out = Settings::read(&map);
+        out.normalize();
+        out.sign_off_repos = self.sign_off_repos.clone();
+        out.open_in_custom = self.open_in_custom.clone();
+        out.clone_parent = self.clone_parent.clone();
+        Ok(out)
+    }
+
     /// Moves the interface scale one step along UI_SCALES; 0 resets it.
     pub fn step_ui_scale(cx: &mut App, dir: i32) {
         Settings::update(cx, |s| s.ui_scale = step(UI_SCALES, s.ui_scale, dir, 1.0));
@@ -156,17 +181,21 @@ impl Settings {
     }
 
     pub fn reset_terminal_appearance(&mut self) {
-        let d = Settings::default();
-        self.terminal_font = d.terminal_font;
-        self.terminal_font_size = d.terminal_font_size;
-        self.terminal_font_weight = d.terminal_font_weight;
-        self.terminal_line_height = d.terminal_line_height;
-        self.terminal_theme = d.terminal_theme;
-        self.terminal_bold_is_bright = d.terminal_bold_is_bright;
-        self.terminal_minimum_contrast = d.terminal_minimum_contrast;
-        self.terminal_cursor = d.terminal_cursor;
-        self.terminal_cursor_blink = d.terminal_cursor_blink;
-        self.terminal_smooth_scroll = d.terminal_smooth_scroll;
+        self.take_terminal_appearance(&Settings::default());
+    }
+
+    /// The terminal's look as `from` has it.
+    pub fn take_terminal_appearance(&mut self, from: &Settings) {
+        self.terminal_font = from.terminal_font;
+        self.terminal_font_size = from.terminal_font_size;
+        self.terminal_font_weight = from.terminal_font_weight;
+        self.terminal_line_height = from.terminal_line_height;
+        self.terminal_theme = from.terminal_theme;
+        self.terminal_bold_is_bright = from.terminal_bold_is_bright;
+        self.terminal_minimum_contrast = from.terminal_minimum_contrast;
+        self.terminal_cursor = from.terminal_cursor;
+        self.terminal_cursor_blink = from.terminal_cursor_blink;
+        self.terminal_smooth_scroll = from.terminal_smooth_scroll;
     }
 
     /// Parses a settings file's text; anything unreadable is a default.
@@ -175,45 +204,13 @@ impl Settings {
     }
 
     pub(crate) fn from_value(value: &Value) -> (Settings, Map<String, Value>) {
-        let empty = Map::new();
-        let map = value.as_object().unwrap_or(&empty);
-        let mut settings = Settings::read(map);
+        let mut map = value.as_object().cloned().unwrap_or_default();
+        migrate::run(&mut map);
+        let mut settings = Settings::read(&map);
         settings.normalize();
-        // Migrate legacy `readingFontOffset` (coupled to `codeFontSize`) into independent `readingFontSize`.
-        if !map.contains_key("readingFontSize")
-            && let Some(offset) = map.get("readingFontOffset").and_then(f32::from_setting)
-            && offset.is_finite()
-        {
-            settings.reading_font_size = ((settings.code_font_size + offset) * 4.0 / 3.0)
-                .round()
-                .clamp(READING_FONT_MIN, READING_FONT_MAX);
-        }
-        // Older builds saved every default when any setting changed. Only migrate the
-        // complete previous terminal look, leaving customized profiles alone.
-        if !map.contains_key("terminalSmoothScroll")
-            && settings.terminal_font == TerminalFont::Editor
-            && settings.terminal_font_size == 13.
-            && settings.terminal_font_weight == 400
-            && settings.terminal_line_height == 1.2
-            && settings.terminal_theme == TerminalColorTheme::App
-            && settings.terminal_cursor == TerminalCursor::Block
-            && settings.terminal_cursor_blink
-            && !settings.terminal_bold_is_bright
-            && settings.terminal_minimum_contrast == 1.
-        {
-            settings.reset_terminal_appearance();
-        }
-        // A file from before presets: its rebound keys were made over the classic ones.
-        if !map.contains_key("keymapPreset") && !settings.keybindings.is_empty() {
-            settings.keymap_preset = crate::keymap::Preset::Classic;
-        }
         let known: Vec<String> = Settings::keys().collect();
-        let unknown = map
-            .iter()
-            .filter(|(k, _)| !known.contains(k))
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
-        (settings, unknown)
+        map.retain(|k, _| !known.contains(k) && k != migrate::KEY);
+        (settings, map)
     }
 
     /// The known keys as the file has them. An f32 is written as typed (1.2, not the
@@ -238,9 +235,32 @@ impl Settings {
         map
     }
 
+    /// The keys a save writes: the settings, and the version the file is brought to.
+    fn to_file(&self) -> Map<String, Value> {
+        let mut map = self.to_map();
+        map.insert(migrate::KEY.into(), migrate::VERSION.into());
+        map
+    }
+
+    /// What `file` is taken to say once loaded as these settings, so that a save writes only what
+    /// changes after this: each setting as this build reads it, so that a value it can't read (or
+    /// brought into range) keeps its text on disk. What a migration step converted, and an older
+    /// version, are as the file still has them: written with the next change.
+    fn as_read(&self, file: &Map<String, Value>) -> Map<String, Value> {
+        let mut migrated = file.clone();
+        migrate::run(&mut migrated);
+        let mut seen = self.to_file();
+        for (key, was) in file {
+            if migrated.get(key) != Some(was) {
+                seen.insert(key.clone(), was.clone());
+            }
+        }
+        seen
+    }
+
     /// The file's text: the known keys as this build has them, then what it didn't know.
     pub fn to_json(&self, unknown: &Map<String, Value>) -> String {
-        let mut map = self.to_map();
+        let mut map = self.to_file();
         for (k, v) in unknown {
             map.entry(k.clone()).or_insert_with(|| v.clone());
         }
@@ -264,18 +284,24 @@ pub fn settings_path() -> PathBuf {
 /// Writes the keys that changed into the file as it is now: a hand edit to another key, or
 /// keys this build doesn't know, stay.
 fn save(cx: &mut App) {
-    let map = Settings::get(cx).to_map();
+    let map = Settings::get(cx).to_file();
     store::save_object(cx, settings_path(), map);
 }
 
 /// A file that can't be read is moved aside (`settings.json.bad-<time>`) rather than replaced
 /// by the defaults at the next save.
 pub(crate) fn init(cx: &mut App) {
-    let value = store::read_object(&settings_path())
-        .map(Value::Object)
-        .unwrap_or(Value::Null);
-    cx.set_global(Settings::from_value(&value).0);
+    let path = settings_path();
+    let file = store::read_object(&path).unwrap_or_default();
+    let (settings, _) = Settings::from_value(&Value::Object(file.clone()));
+    store::take_as_read(&path, settings.as_read(&file));
+    cx.set_global(settings);
 }
+
+#[cfg(test)]
+mod replay_tests;
+#[cfg(test)]
+mod save_tests;
 
 #[cfg(test)]
 mod tests {
@@ -289,27 +315,25 @@ mod tests {
         assert_eq!(Settings::from_json("[1,2]"), Settings::default());
     }
 
+    /// A value that equals an old release's default is as much a choice as any other: every
+    /// save writes all keys, so the file can't tell the two apart. New defaults are for new
+    /// installs and for keys the file doesn't have.
     #[test]
-    fn terminal_defaults_upgrade_together_and_keep_custom_choices() {
+    fn a_saved_look_stays_though_it_was_once_the_default() {
         let old = r#"{"terminalFont":"Editor","terminalFontSize":13,"terminalFontWeight":400,
             "terminalLineHeight":1.2,"terminalTheme":"app","terminalCursor":"block"}"#;
-        let fresh = Settings::from_json("{}");
-        assert!(fresh.terminal_smooth_scroll);
-        assert_eq!(fresh.terminal_font, TerminalFont::JetBrainsMono);
-        assert_eq!(fresh.terminal_theme, TerminalColorTheme::GruberDarker);
-        assert_eq!(Settings::from_json(old), fresh);
+        let s = Settings::from_json(old);
+        assert_eq!(s.terminal_font, TerminalFont::Editor);
+        assert_eq!(s.terminal_font_size, 13.);
+        assert_eq!(s.terminal_font_weight, 400);
+        assert_eq!(s.terminal_line_height, 1.2);
+        assert_eq!(s.terminal_theme, TerminalColorTheme::App);
+        assert_eq!(s.terminal_cursor, TerminalCursor::Block);
+        assert!(s.terminal_smooth_scroll, "a key the file lacks");
         let retired = Settings::from_json(r#"{"terminalTheme":"ghostty","terminalFontSize":16}"#);
         assert_eq!(retired.terminal_theme, TerminalColorTheme::GruberDarker);
         assert_eq!(retired.terminal_font_size, 16.);
         assert_eq!(TerminalColorTheme::parse("ghostty"), None);
-        let custom = Settings::from_json(&old.replace("Editor", "Geist Mono"));
-        assert_eq!(custom.terminal_font, TerminalFont::GeistMono);
-        assert_eq!(custom.terminal_font_size, 13.);
-        assert_eq!(custom.terminal_theme, TerminalColorTheme::App);
-        let deliberate =
-            Settings::from_json(&old.replace('{', r#"{"terminalSmoothScroll":false,"#));
-        assert_eq!(deliberate.terminal_font, TerminalFont::Editor);
-        assert!(!deliberate.terminal_smooth_scroll);
     }
 
     #[test]
@@ -342,7 +366,11 @@ mod tests {
         ] {
             assert!(map.contains_key(key), "{key}");
         }
-        assert_eq!(map.len(), Settings::keys().count());
+        assert_eq!(
+            map.len(),
+            Settings::keys().count() + 1,
+            "and settingsVersion"
+        );
         assert_eq!(map["codeFontSize"], 13.5);
         assert_eq!(map["darkTheme"], "dark");
         assert_eq!(map["suggestCommand"], "claude -p");

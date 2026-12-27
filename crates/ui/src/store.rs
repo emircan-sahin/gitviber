@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, LazyLock, Mutex, OnceLock};
 
 use gpui_kit::{App, AppContext as _};
+use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
 /// As tauri.conf.json's identifier, so the native app's files sit where the old app's did.
@@ -103,6 +104,22 @@ pub fn quarantine(path: &Path) -> Option<PathBuf> {
     Some(aside)
 }
 
+/// A store's file as `T`; its default when there's none. One that can't be read or doesn't
+/// parse is moved aside (`quarantine`), so that the next save can't replace it with an empty one.
+pub fn read_or_set_aside<T: DeserializeOwned + Default>(path: &Path) -> T {
+    match std::fs::read_to_string(path) {
+        Ok(text) => serde_json::from_str(&text).unwrap_or_else(|_| {
+            quarantine(path);
+            T::default()
+        }),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => T::default(),
+        Err(_) => {
+            quarantine(path);
+            T::default()
+        }
+    }
+}
+
 /// Copies a file that read only in part to `<name>.bad-<unix seconds>`, before it's saved
 /// without what didn't read.
 pub fn keep_copy(path: &Path) -> Option<PathBuf> {
@@ -141,6 +158,18 @@ pub fn read_object(path: &Path) -> Option<Map<String, Value>> {
         .or_default()
         .last = object.clone().unwrap_or_default();
     object
+}
+
+/// What the file at `path` is taken to say, replacing its text: a save writes the keys that differ
+/// from this (see `save_object`). For a reader that changes values as it loads them.
+pub(crate) fn take_as_read(path: &Path, object: Map<String, Value>) {
+    files()
+        .0
+        .lock()
+        .unwrap()
+        .entry(path.to_path_buf())
+        .or_default()
+        .last = object;
 }
 
 /// What a save writes over the file as it is now: `ours`' keys this process `changed`, and the
@@ -197,13 +226,17 @@ fn write_pending(path: &Path, pending: Pending) {
 }
 
 fn write_merged(path: &Path, ours: &Map<String, Value>, changed: &BTreeSet<String>) {
-    let on_disk =
-        std::fs::read_to_string(path)
-            .ok()
-            .and_then(|text| match serde_json::from_str(&text) {
-                Ok(Value::Object(map)) => Some(map),
-                _ => None,
-            });
+    let on_disk = match std::fs::read_to_string(path) {
+        Ok(text) => match serde_json::from_str(&text) {
+            Ok(Value::Object(map)) => Some(map),
+            // Broken since it was read (a hand edit): kept, not written over.
+            _ => {
+                quarantine(path);
+                None
+            }
+        },
+        Err(_) => None,
+    };
     let merged = merge(on_disk, ours, changed);
     let text = serde_json::to_string_pretty(&Value::Object(merged)).unwrap_or_default();
     if let Err(err) = write_atomic(path, &text) {
@@ -333,6 +366,48 @@ mod tests {
         );
         // A missing file is no reason to move anything.
         assert!(read_object(&dir.join("none.json")).is_none());
+    }
+
+    fn aside_of(dir: &Path, name: &str) -> Vec<String> {
+        std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with(&format!("{name}.bad-"))
+            })
+            .map(|e| std::fs::read_to_string(e.path()).unwrap())
+            .collect()
+    }
+
+    /// A store that reads as empty because it couldn't be read mustn't then be saved over it.
+    #[test]
+    fn a_store_that_doesnt_parse_is_set_aside() {
+        let dir = temp("typed");
+        let path = dir.join("refs.json");
+        assert_eq!(read_or_set_aside::<Vec<u32>>(&path), Vec::<u32>::new());
+        std::fs::write(&path, "[1, 2]").unwrap();
+        assert_eq!(read_or_set_aside::<Vec<u32>>(&path), [1, 2]);
+        assert!(path.exists());
+        // A field of another type, as a later build may write.
+        std::fs::write(&path, r#"[1, "two"]"#).unwrap();
+        assert_eq!(read_or_set_aside::<Vec<u32>>(&path), Vec::<u32>::new());
+        assert!(!path.exists());
+        assert_eq!(aside_of(&dir, "refs.json"), [r#"[1, "two"]"#]);
+    }
+
+    #[gpui_kit::test]
+    fn a_file_broken_since_it_was_read_is_kept(cx: &mut gpui_kit::TestAppContext) {
+        let dir = temp("broken-later");
+        let path = dir.join("settings.json");
+        std::fs::write(&path, "{\"a\": 1,").unwrap();
+        let ours = serde_json::json!({ "a": 2 }).as_object().cloned().unwrap();
+        cx.update(|cx| {
+            save_object(cx, path.clone(), ours);
+            flush(cx);
+        });
+        assert_eq!(aside_of(&dir, "settings.json"), ["{\"a\": 1,"]);
     }
 
     #[test]

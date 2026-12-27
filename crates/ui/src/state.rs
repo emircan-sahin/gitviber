@@ -406,6 +406,11 @@ pub(crate) fn init(cx: &mut App) {
         None => (UiState::default(), false),
     };
     let mut state = state;
+    // As read, so that only what changes is written: a key this build reads otherwise than the
+    // file has it keeps the file's. Not one that dropped a field, saved below without it.
+    if !dropped && let Ok(Value::Object(map)) = serde_json::to_value(&state) {
+        store::take_as_read(&path, map);
+    }
     // A file from before colors were kept: given now, saved with the next change.
     state.project_org.assign_colors(&state.recent_projects);
     cx.set_global(state);
@@ -597,6 +602,35 @@ mod tests {
         cx.update(init);
         cx.run_until_parked();
         assert_eq!(copies().len(), 1);
+    }
+
+    /// Fields of the project arrangement a newer build wrote stay through this one's saves, and
+    /// an unrelated change leaves the arrangement as the file has it.
+    #[gpui_kit::test]
+    fn a_newer_builds_project_fields_survive(cx: &mut gpui_kit::TestAppContext) {
+        let path = crate::test_support::config_dir("state-newer").join("state.json");
+        let org = serde_json::json!({
+            "sort": "manual",
+            "pinned": ["/a"],
+            "folders": [{"id": 1, "name": "Fun", "icon": "star", "projects": ["/b"]}],
+            "groups": {"x": 1},
+        });
+        let file = serde_json::json!({"recentProjects": ["/a", "/b"], "projectOrg": org});
+        std::fs::write(&path, file.to_string()).unwrap();
+        let read =
+            || -> Value { serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap() };
+        cx.update(init);
+        cx.update(|cx| UiState::update(cx, |s| s.settings_section = Some("git".into())));
+        cx.run_until_parked();
+        cx.update(flush);
+        assert_eq!(read()["settingsSection"], "git");
+        cx.update(|cx| UiState::update(cx, |s| s.project_org.rename_folder(1, "Play")));
+        cx.run_until_parked();
+        cx.update(flush);
+        let saved = read();
+        assert_eq!(saved["projectOrg"]["folders"][0]["name"], "Play");
+        assert_eq!(saved["projectOrg"]["folders"][0]["icon"], "star");
+        assert_eq!(saved["projectOrg"]["groups"], org["groups"]);
     }
 
     #[test]

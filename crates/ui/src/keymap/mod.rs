@@ -637,6 +637,8 @@ mod tests {
         const NEW: &[&str] = &[
             // The old app's terminal tabs were a Tab stop of the page; here a pane's Tab is the shell's.
             "terminal.focusTabs",
+            // Last run's terminals from the palette, besides the toast that offers them.
+            "terminal.restoreLast",
             // A rendered document's zoom keys: its text has a size of its own.
             "markdown.zoomIn",
             "markdown.zoomOut",

@@ -35,10 +35,7 @@ fn path() -> PathBuf {
 
 fn edits(cx: &mut App) -> &mut Edits {
     if !cx.has_global::<Edits>() {
-        let read = std::fs::read_to_string(path())
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default();
+        let read = store::read_or_set_aside(&path());
         cx.set_global::<Edits>(read);
     }
     cx.global_mut::<Edits>()
@@ -143,5 +140,38 @@ mod tests {
         );
         assert_eq!(edits.0.len(), 1, "a repo's edits are Changes' to keep");
         assert!(from_legacy(|_| None).0.is_empty());
+    }
+
+    /// Unsaved notes this build can't read aren't written over by the next one typed.
+    #[gpui_test::test]
+    fn an_unreadable_file_of_edits_is_kept(cx: &mut gpui_test::TestAppContext) {
+        let dir = gitviber_ui::test_support::config_dir("vault-edits-bad");
+        std::fs::write(
+            dir.join("vault-edits.json"),
+            r#"{"/v": {"a.md": {"text": 1}}}"#,
+        )
+        .unwrap();
+        let edit = Edit {
+            text: "new".into(),
+            base: String::new(),
+        };
+        cx.update(|cx| {
+            set("/v", "b.md", Some(edit), cx);
+            gitviber_ui::store::flush(cx);
+        });
+        let kept = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .find(|e| {
+                e.file_name()
+                    .to_string_lossy()
+                    .starts_with("vault-edits.json.bad-")
+            })
+            .expect("the old file is kept");
+        assert!(
+            std::fs::read_to_string(kept.path())
+                .unwrap()
+                .contains("a.md")
+        );
     }
 }
