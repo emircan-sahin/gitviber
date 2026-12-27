@@ -138,6 +138,7 @@ impl ReviewDialog {
                 .title("Review changes")
                 .w(px(400.))
                 .child(view.clone())
+                .on_ok(gitviber_ui::widgets::form_enter)
         });
     }
 }
@@ -321,6 +322,7 @@ impl CreatePullDialog {
                 .title("New pull request")
                 .w(px(560.))
                 .child(view.clone())
+                .on_ok(gitviber_ui::widgets::form_enter)
                 .on_close({
                     let view = view.downgrade();
                     move |_, _, cx| {
@@ -908,7 +910,11 @@ impl CreateIssueDialog {
                 let title = view.read(cx).title.clone();
                 title.update(cx, |t, cx| t.focus(window, cx));
             }
-            dialog.title("New issue").w(px(520.)).child(view.clone())
+            dialog
+                .title("New issue")
+                .w(px(520.))
+                .child(view.clone())
+                .on_ok(gitviber_ui::widgets::form_enter)
         });
     }
 
@@ -1035,7 +1041,11 @@ impl AddRemoteDialog {
                 let url = view.read(cx).url.clone();
                 url.update(cx, |t, cx| t.focus(window, cx));
             }
-            dialog.title("Add remote").w(px(440.)).child(view.clone())
+            dialog
+                .title("Add remote")
+                .w(px(440.))
+                .child(view.clone())
+                .on_ok(gitviber_ui::widgets::form_enter)
         });
     }
 

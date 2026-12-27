@@ -199,6 +199,7 @@ fn open(
         let ready = form.read(cx).ready(cx);
         let save = form.downgrade();
         dialog
+            .on_ok(gitviber_ui::widgets::form_enter)
             .title("Who's committing?")
             .w(px(448.))
             .child(

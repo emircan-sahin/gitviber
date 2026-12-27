@@ -330,6 +330,10 @@ pub fn open_reflog(repo: Entity<RepoState>, window: &mut Window, cx: &mut App) {
         }
     });
     window.open_dialog(cx, move |dialog, _, _| {
-        dialog.title("Reflog").w(px(640.)).child(view.clone())
+        dialog
+            .title("Reflog")
+            .w(px(640.))
+            .child(view.clone())
+            .on_ok(gitviber_ui::widgets::form_enter)
     });
 }

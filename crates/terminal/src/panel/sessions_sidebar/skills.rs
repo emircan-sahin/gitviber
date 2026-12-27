@@ -537,7 +537,7 @@ impl SessionsSidebar {
                 .margin_top(top)
                 .child(editor)
                 // Saving is ⌘↵ or the button: a stray Enter does nothing.
-                .on_ok(|_, _, _| false)
+                .on_ok(gitviber_ui::widgets::form_enter)
                 // Esc, the close button and a click outside.
                 .on_cancel(move |_, _, cx| {
                     cancel.update(cx, |e, cx| e.may_close(cx)).unwrap_or(true)

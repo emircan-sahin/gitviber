@@ -202,7 +202,12 @@ fn publish(s: &Entity<RepoState>, st: &RepoStatus, window: &mut Window, cx: &mut
     }
 }
 
-fn choose_remote(s: &Entity<RepoState>, st: &RepoStatus, window: &mut Window, cx: &mut App) {
+pub(crate) fn choose_remote(
+    s: &Entity<RepoState>,
+    st: &RepoStatus,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let title = format!("Publish {} to", st.branch.clone().unwrap_or_default());
     let (weak, remotes) = (s.downgrade(), st.remotes.clone());
     let first = std::cell::Cell::new(true);
@@ -228,6 +233,8 @@ fn choose_remote(s: &Entity<RepoState>, st: &RepoStatus, window: &mut Window, cx
             .title(title.clone())
             .w(px(320.))
             .child(div().flex().flex_col().gap_2().children(buttons))
+            // Enter presses the focused remote's button.
+            .on_ok(gitviber_ui::widgets::form_enter)
     });
 }
 

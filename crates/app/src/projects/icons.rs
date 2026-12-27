@@ -1,7 +1,7 @@
 use super::*;
 use gpui_kit::component::{
     WindowExt as _,
-    input::{Input, InputState},
+    input::{Input, InputEvent, InputState},
 };
 use std::hash::{Hash as _, Hasher as _};
 use std::io::{Cursor, Read as _};
@@ -187,7 +187,19 @@ pub(super) fn choose(project: String, cx: &mut App) {
 pub(super) fn website(project: String, w: &mut Window, cx: &mut App) {
     let url = cx.new(|cx| InputState::new(w, cx).placeholder("https://example.com"));
     let first = std::cell::Cell::new(true);
+    let named = project.clone();
+    // Enter in the field is "Use icon".
+    let sub = w.subscribe(&url, cx, move |url, e: &InputEvent, w, cx| {
+        let site = url.read(cx).value().trim().to_string();
+        if let InputEvent::PressEnter { .. } = e
+            && !site.is_empty()
+        {
+            w.close_dialog(cx);
+            set(named.clone(), Source::Website(site), cx);
+        }
+    });
     w.open_dialog(cx, move |d, w, cx| {
+        let _keep = &sub;
         if first.replace(false) {
             url.update(cx, |i, cx| i.focus(w, cx));
         }
@@ -195,6 +207,7 @@ pub(super) fn website(project: String, w: &mut Window, cx: &mut App) {
         let weak = url.downgrade();
         d.title("Use website icon")
             .w(px(380.))
+            .on_ok(gitviber_ui::widgets::form_enter)
             .child(Input::new(&url))
             .child(
                 div()

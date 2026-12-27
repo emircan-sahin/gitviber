@@ -475,6 +475,7 @@ fn open_dialog(window: &mut Window, cx: &mut App) {
         };
         dialog
             .title(title.clone())
+            .on_ok(gitviber_ui::widgets::form_enter)
             .w(px(512.))
             .child(
                 div()
