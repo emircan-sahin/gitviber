@@ -68,6 +68,7 @@ pub struct OpenOptions {
 pub fn init(cx: &mut App) {
     language::register_aliases();
     code::bind_keys(cx);
+    explorer::bind_keys(cx);
     gitviber_ui::kept_edits::register(cx, edits::KEPT);
     gitviber_ui::kept_edits::register_holds(
         cx,

@@ -1,3 +1,5 @@
+use std::sync::atomic::AtomicBool;
+
 use crate::state::{Core, Res};
 use crate::{clipboard, definitions, external, fs, git, grep, open_in};
 
@@ -109,6 +111,11 @@ pub fn list_files(core: &Core) -> Res<Vec<String>> {
 
 pub fn list_ignored(core: &Core) -> Res<Vec<fs::Entry>> {
     core.in_repo(fs::list_ignored)
+}
+
+/// The package files inside `dirs`, ignored folders of `list_ignored`; `stop` ends the walk.
+pub fn find_packages(core: &Core, dirs: Vec<String>, stop: &AtomicBool) -> Res<fs::Found> {
+    core.in_repo(move |r| Ok(fs::find_packages(r, &dirs, stop)))
 }
 
 /// Whether each path (repo-relative) is a file, a folder, or neither: for terminal links.

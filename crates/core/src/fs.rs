@@ -3,9 +3,11 @@
 
 use crate::git::{self, FileText};
 use serde::Serialize;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 pub fn resolve(root: &Path, rel: &str) -> Result<PathBuf, String> {
     resolve_under(root, &root.canonicalize().map_err(|e| e.to_string())?, rel)
@@ -225,6 +227,119 @@ pub fn list_ignored(root: &Path) -> Result<Vec<Entry>, String> {
         }
     }
     Ok(entries)
+}
+
+/// Endings of files people run or hand out. `gz` only as `.tar.gz`.
+const PACKAGES: [&str; 16] = [
+    "aab", "apk", "appimage", "deb", "dmg", "exe", "gz", "ipa", "jar", "msi", "msix", "pkg", "rpm",
+    "vsix", "whl", "zip",
+];
+
+/// Whether a file type (an ending in lower case) is a package's.
+pub fn is_package_type(end: &str) -> bool {
+    PACKAGES.contains(&end)
+}
+
+fn is_package(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    name.ends_with(".tar.gz")
+        || name
+            .rsplit_once('.')
+            .is_some_and(|(stem, end)| !stem.is_empty() && end != "gz" && is_package_type(end))
+}
+
+const WALK_ENTRIES: usize = 200_000;
+const WALK_TIME: Duration = Duration::from_millis(1500);
+
+/// What `find_packages` found, and how far it got.
+#[derive(Debug, Default)]
+pub struct Found {
+    pub paths: Vec<String>,
+    /// Folder entries looked at.
+    pub entries: usize,
+    /// Stopped at a limit or by its caller, with folders left.
+    pub cut: bool,
+}
+
+/// The package files inside `dirs`, ignored folders `list_ignored` gives whole: build output is
+/// where a dmg or an exe lives. Nearest levels first, never through a link or out of the repo, and
+/// bounded: `target/` alone can hold more than anyone waits for. `stop` ends it early.
+pub fn find_packages(root: &Path, dirs: &[String], stop: &AtomicBool) -> Found {
+    walk_packages(root, dirs, stop, WALK_ENTRIES, WALK_TIME)
+}
+
+/// Folders with nothing to hand out and much to go through: dependencies, caches, the insides of
+/// an app bundle and Cargo's working folders (`target/*/deps`, or `target/<triple>/*/deps`).
+fn passed_over(dir: &str) -> bool {
+    let mut up = dir.rsplit('/');
+    let name = up.next().unwrap_or(dir);
+    let cargo = matches!(name, "deps" | "build" | "incremental")
+        && up.skip(1).take(2).any(|part| part == "target");
+    cargo
+        || dir.split('/').any(|part| {
+            part == "node_modules"
+                || part.starts_with('.')
+                || part.to_ascii_lowercase().ends_with(".app")
+        })
+}
+
+fn walk_packages(
+    root: &Path,
+    dirs: &[String],
+    stop: &AtomicBool,
+    entries: usize,
+    time: Duration,
+) -> Found {
+    let mut found = Found::default();
+    let Ok(real_root) = root.canonicalize() else {
+        return found;
+    };
+    let until = Instant::now() + time;
+    let spent = || stop.load(Ordering::Relaxed) || Instant::now() >= until;
+    // The folders left, by their depth in the repo.
+    let mut levels: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+    for dir in dirs {
+        // git lists a link to a folder as ignored too.
+        let folder = !passed_over(dir)
+            && resolve_under(root, &real_root, dir)
+                .is_ok_and(|p| p.symlink_metadata().is_ok_and(|m| m.is_dir()));
+        if folder {
+            let depth = dir.split('/').count();
+            levels.entry(depth).or_default().push(dir.clone());
+        }
+    }
+    while let Some((depth, level)) = levels.pop_first() {
+        for dir in level {
+            if spent() {
+                found.cut = true;
+                return found;
+            }
+            let Ok(read) = std::fs::read_dir(root.join(&dir)) else {
+                continue;
+            };
+            for entry in read.filter_map(Result::ok) {
+                if found.entries >= entries || spent() {
+                    found.cut = true;
+                    return found;
+                }
+                found.entries += 1;
+                // The entry's own type: a link is neither a folder nor a file here.
+                let Ok(kind) = entry.file_type() else {
+                    continue;
+                };
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if kind.is_dir() {
+                    let path = format!("{dir}/{name}");
+                    if !passed_over(&path) {
+                        levels.entry(depth + 1).or_default().push(path);
+                    }
+                } else if kind.is_file() && is_package(&name) {
+                    found.paths.push(format!("{dir}/{name}"));
+                }
+            }
+        }
+    }
+    found
 }
 
 /// What a path in the repo is on disk.
@@ -877,6 +992,84 @@ mod tests {
                 entry("node_modules", "node_modules", true),
             ]
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn packages_are_found_in_ignored_folders_within_bounds() {
+        use std::os::unix::fs::symlink;
+        let sb = Sandbox::new("packages");
+        let root = &sb.0;
+        git::run(root, &["init", "-q"]).unwrap();
+        fs::write(
+            root.join(".gitignore"),
+            "dist/\ntarget/\nnode_modules/\nlinked\n",
+        )
+        .unwrap();
+        let outside = Sandbox::new("packages-outside");
+        fs::write(outside.0.join("out.dmg"), "x").unwrap();
+        for f in [
+            "dist/App.dmg",
+            "dist/setup.EXE",
+            "dist/app.tar.gz",
+            "dist/data.gz",
+            "dist/bundle.js",
+            "dist/.dmg",
+            "dist/.cache/no.dmg",
+            "dist/Tool.app/Contents/no.zip",
+            "dist/node_modules/no.zip",
+            "node_modules/pkg/no.zip",
+            "target/release/bundle/dmg/Deep.dmg",
+            "target/release/deps/no.zip",
+            "target/release/build/no.zip",
+            "target/aarch64/debug/incremental/no.zip",
+            "target/.fingerprint/no.zip",
+            "target/wheel.whl",
+        ] {
+            let path = root.join(f);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, "x").unwrap();
+        }
+        // Links out of the repo: a folder git lists as ignored, one inside a walked folder, a file.
+        symlink(&outside.0, root.join("linked")).unwrap();
+        symlink(&outside.0, root.join("dist/away")).unwrap();
+        symlink(outside.0.join("out.dmg"), root.join("dist/link.dmg")).unwrap();
+        let dirs: Vec<String> = list_ignored(root)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.is_dir)
+            .map(|e| e.path)
+            .collect();
+        assert!(dirs.iter().any(|d| d == "linked"), "{dirs:?}");
+        let stop = AtomicBool::new(false);
+        let found = find_packages(root, &dirs, &stop);
+        let mut paths = found.paths.clone();
+        paths.sort();
+        assert_eq!(
+            paths,
+            [
+                "dist/App.dmg",
+                "dist/app.tar.gz",
+                "dist/setup.EXE",
+                "target/release/bundle/dmg/Deep.dmg",
+                "target/wheel.whl",
+            ]
+        );
+        assert!(!found.cut);
+        // Out of the repo, or its git dir: nothing is read.
+        let away = ["../".to_string(), ".git".to_string()];
+        assert_eq!(find_packages(root, &away, &stop).entries, 0);
+
+        // Cut short, what is nearest has been seen.
+        let cut = walk_packages(root, &dirs, &stop, 12, WALK_TIME);
+        assert!(cut.cut);
+        assert_eq!(cut.entries, 12);
+        assert!(cut.paths.iter().any(|p| p == "dist/App.dmg"), "{cut:?}");
+        assert!(!cut.paths.iter().any(|p| p.ends_with("Deep.dmg")));
+        assert!(walk_packages(root, &dirs, &stop, WALK_ENTRIES, Duration::ZERO).cut);
+        stop.store(true, Ordering::Relaxed);
+        let stopped = find_packages(root, &dirs, &stop);
+        assert_eq!((stopped.entries, stopped.cut), (0, true));
     }
 
     /// git prints an ignored link to a folder as a file; the filter shows it as the tree does.

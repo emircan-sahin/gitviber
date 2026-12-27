@@ -3,15 +3,21 @@
 //! menu. Rows are a virtual list: only those on screen are built.
 
 pub mod tree;
+mod types;
+
+pub(crate) use types::bind_keys;
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
-use gitviber_core::{Core, api};
+use gitviber_core::{Core, api, fs};
 use gitviber_ui::ActiveAppTheme as _;
+use gitviber_ui::UiState;
 use gitviber_ui::keymap::explorer;
 use gitviber_ui::memory::Live;
 use gitviber_ui::widgets::{ChangeKind, FileIcon, PanelSkeleton};
@@ -20,7 +26,7 @@ use gitviber_ui::workspace::{
 };
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::Button;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{IndentInline, Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::{
     App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, FocusHandle,
@@ -69,14 +75,41 @@ pub const MIN_FILES: f32 = 80.;
 /// and the section takes spare room first, so neither is clipped while the other shows blank.
 pub const SECTION_FIRST: f32 = 1e4;
 
-/// The filter (⌘F in the explorer): every file git lists and the ignored ones, matched by path.
+/// Build output is looked through again this long after the last time, at the soonest.
+const WALK_EVERY: Duration = Duration::from_secs(10);
+
+/// The package files inside ignored folders, which git lists whole: looked for while the filter's
+/// box is open or a package type is on.
+#[derive(Default)]
+struct Built {
+    files: Arc<Vec<Node>>,
+    counts: Vec<(String, usize)>,
+    /// When the last walk that finished began.
+    walked: Option<Instant>,
+    /// The walk under way, or waiting its turn.
+    walk: Option<(Stop, Task<()>)>,
+}
+
+/// Ends a walk that is let go: its thread can't be cancelled from outside.
+struct Stop(Arc<AtomicBool>);
+
+impl Drop for Stop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// The filter: every file git lists and the ignored ones, matched by path and by type. There
+/// while its box is open (⌘F in the explorer) or some types are on.
 struct Filter {
-    input: Entity<InputState>,
+    /// The box, while it's open.
+    input: Option<(Entity<InputState>, Subscription)>,
     needle: String,
     files: Option<Arc<Vec<Node>>>,
+    /// The types among `files` with their counts, the most frequent first.
+    counts: Vec<(String, usize)>,
     found: usize,
     capped: bool,
-    _sub: Subscription,
     _load: Task<()>,
 }
 
@@ -131,6 +164,12 @@ pub struct ExplorerPanel {
     /// A path asked to be shown whose folders are still being listed.
     revealing: Option<SharedString>,
     filter: Option<Filter>,
+    /// The only file types shown, kept for the project (`ProjectOrg::types`).
+    types: Vec<String>,
+    /// The main worktree's path, which the types are kept under.
+    types_key: Option<String>,
+    types_row: types::Row,
+    built: Built,
     /// origin's page on GitHub, for links to a file there.
     web_url: Option<String>,
     /// Tracked files with unstaged edits: Discard Changes applies to them.
@@ -191,6 +230,8 @@ impl ExplorerPanel {
                         this.root = project.read(cx).root().to_path_buf();
                         this.tree = LazyTree::new();
                         this.unlisted = true;
+                        this.built = Built::default();
+                        this.load_types(&project, cx);
                         this.rebuild(cx);
                         this.refresh(cx);
                         crate::quick_open::warm(&this.root, revision, cx);
@@ -238,6 +279,10 @@ impl ExplorerPanel {
             editing: None,
             revealing: None,
             filter: None,
+            types: Vec::new(),
+            types_key: None,
+            types_row: types::Row::new(cx),
+            built: Built::default(),
             web_url: None,
             discardable: HashSet::new(),
             kb_menu: None,
@@ -260,6 +305,7 @@ impl ExplorerPanel {
         if let Some(project) = ctx.project.as_ref().filter(|p| p.read(cx).is_open()) {
             let revision = project.read(cx).revision();
             panel.unlisted = true;
+            panel.load_types(project, cx);
             panel.refresh(cx);
             crate::quick_open::warm(&panel.root, revision, cx);
         }
@@ -367,6 +413,7 @@ impl ExplorerPanel {
         self._status = Task::ready(());
         self.tree = LazyTree::new();
         self.unlisted = true;
+        self.built = Built::default();
         if let Some(f) = &mut self.filter {
             f.files = None;
             f._load = Task::ready(());
@@ -377,13 +424,15 @@ impl ExplorerPanel {
 
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         self.rows = match &mut self.filter {
-            Some(f) if !f.needle.is_empty() => match &f.files {
+            Some(f) if !f.needle.is_empty() || !self.types.is_empty() => match &f.files {
                 Some(files) => {
-                    let (rows, found, capped) = tree::matching_rows(files, &f.needle);
+                    let files = files.iter().chain(self.built.files.iter());
+                    let (rows, found, capped) = tree::matching_rows(files, &f.needle, &self.types);
                     (f.found, f.capped) = (found, capped);
                     rows
                 }
-                // The last tree until the files are listed.
+                // With types on, nothing rather than every file; else the last tree till listed.
+                None if !self.types.is_empty() => Vec::new(),
                 None => self.tree.rows(),
             },
             _ => self.tree.rows(),
@@ -418,10 +467,29 @@ impl ExplorerPanel {
         self.rows.iter().map(|r| r.node.path.to_string()).collect()
     }
 
-    /// The filter's text; None while it's closed.
+    /// The filter's text; None while its box is closed.
     #[cfg(test)]
     pub(crate) fn filter_needle(&self) -> Option<String> {
-        self.filter.as_ref().map(|f| f.needle.clone())
+        self.filter
+            .as_ref()
+            .filter(|f| f.input.is_some())
+            .map(|f| f.needle.clone())
+    }
+
+    /// The package files found in ignored folders, and whether a walk is under way or waiting.
+    #[cfg(test)]
+    pub(crate) fn built_for_test(&self) -> (Vec<String>, bool) {
+        let mut paths: Vec<String> = (self.built.files.iter())
+            .map(|n| n.path.to_string())
+            .collect();
+        paths.sort();
+        (paths, self.built.walk.is_some())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn types_for_test(&self) -> (Vec<String>, usize) {
+        let found = self.filter.as_ref().map_or(0, |f| f.found);
+        (self.types.clone(), found)
     }
 
     #[cfg(test)]
@@ -505,10 +573,10 @@ impl ExplorerPanel {
         self.delete(vec![node], window, cx);
     }
 
-    /// Opens the filter (⌘F here) and focuses it.
+    /// Opens the filter's box (⌘F here) and focuses it.
     pub(crate) fn open_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(f) = &self.filter {
-            f.input.update(cx, |s, cx| {
+        if let Some(input) = self.filter_input() {
+            input.update(cx, |s, cx| {
                 s.focus(window, cx);
                 s.select_all(window, cx);
             });
@@ -522,29 +590,45 @@ impl ExplorerPanel {
                 this.set_needle(needle, cx);
             }
         });
-        self.filter = Some(Filter {
-            input,
-            needle: String::new(),
-            files: None,
-            found: 0,
-            capped: false,
-            _sub: sub,
-            _load: Task::ready(()),
-        });
-        self.load_filter_files(cx);
+        match &mut self.filter {
+            Some(f) => f.input = Some((input, sub)),
+            None => {
+                self.filter = Some(Filter::new(Some((input, sub))));
+                self.load_filter_files(cx);
+            }
+        }
+        self.sync_walk(cx);
         cx.notify();
     }
 
-    /// Esc in the filter: clears it, then closes it.
-    fn filter_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(f) = &self.filter else { return };
-        let input = f.input.clone();
-        if input.read(cx).value().is_empty() {
-            return self.close_filter(window, cx);
+    /// The header's Filter button: opens the box, or closes the open one (types stay on).
+    pub fn toggle_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.filter_input() {
+            Some(_) => self.close_filter(window, cx),
+            None => self.open_filter(window, cx),
         }
-        // Setting the text sends no change: the rows follow here.
-        input.update(cx, |s, cx| s.set_value("", window, cx));
-        self.set_needle(String::new(), cx);
+    }
+
+    fn filter_input(&self) -> Option<Entity<InputState>> {
+        let (input, _) = self.filter.as_ref()?.input.as_ref()?;
+        Some(input.clone())
+    }
+
+    /// Esc in the filter: clears the text, then the types, then closes the box.
+    fn filter_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(input) = self.filter_input() else {
+            return;
+        };
+        if !input.read(cx).value().is_empty() {
+            // Setting the text sends no change: the rows follow here.
+            input.update(cx, |s, cx| s.set_value("", window, cx));
+            self.set_needle(String::new(), cx);
+        } else if !self.types.is_empty() {
+            input.update(cx, |s, cx| s.focus(window, cx));
+            self.set_types(Vec::new(), cx);
+        } else {
+            self.close_filter(window, cx);
+        }
     }
 
     fn set_needle(&mut self, needle: String, cx: &mut Context<Self>) {
@@ -555,20 +639,80 @@ impl ExplorerPanel {
         self.rebuild(cx);
     }
 
-    /// Leaving the filter, the file picked in it stays picked, shown in its folders.
+    /// Closes the box. The file picked in it stays picked, shown in its folders.
     fn close_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.filter.take().is_none() {
+        let Some(f) = &mut self.filter else { return };
+        if f.input.take().is_none() {
             return;
         }
+        f.needle.clear();
+        if self.types.is_empty() {
+            self.filter = None;
+        }
+        self.sync_walk(cx);
         self.picked.clear();
+        self.open_to_selected(cx);
+        self.focus.focus(window, cx);
+        self.rebuild(cx);
+    }
+
+    fn open_to_selected(&mut self, cx: &mut Context<Self>) {
         if let Some(selected) = self.selected.clone() {
             for dir in self.tree.open_to(&selected, false) {
                 self.load(dir, cx);
             }
             self.revealing = Some(selected);
         }
-        self.focus.focus(window, cx);
+    }
+
+    /// The project's kept types, listed with the next refresh.
+    fn load_types(&mut self, project: &Entity<Project>, cx: &mut Context<Self>) {
+        let project = project.read(cx);
+        let main = project.main_worktree().unwrap_or(project.root());
+        let key = main.to_string_lossy().into_owned();
+        self.types = UiState::get(cx)
+            .project_org
+            .types
+            .get(&key)
+            .cloned()
+            .unwrap_or_default();
+        self.types_key = Some(key);
+        if !self.types.is_empty() && self.filter.is_none() {
+            self.filter = Some(Filter::new(None));
+        }
+    }
+
+    /// Shows only `types` (empty: every file), and keeps that for the project.
+    fn set_types(&mut self, types: Vec<String>, cx: &mut Context<Self>) {
+        self.types = types;
+        if let Some(key) = &self.types_key {
+            UiState::update(cx, |s| s.project_org.set_types(key, &self.types));
+        }
+        match &self.filter {
+            None if !self.types.is_empty() => {
+                self.filter = Some(Filter::new(None));
+                self.load_filter_files(cx);
+            }
+            Some(f) if f.input.is_none() && self.types.is_empty() => {
+                self.filter = None;
+                self.open_to_selected(cx);
+            }
+            _ => {}
+        }
+        self.sync_walk(cx);
+        self.picked.clear();
         self.rebuild(cx);
+    }
+
+    fn toggle_type(&mut self, kind: &str, cx: &mut Context<Self>) {
+        let mut types = self.types.clone();
+        match types.iter().position(|t| t == kind) {
+            Some(i) => {
+                types.remove(i);
+            }
+            None => types.push(kind.to_string()),
+        }
+        self.set_types(types, cx);
     }
 
     fn load_filter_files(&mut self, cx: &mut Context<Self>) {
@@ -579,28 +723,31 @@ impl ExplorerPanel {
                     let listed = api::files::list_files(&core)?;
                     // A failure to list the ignored ones leaves the filter at what git lists.
                     let ignored = api::files::list_ignored(&core).unwrap_or_default();
-                    let name = |p: &str| p.rsplit('/').next().unwrap_or(p).to_string();
-                    let mut files: Vec<Node> = listed
-                        .into_iter()
-                        .map(|path| Node {
-                            name: name(&path).into(),
-                            path: path.into(),
-                            is_dir: false,
-                            ignored: false,
-                        })
+                    let mut files: Vec<Node> = (listed.into_iter())
+                        .map(|path| file_node(path, false))
                         .collect();
                     files.extend(ignored.into_iter().map(Node::from));
-                    Ok::<_, String>(files)
+                    let counts = tree::type_counts(&files);
+                    Ok::<_, String>((files, counts))
                 })
                 .await;
             _ = this.update(cx, |this, cx| match files {
-                Ok(files) => {
+                Ok((files, counts)) => {
                     if let Some(f) = &mut this.filter {
                         f.files = Some(Arc::new(files));
+                        f.counts = counts;
                     }
+                    this.sync_walk(cx);
                     this.rebuild(cx);
                 }
-                Err(e) => this.toast(Toast::error(e).title("Could not list files"), cx),
+                Err(e) => {
+                    // Types on with nothing listed yet: "No files match" rather than a skeleton.
+                    if let Some(f) = &mut this.filter {
+                        f.files.get_or_insert_default();
+                    }
+                    this.rebuild(cx);
+                    this.toast(Toast::error(e).title("Could not list files"), cx)
+                }
             });
         });
         if let Some(f) = &mut self.filter {
@@ -608,8 +755,70 @@ impl ExplorerPanel {
         }
     }
 
-    fn filtering(&self) -> bool {
-        self.filter.as_ref().is_some_and(|f| !f.needle.is_empty())
+    /// Starts the walk for package files, or stops it, as the filter wants them or no longer does.
+    fn sync_walk(&mut self, cx: &mut Context<Self>) {
+        let wanted = self.filter.as_ref().is_some_and(|f| {
+            f.input.is_some() || self.types.iter().any(|t| fs::is_package_type(t))
+        });
+        if !wanted {
+            self.built.walk = None;
+            return;
+        }
+        // git's list first: it says which folders are ignored.
+        let listed = self.filter.as_ref().is_some_and(|f| f.files.is_some());
+        if !listed || self.built.walk.is_some() {
+            return;
+        }
+        let now = cx.background_executor().now();
+        let wait = self.built.walked.map_or(Duration::ZERO, |at| {
+            WALK_EVERY.saturating_sub(now.duration_since(at))
+        });
+        let core = self.core.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let task = cx.spawn(async move |this, cx| {
+            if !wait.is_zero() {
+                cx.background_executor().timer(wait).await;
+            }
+            let at = cx.background_executor().now();
+            let listed = this.update(cx, |this, _| this.filter.as_ref()?.files.clone());
+            let Ok(Some(listed)) = listed else { return };
+            let found = cx
+                .background_spawn(async move {
+                    let dirs = (listed.iter())
+                        .filter(|n| n.is_dir && n.ignored)
+                        .map(|n| n.path.to_string())
+                        .collect();
+                    let found = api::files::find_packages(&core, dirs, &stopped)?;
+                    let files: Vec<Node> = (found.paths.into_iter())
+                        .map(|path| file_node(path, true))
+                        .collect();
+                    let counts = tree::type_counts(&files);
+                    Ok::<_, String>((files, counts))
+                })
+                .await;
+            _ = this.update(cx, |this, cx| {
+                this.built.walk = None;
+                this.built.walked = Some(at);
+                // A failure leaves the filter at what git lists, and what was found before.
+                if let Ok((files, counts)) = found {
+                    this.built.files = Arc::new(files);
+                    this.built.counts = counts;
+                    this.rebuild(cx);
+                }
+            });
+        });
+        self.built.walk = Some((Stop(stop), task));
+    }
+
+    /// The first look through the ignored folders is still under way: what's asked for may be there.
+    fn looking(&self) -> bool {
+        self.built.walk.is_some() && self.built.walked.is_none()
+    }
+
+    /// Text or types narrow the tree; the header's Filter button shows it.
+    pub fn filtering(&self) -> bool {
+        !self.types.is_empty() || self.filter.as_ref().is_some_and(|f| !f.needle.is_empty())
     }
 
     /// The repo's root listed with nothing in it, and no new entry being named there.
@@ -639,12 +848,26 @@ impl ExplorerPanel {
             origin.x + px(24.),
             origin.y + offset.y + row_h * (at as f32 + 1.),
         );
-        let me = cx.weak_entity();
-        window.defer(cx, move |window, cx| {
-            let menu = PopupMenu::build(window, cx, |menu, window, pcx| match me.upgrade() {
+        let this = cx.weak_entity();
+        self.show_menu(position, window, cx, move |menu, window, pcx| {
+            match this.upgrade() {
                 Some(this) => Self::build_menu(&this, node.clone(), menu, window, pcx),
                 None => menu,
-            });
+            }
+        });
+    }
+
+    /// Opens a menu of the panel's at `position`, the keyboard in it.
+    fn show_menu(
+        &self,
+        position: gpui_kit::Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        build: impl FnOnce(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static,
+    ) {
+        let me = cx.weak_entity();
+        window.defer(cx, move |window, cx| {
+            let menu = PopupMenu::build(window, cx, build);
             gpui_kit::Focusable::focus_handle(menu.read(cx), cx).focus(window, cx);
             let dismiss = cx.subscribe(&menu, {
                 let me = me.clone();
@@ -828,12 +1051,13 @@ impl ExplorerPanel {
             cx.stop_propagation();
             return;
         }
-        let tree = &self.tree;
-        let Some(k) = tree_key(&ks.key, &self.rows, cur, |p| tree.is_open(p)) else {
+        let (tree, filtering) = (&self.tree, self.filtering());
+        let Some(k) = tree_key(&ks.key, &self.rows, cur, |p| filtering || tree.is_open(p)) else {
             return;
         };
         cx.stop_propagation();
         match k {
+            TreeKey::Open(_) | TreeKey::Close(_) if filtering => {}
             TreeKey::Move(to) => {
                 // ↓ past the last row goes on into the section under the files.
                 let at_end = self.rows.is_empty() || cur == Some(self.rows.len() - 1);
@@ -1656,7 +1880,7 @@ impl ExplorerPanel {
                 }))
                 .into_any_element();
         };
-        let open = node.is_dir && self.tree.is_open(&node.path);
+        let open = node.is_dir && (self.filtering() || self.tree.is_open(&node.path));
         let status = self.status.get(&node.path).copied();
         let tone = if node.ignored {
             Some(t.subtle)
@@ -1785,6 +2009,30 @@ impl ExplorerPanel {
     }
 }
 
+impl Filter {
+    fn new(input: Option<(Entity<InputState>, Subscription)>) -> Self {
+        Filter {
+            input,
+            needle: String::new(),
+            files: None,
+            counts: Vec::new(),
+            found: 0,
+            capped: false,
+            _load: Task::ready(()),
+        }
+    }
+}
+
+fn file_node(path: String, ignored: bool) -> Node {
+    let name = path.rsplit('/').next().unwrap_or(&path).to_string();
+    Node {
+        name: name.into(),
+        path: path.into(),
+        is_dir: false,
+        ignored,
+    }
+}
+
 fn preview_modifier(m: &gpui_kit::Modifiers) -> bool {
     if cfg!(target_os = "macos") {
         m.platform && !m.control && !m.alt
@@ -1869,7 +2117,8 @@ pub(crate) fn restored(what: &str, undone: Result<(), String>) -> Toast {
 
 impl Render for ExplorerPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let _ = window;
+        let filter_box = self.render_filter(window, cx);
+        let types_line = self.render_types_line(cx);
         let t = cx.app_theme();
         let active: Option<SharedString> = self.workspace.upgrade().and_then(|ws| {
             let key = ws.read(cx).tabs().active_key()?.clone();
@@ -1952,40 +2201,11 @@ impl Render for ExplorerPanel {
                     this.hover_preview.update(cx, |p, cx| p.clear(cx));
                 }
             }))
-            .children(self.filter.as_ref().map(|f| {
-                let input = f.input.clone();
-                div()
-                    .id("explorer-filter")
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .h(px(32.))
-                    .px_2()
-                    .border_b_1()
-                    .border_color(t.border)
-                    // Esc is the box's action, which reaches here before any key listener.
-                    .on_action(cx.listener(
-                        |this, _: &gpui_kit::component::input::Escape, window, cx| {
-                            this.filter_escape(window, cx)
-                        },
-                    ))
-                    // ↓ or ↵ go to the rows.
-                    .capture_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
-                        if matches!(e.keystroke.key.as_str(), "down" | "enter") {
-                            this.focus.focus(window, cx);
-                            cx.stop_propagation();
-                        }
-                    }))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Input::new(&input).xsmall().appearance(false)),
-                    )
-            }))
+            .children(filter_box)
+            .children(types_line)
             .when(
                 self.filtering()
+                    && !self.looking()
                     && self
                         .filter
                         .as_ref()
@@ -2042,7 +2262,12 @@ impl Render for ExplorerPanel {
                 )
             })
             .when(
-                count == 0 && self.unlisted && self.root_failed.is_none(),
+                count == 0
+                    && self.root_failed.is_none()
+                    && (self.unlisted
+                        || (self.filtering() && self.looking())
+                        || (!self.types.is_empty()
+                            && self.filter.as_ref().is_some_and(|f| f.files.is_none()))),
                 |d| d.child(PanelSkeleton::new()),
             )
             .child(

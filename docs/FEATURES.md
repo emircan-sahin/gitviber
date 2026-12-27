@@ -549,6 +549,19 @@ writes a skill for them while agent control is on:
 
 ### The file explorer
 
+- **Filter** (the button at the panel's top right, or `⌘F` there) matches paths as you type; `*.md` is that
+  ending exactly, and `.md` also finds names that start so (`.env` finds `.env.local`, `.github` what is
+  in it). Under the box are the project's six most common file types that fit, with
+  counts, and the rest under More: click one or several to see only those files, in their folders.
+  Endings of one kind are one button (`md`/`markdown`/`mdx`, `jpg`/`jpeg`, `yml`/`yaml`, `ts`/`tsx`,
+  `js`/`jsx`/`mjs`/`cjs`). The types stay on for that project, through restarts, until **Show all**.
+  By keys: `Tab` from the box, `←` `→` between types, `Space` to toggle; `Esc` clears the text, then the
+  types, then closes. Ignored files count. Inside ignored folders (`target/`, `dist/`) only files people
+  run or hand out are looked for (`dmg`, `pkg`, `exe`, `msi`, `msix`, `deb`, `rpm`, `AppImage`, `apk`,
+  `aab`, `ipa`, `jar`, `whl`, `zip`, `vsix`, `tar.gz` as `gz`); their type comes after the three most
+  frequent. That look runs while the box is open or such a type is on, at most once in 10 s and for at
+  most 1.5 s or 200,000 entries, nearest levels first. It follows no links and skips `node_modules`,
+  folders starting with a dot, the insides of `*.app` and Cargo's `deps`, `build` and `incremental`.
 - Change bars in the gutter, quick open (`⌘P`), and rename, create and delete from the right-click menu.
   Changing only a name's letter case reaches git too, as a rename to commit.
 - Open in (`⇧⌘O`) opens the project, or a file at its line, in an editor or terminal you have. On macOS it

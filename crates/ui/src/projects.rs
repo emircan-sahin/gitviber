@@ -66,6 +66,9 @@ pub struct ProjectOrg {
     /// What a project showed for itself, looked for once a launch; a chosen icon wins.
     #[serde(deserialize_with = "lenient")]
     pub found: BTreeMap<String, FoundIcon>,
+    /// Path → the only file types its Explorer shows; no entry: every file.
+    #[serde(deserialize_with = "lenient")]
+    pub types: BTreeMap<String, Vec<String>>,
     /// As `ProjectFolder::extra`.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -404,6 +407,15 @@ impl ProjectOrg {
         self.colors.remove(path);
         self.icons.remove(path);
         self.found.remove(path);
+        self.types.remove(path);
+    }
+
+    pub fn set_types(&mut self, path: &str, types: &[String]) {
+        if types.is_empty() {
+            self.types.remove(path);
+        } else {
+            self.types.insert(path.into(), types.to_vec());
+        }
     }
 
     /// `path`, forgotten, back as `saved` had it: its pin, folder, manual place and color. A
@@ -425,6 +437,9 @@ impl ProjectOrg {
         }
         if let Some(color) = saved.colors.get(path) {
             self.colors.insert(path.to_string(), color.clone());
+        }
+        if let Some(types) = saved.types.get(path) {
+            self.types.insert(path.into(), types.clone());
         }
     }
 
@@ -457,6 +472,9 @@ impl ProjectOrg {
         }
         if let Some(c) = self.colors.remove(old) {
             self.colors.insert(new.to_string(), c);
+        }
+        if let Some(types) = self.types.remove(old) {
+            self.types.insert(new.into(), types);
         }
     }
 
@@ -768,10 +786,19 @@ mod tests {
         org.toggle_pin("/old");
         org.icons.insert("/old".into(), 42);
         org.set_color("/old", Some("teal"));
+        org.set_types("/old", &["md".into()]);
         org.relocate("/old", "/new");
         assert_eq!(org.pinned, ["/new"]);
         assert_eq!(org.swatch_of("/new").key, "teal");
         assert_eq!(org.icons.get("/new"), Some(&42));
+        assert_eq!(org.types["/new"], ["md"]);
+        let saved = org.clone();
+        org.forget("/new");
+        assert!(org.types.is_empty());
+        org.restore("/new", &saved);
+        assert_eq!(org.types["/new"], ["md"]);
+        org.set_types("/new", &[]);
+        assert!(org.types.is_empty());
         org.forget("/new");
         assert!(org.icons.is_empty());
         assert!(org.pinned.is_empty() && org.colors.is_empty());

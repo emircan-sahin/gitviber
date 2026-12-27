@@ -1104,6 +1104,230 @@ fn escape_clears_the_explorer_filter_then_closes_it(cx: &mut TestAppContext) {
     _ = std::fs::remove_dir_all(&repo);
 }
 
+/// The explorer's type buttons by the keys: Tab from the box, the arrows, Space; what's on
+/// stays for the project, follows the files and goes with Escape or Show all.
+#[gpui_kit::test]
+fn explorer_types_filter_by_keys_and_stay_with_their_project(cx: &mut TestAppContext) {
+    setup(cx);
+    let repo = small_repo("types");
+    std::fs::create_dir_all(repo.join("docs")).unwrap();
+    for file in ["README.md", "docs/guide.markdown", "docs/logo.png"] {
+        std::fs::write(repo.join(file), "x\n").unwrap();
+    }
+    let other = small_repo("types-other");
+    cx.update(gitviber_ui::install_core);
+    let open = |cx: &mut TestAppContext, root: &std::path::Path| {
+        let (host, cx) = cx.add_window_view(|_, cx| PanelHost(cx.new(Workspace::new), None));
+        let ws = host.read_with(cx, |h, _| h.0.clone());
+        cx.update(|window, cx| {
+            Workspace::register_window(&ws, window, cx);
+            ws.update(cx, |ws, cx| ws.open_project(root.to_path_buf(), window, cx));
+        });
+        cx.run_until_parked();
+        let panel = cx
+            .update(|window, cx| {
+                Workspace::ensure_panel(&ws, crate::explorer::PANEL_ID, window, cx)
+            })
+            .unwrap()
+            .view();
+        host.update(cx, |h, cx| {
+            h.1 = Some(panel.clone());
+            cx.notify();
+        });
+        let panel = panel.downcast::<crate::ExplorerPanel>().unwrap();
+        for _ in 0..2 {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked();
+        }
+        (panel, cx.update(|window, _| window.window_handle()))
+    };
+    let (panel, window) = open(cx, &repo);
+    let mut vcx = gpui_kit::VisualTestContext::from_window(window, cx);
+    let cx = &mut vcx;
+    let draw = |cx: &mut gpui_kit::VisualTestContext| {
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+    };
+    let keys = |cx: &mut gpui_kit::VisualTestContext, keys: &str| {
+        cx.simulate_keystrokes(keys);
+        draw(cx);
+    };
+    let state = |cx: &mut gpui_kit::VisualTestContext| {
+        cx.update(|_, cx| {
+            let p = panel.read(cx);
+            (p.filter_needle(), p.types_for_test().0, p.row_paths())
+        })
+    };
+    let whole = ["docs", "src", "a.txt", "README.md"]
+        .map(String::from)
+        .to_vec();
+    let md = ["docs", "docs/guide.markdown", "README.md"]
+        .map(String::from)
+        .to_vec();
+    assert_eq!(state(cx).2, whole);
+    cx.update(|window, cx| panel.update(cx, |p, cx| p.open_filter(window, cx)));
+    draw(cx);
+    // md has the most files, so it's first.
+    keys(cx, "tab space");
+    assert_eq!(
+        state(cx),
+        (Some(String::new()), vec!["md".into()], md.clone())
+    );
+    // Each of png, rs and txt has one file: by name.
+    keys(cx, "right space");
+    assert_eq!(state(cx).1, ["md", "png"]);
+    keys(cx, "space");
+    assert_eq!(state(cx).1, ["md"]);
+    // Both must fit: the text narrows what the types left.
+    keys(cx, "shift-tab");
+    cx.simulate_input("guide");
+    draw(cx);
+    assert_eq!(state(cx).2, ["docs", "docs/guide.markdown"]);
+    // Esc: the text, then the types, then the box.
+    keys(cx, "escape");
+    assert_eq!(state(cx).2, md);
+    keys(cx, "escape");
+    assert_eq!(state(cx), (Some(String::new()), vec![], whole.clone()));
+    keys(cx, "escape");
+    assert_eq!(state(cx).0, None);
+    // On again, the box closed: the types stay, and a new file of theirs shows and counts.
+    cx.update(|window, cx| panel.update(cx, |p, cx| p.toggle_filter(window, cx)));
+    draw(cx);
+    // The keys come back to the button they left.
+    keys(cx, "tab left space");
+    cx.update(|window, cx| panel.update(cx, |p, cx| p.toggle_filter(window, cx)));
+    draw(cx);
+    assert_eq!(state(cx), (None, vec!["md".into()], md));
+    assert!(cx.debug_bounds("explorer-types-line").is_some());
+    std::fs::write(repo.join("docs/new.mdx"), "x\n").unwrap();
+    cx.update(|_, cx| panel.update(cx, |p, cx| p.refresh(cx)));
+    draw(cx);
+    assert!(state(cx).2.contains(&"docs/new.mdx".to_string()));
+    assert_eq!(cx.update(|_, cx| panel.read(cx).types_for_test().1), 3);
+
+    // Another project has its own; this one, opened again, comes back filtered.
+    let (second, _) = open(cx, &other);
+    assert_eq!(
+        cx.update(|_, cx| second.read(cx).types_for_test().0),
+        [""; 0]
+    );
+    let (again, window) = open(cx, &repo);
+    let mut vcx = gpui_kit::VisualTestContext::from_window(window, cx);
+    let cx = &mut vcx;
+    let (types, rows) = cx.update(|_, cx| {
+        let p = again.read(cx);
+        (p.types_for_test().0, p.row_paths())
+    });
+    assert_eq!(types, ["md"]);
+    assert_eq!(
+        rows,
+        ["docs", "docs/guide.markdown", "docs/new.mdx", "README.md"]
+    );
+    // Past six types, the rest are in More's menu, which the keys open and use: rs and txt here.
+    for end in ["aa", "bb", "cc", "dd"] {
+        std::fs::write(repo.join(format!("more.{end}")), "x\n").unwrap();
+    }
+    let draw = |cx: &mut gpui_kit::VisualTestContext| {
+        for _ in 0..2 {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked();
+        }
+    };
+    cx.update(|window, cx| {
+        again.update(cx, |p, cx| {
+            p.refresh(cx);
+            p.toggle_filter(window, cx);
+        })
+    });
+    cx.run_until_parked();
+    draw(cx);
+    for key in ["tab", "left", "space", "down", "enter"] {
+        cx.simulate_keystrokes(key);
+        draw(cx);
+    }
+    let types =
+        |cx: &mut gpui_kit::VisualTestContext| cx.update(|_, cx| again.read(cx).types_for_test().0);
+    assert_eq!(types(cx), ["md", "rs"]);
+    // The keys are back on More, whose left neighbour is the sixth button.
+    cx.simulate_keystrokes("left space");
+    draw(cx);
+    assert_eq!(types(cx), ["md", "rs", "png"]);
+    _ = std::fs::remove_dir_all(&repo);
+    _ = std::fs::remove_dir_all(&other);
+}
+
+/// A dmg in an ignored folder: looked for once the box is open or `dmg` is on, at most once in
+/// 10 s, and no longer once neither is.
+#[gpui_kit::test]
+fn explorer_types_find_packages_in_ignored_folders(cx: &mut TestAppContext) {
+    setup(cx);
+    let repo = small_repo("built");
+    std::fs::create_dir_all(repo.join("dist")).unwrap();
+    std::fs::write(repo.join(".gitignore"), "dist/\n").unwrap();
+    std::fs::write(repo.join("dist/App.dmg"), "x\n").unwrap();
+    cx.update(gitviber_ui::install_core);
+    let (host, cx) = cx.add_window_view(|_, cx| PanelHost(cx.new(Workspace::new), None));
+    let ws = host.read_with(cx, |h, _| h.0.clone());
+    cx.update(|window, cx| {
+        Workspace::register_window(&ws, window, cx);
+        ws.update(cx, |ws, cx| ws.open_project(repo.clone(), window, cx));
+    });
+    cx.run_until_parked();
+    let panel = cx
+        .update(|window, cx| Workspace::ensure_panel(&ws, crate::explorer::PANEL_ID, window, cx))
+        .unwrap()
+        .view();
+    host.update(cx, |h, cx| {
+        h.1 = Some(panel.clone());
+        cx.notify();
+    });
+    let panel = panel.downcast::<crate::ExplorerPanel>().unwrap();
+    let draw = |cx: &mut gpui_kit::VisualTestContext| {
+        for _ in 0..2 {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked();
+        }
+    };
+    let toggle_box = |cx: &mut gpui_kit::VisualTestContext| {
+        cx.update(|window, cx| panel.update(cx, |p, cx| p.toggle_filter(window, cx)));
+        draw(cx);
+    };
+    let built =
+        |cx: &mut gpui_kit::VisualTestContext| cx.update(|_, cx| panel.read(cx).built_for_test());
+    let one = vec!["dist/App.dmg".to_string()];
+    let two = vec!["dist/App.dmg".to_string(), "dist/Two.dmg".to_string()];
+    draw(cx);
+    assert_eq!(built(cx), (vec![], false));
+    toggle_box(cx);
+    assert_eq!(built(cx), (one.clone(), false));
+    // One file each of dmg, rs and txt: by name, so dmg is first.
+    cx.simulate_keystrokes("tab space");
+    draw(cx);
+    let rows = |cx: &mut gpui_kit::VisualTestContext| cx.update(|_, cx| panel.read(cx).row_paths());
+    assert_eq!(rows(cx), ["dist", "dist/App.dmg"]);
+    // The type keeps the look going with the box closed, but not at every change.
+    toggle_box(cx);
+    std::fs::write(repo.join("dist/Two.dmg"), "x\n").unwrap();
+    cx.update(|_, cx| panel.update(cx, |p, cx| p.refresh(cx)));
+    draw(cx);
+    assert_eq!(built(cx), (one, true));
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(10));
+    draw(cx);
+    assert_eq!(built(cx), (two.clone(), false));
+    assert_eq!(rows(cx), ["dist", "dist/App.dmg", "dist/Two.dmg"]);
+    // Box open and waiting its turn: closing it with no type on lets the walk go.
+    toggle_box(cx);
+    cx.simulate_keystrokes("tab space");
+    draw(cx);
+    cx.update(|_, cx| panel.update(cx, |p, cx| p.refresh(cx)));
+    draw(cx);
+    assert_eq!(built(cx), (two, true));
+    toggle_box(cx);
+    assert!(!built(cx).1);
+    _ = std::fs::remove_dir_all(&repo);
+}
+
 /// The scrollbar's map shows the whole file's bars and find matches on the first frame, with
 /// nothing scrolled, and again after soft wrap, an edit and a query: each time the same as every
 /// bar and match placed on its own from the display map.
