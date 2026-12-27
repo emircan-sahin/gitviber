@@ -1623,10 +1623,12 @@ impl TerminalPanel {
         use gitviber_refs::worktrees::WorktreeEvent;
         let (path, run) = match event {
             WorktreeEvent::Created { command: None, .. } => return,
+            // An empty Run field still asks for the terminal: its Enter alone drew a second
+            // prompt.
             WorktreeEvent::Created {
                 path,
                 command: Some(c),
-            } => (path, Some(format!("{c}\r"))),
+            } => (path, (!c.is_empty()).then(|| format!("{c}\r"))),
             WorktreeEvent::OpenTerminal { path } => (path, None),
             WorktreeEvent::ResumeConversation { path } => {
                 return self.ask_conversation(PathBuf::from(path), window, cx);
@@ -6219,6 +6221,46 @@ mod tests {
         cx.update(|window, _| window.remove_window());
         cx.run_until_parked();
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A new worktree's terminal with nothing to run types nothing: an Enter at its first
+    /// prompt showed the prompt twice.
+    #[gpui::test]
+    fn a_new_worktrees_terminal_types_only_a_command(cx: &mut TestAppContext) {
+        real_shells(cx);
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            gitviber_ui::test_support::install_theme(cx);
+            crate::init(cx);
+        });
+        let core = Arc::new(Core::new(Arc::new(|_| {})));
+        let dir = std::env::temp_dir();
+        let (panel, cx) = cx.add_window_view(|window, cx| {
+            TerminalPanel::new(
+                core.clone(),
+                dir.clone(),
+                TerminalConfig::default(),
+                TerminalTheme::dark(),
+                window,
+                cx,
+            )
+        });
+        let mut typed = |command: &str| {
+            panel.update_in(cx, |p, window, cx| {
+                let made = gitviber_refs::worktrees::WorktreeEvent::Created {
+                    path: dir.to_string_lossy().into_owned(),
+                    command: Some(command.into()),
+                };
+                p.on_worktree(&made, window, cx);
+                let pane = p.active_pane().expect("its terminal");
+                pane.read(cx).run.clone()
+            })
+        };
+        assert_eq!(typed(""), None);
+        assert_eq!(typed("claude").as_deref(), Some("claude\r"));
+        panel.update(cx, |p, cx| p.close_all(cx));
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
     }
 
     /// The panel under a focusable stand-in for the commit box.
