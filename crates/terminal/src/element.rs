@@ -88,6 +88,8 @@ pub(crate) struct Frame {
     hitbox: Hitbox,
     metrics: Metrics,
     background: Hsla,
+    /// How far an unfocused pane's content fades into that background (`TerminalPane::dim`).
+    dim: f32,
     rows: Vec<(Pixels, Rc<RowShape>)>,
     /// Inline graphics (Kitty / iTerm2) painted behind text (`z < 0`) and above text (`z >= 0`).
     behind_images: Vec<(Bounds<Pixels>, Arc<RenderImage>)>,
@@ -1023,6 +1025,7 @@ impl Element for TerminalElement {
             hitbox,
             metrics,
             background: default_bg,
+            dim: self.pane.read(cx).dim,
             rows,
             behind_images,
             front_images,
@@ -1195,6 +1198,11 @@ impl Element for TerminalElement {
                 gpui::transparent_black(),
                 BorderStyle::Solid,
             ));
+        }
+        // The background laid over what's drawn: the text fades and the paper keeps its color,
+        // which opacity on the pane would let show whatever is behind it through.
+        if frame.dim > 0. {
+            window.paint_quad(fill(bounds, frame.background.opacity(frame.dim)));
         }
 
         let pane = self.pane.clone();

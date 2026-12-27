@@ -1963,7 +1963,6 @@ impl Render for TerminalPane {
             .key_context(crate::PANE_CONTEXT)
             .size_full()
             .relative()
-            .opacity(1. - self.dim)
             .when_some(a11y, |d, (label, text)| {
                 d.role(gpui::Role::Terminal)
                     .aria_label(label)

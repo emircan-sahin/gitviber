@@ -78,6 +78,7 @@ on GitHub are its section below.
 - **A dictation waiting to be copied** can be brought back with Undo after Escape or ✕ dismissed it.
 - **A setting that couldn't be written**, on a full disk say, is written by the next save instead of being forgotten.
 - **Notices** end above the status bar instead of covering it.
+- **A split terminal's unfocused panes** keep the background's color, in light themes no longer a heavy grey: only their text fades.
 - **"Committed · Undo" no longer stays until you close it.** Every notice with an Undo goes after 8 seconds, waiting while you point at it or the window is in the background; `⌘Z` and the top bar still undo.
 - **Deleting the `>` of a command search** lists your files, instead of staying on "Listing files…".
 - **One `Esc` closes the command palette and quick open,** whatever is typed, instead of first emptying the box.
