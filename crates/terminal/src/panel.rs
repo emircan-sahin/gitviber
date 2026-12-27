@@ -5654,7 +5654,9 @@ mod tests {
             !names(cx).is_empty()
         });
         assert!(started, "a shell");
-        pane.update(cx, |p, _| p.set_title_for_test("mysql -u root -pSECRET shop"));
+        pane.update(cx, |p, _| {
+            p.set_title_for_test("mysql -u root -pSECRET shop")
+        });
         assert_eq!(names(cx), ["Terminal 1"]);
         let id = panel.read_with(cx, |p, _| *p.panes.keys().next().expect("a pane"));
         panel.update(cx, |p, cx| p.rename_pane_from_sidebar(id, "db".into(), cx));

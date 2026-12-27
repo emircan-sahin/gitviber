@@ -1,10 +1,12 @@
 //! The status bar's resource use: the whole computer's CPU and memory, grey while fine, then the
 //! free space of the open project's disk. The tooltip says what is using the most: apps, and the
-//! terminals' sessions by name. One meter for every window, running only while a window showing it
-//! is the active one; the walk over all processes only while the pointer is on the numbers.
+//! terminals' sessions by name. One meter for every window: it reads every other second while a
+//! window showing it is the active one, every fifth while one is only on screen, and not at all
+//! while none is. The walk over all processes runs only while the pointer is on the numbers.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use gitviber_core::usage::{
@@ -25,6 +27,8 @@ use gpui_kit::{
 
 /// A new number draws the status bar again; the panels are cached and stay as they are.
 const EVERY: Duration = Duration::from_secs(2);
+/// The wait while the window is only on screen: beside another app, or behind Settings.
+const BEHIND: Duration = Duration::from_secs(5);
 /// The wait for the second reading, which the first has a CPU share against. No shorter: macOS
 /// hands an app that asks for these counts more than a couple of times a second an old copy.
 const SOON: Duration = Duration::from_secs(1);
@@ -280,7 +284,13 @@ struct Monitor {
     /// Each shown project folder's disk, and when it was read; None where it can't be.
     disks: HashMap<PathBuf, (Instant, Option<Room>)>,
     items: Vec<WeakEntity<Item>>,
+    meter: Arc<Mutex<Meter>>,
     task: Option<Task<()>>,
+    /// The task is in its long wait, which a window coming to the front cuts short.
+    behind: bool,
+    /// How many readings the rounds took.
+    #[cfg(test)]
+    read: u32,
     /// The walks over all processes, while the pointer is on the numbers.
     walk: Option<Task<()>>,
     /// The heaviest of the last walk; None until one has CPU shares.
@@ -301,11 +311,25 @@ impl Monitor {
         cx.update_global::<Shared, _>(|s, _| s.0.clone())
     }
 
-    fn watched(&mut self, cx: &App) -> bool {
+    /// How long until the next reading; None with no window on screen to show it, minimized and
+    /// covered ones not being.
+    fn pace(&mut self, cx: &App) -> Option<Duration> {
         self.items.retain(|i| i.upgrade().is_some());
-        self.items
-            .iter()
-            .any(|i| i.upgrade().is_some_and(|i| i.read(cx).active))
+        let mut pace = None;
+        for item in self.items.iter().filter_map(WeakEntity::upgrade) {
+            let item = item.read(cx);
+            if item.active {
+                return Some(EVERY);
+            }
+            if item.visible {
+                pace = Some(BEHIND);
+            }
+        }
+        pace
+    }
+
+    fn watched(&mut self, cx: &App) -> bool {
+        self.pace(cx) == Some(EVERY)
     }
 
     /// The folders on screen whose disk hasn't been read for a while.
@@ -341,51 +365,74 @@ impl Monitor {
         }
     }
 
-    /// Starts the rounds, unless they run: two readings a second apart, then one every other
-    /// second for as long as an active window shows them.
+    /// Starts the rounds, unless they run.
     fn wake(&mut self, cx: &mut Context<Self>) {
         if self.task.is_some() {
             return;
         }
         // The color stays with its number; the readings before the pause don't count towards
-        // the next one.
+        // the next one, and neither does the time it lasted.
         self.recent.clear();
+        self.meter = Arc::default();
+        self.rounds(cx);
+    }
+
+    /// A window showing the numbers came to the front: they are read at once if the next
+    /// reading was a long wait away.
+    fn front(&mut self, cx: &mut Context<Self>) {
+        if self.behind {
+            self.task = None;
+            self.rounds(cx);
+        } else {
+            self.wake(cx);
+        }
+    }
+
+    /// Reads, waits as `pace` says and reads again, until no window on screen shows the numbers.
+    fn rounds(&mut self, cx: &mut Context<Self>) {
+        self.behind = false;
+        let meter = self.meter.clone();
         self.task = Some(cx.spawn(async move |this, cx| {
-            let mut meter = Meter::default();
             let mut read = 0u32;
             loop {
                 let Ok(due) = this.update(cx, |m, cx| m.disks_due(cx)) else {
                     return;
                 };
-                let (next, load, disks) = cx
+                let meter = meter.clone();
+                let (load, disks) = cx
                     .background_spawn(async move {
-                        let load = meter.read();
-                        (meter, load, read_disks(due))
+                        let load = meter.lock().unwrap_or_else(|e| e.into_inner()).read();
+                        (load, read_disks(due))
                     })
                     .await;
-                meter = next;
                 read = read.saturating_add(1);
-                if this
-                    .update(cx, |m, cx| {
-                        m.take(load, cx);
-                        m.take_disks(disks, cx);
-                    })
-                    .is_err()
-                {
+                let Ok(wait) = this.update(cx, |m, cx| {
+                    #[cfg(test)]
+                    {
+                        m.read += 1;
+                    }
+                    m.take(load, cx);
+                    m.take_disks(disks, cx);
+                    // The second follows soon where the first had nothing to compare with.
+                    let wait = match load.cpu {
+                        None if read == 1 => SOON,
+                        _ => m.pace(cx).unwrap_or(EVERY),
+                    };
+                    m.behind = wait == BEHIND;
+                    wait
+                }) else {
                     return;
-                }
-                cx.background_executor()
-                    .timer(if read == 1 { SOON } else { EVERY })
-                    .await;
+                };
+                cx.background_executor().timer(wait).await;
                 // The first two readings always happen, so the bar has something to show.
                 if read > 1
                     && !this
                         .update(cx, |m, cx| {
-                            let watched = m.watched(cx);
-                            if !watched {
+                            let shown = m.pace(cx).is_some();
+                            if !shown {
                                 m.task = None;
                             }
-                            watched
+                            shown
                         })
                         .unwrap_or(false)
                 {
@@ -638,6 +685,8 @@ fn tip(monitor: &Monitor, cx: &App) -> AnyElement {
 struct Item {
     monitor: Entity<Monitor>,
     active: bool,
+    /// The window is on screen: not minimized, hidden or fully covered.
+    visible: bool,
     /// The open project's folder.
     root: Option<PathBuf>,
     /// A merge or rebase is under way, which takes room on the right.
@@ -660,6 +709,12 @@ impl Item {
             cx.observe_window_activation(window, |item: &mut Item, window, cx| {
                 item.active = window.is_window_active();
                 if item.active {
+                    item.monitor.update(cx, |m, cx| m.front(cx));
+                }
+            }),
+            cx.observe_window_visibility(window, |item: &mut Item, visibility, _, cx| {
+                item.visible = visibility.is_visible();
+                if item.visible {
                     item.monitor.update(cx, |m, cx| m.wake(cx));
                 }
             }),
@@ -667,6 +722,7 @@ impl Item {
         Item {
             monitor,
             active: window.is_window_active(),
+            visible: window.is_visible(),
             root: None,
             operation: false,
             _read: Task::ready(()),
@@ -843,7 +899,9 @@ pub(crate) fn take_for_test(cpu: f32, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{AnyWindowHandle, Modifiers, TestAppContext, VisualTestContext, px};
+    use gpui_kit::{
+        AnyWindowHandle, Modifiers, TestAppContext, VisualTestContext, WindowVisibility, px,
+    };
 
     use super::*;
 
@@ -1103,11 +1161,11 @@ mod tests {
         }
     }
 
-    /// The sampler reads while an active window shows the item, stops when none does, starts
-    /// again, and a closed window's item goes.
+    /// The sampler reads every other second while an active window shows the item, every fifth
+    /// while one is only on screen, not at all while none is; and a closed window's item goes.
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     #[gpui_kit::test]
-    fn it_samples_only_while_an_active_window_shows_it(cx: &mut TestAppContext) {
+    fn it_samples_as_often_as_its_window_is_looked_at(cx: &mut TestAppContext) {
         gitviber_ui::test_support::config_dir("app-usage");
         cx.update(gitviber_ui::init);
         let running = |cx: &mut VisualTestContext| {
@@ -1135,12 +1193,34 @@ mod tests {
         assert!(vcx.debug_bounds("status-usage").is_some());
         assert!(vcx.debug_bounds("status-disk").is_some());
 
+        let read =
+            |cx: &mut VisualTestContext| cx.update(|_, cx| Monitor::shared(cx).read(cx).read);
+        // The readings in ten seconds, once the wait already under way is over.
+        let in_ten = |cx: &mut VisualTestContext| {
+            pass(cx, BEHIND.as_secs() + 1);
+            let before = read(cx);
+            pass(cx, 10);
+            read(cx) - before
+        };
+        assert_eq!(in_ten(&mut vcx), 5);
         vcx.deactivate_window();
-        pass(&mut vcx, EVERY.as_secs() + 1);
-        assert!(!running(&mut vcx), "nothing runs behind another window");
+        assert_eq!(in_ten(&mut vcx), 2, "beside another app");
+        // Back in front, one at once, whatever was left of the wait.
+        let before = read(&mut vcx);
         vcx.update(|window, _| window.activate_window());
         vcx.run_until_parked();
-        assert!(running(&mut vcx));
+        assert_eq!(read(&mut vcx) - before, 1);
+        assert_eq!(in_ten(&mut vcx), 5);
+
+        vcx.deactivate_window();
+        vcx.simulate_visibility_change(WindowVisibility::Hidden);
+        assert_eq!(in_ten(&mut vcx), 0, "minimized or covered");
+        assert!(!running(&mut vcx));
+        vcx.simulate_visibility_change(WindowVisibility::Visible);
+        vcx.run_until_parked();
+        assert!(running(&mut vcx), "uncovered, not yet in front");
+        vcx.update(|window, _| window.activate_window());
+        vcx.run_until_parked();
 
         let snapshot = vcx.update(|_, cx| cx.leak_detector_snapshot());
         for _ in 0..10 {
@@ -1169,14 +1249,23 @@ mod tests {
         draw(&mut vcx);
         pass(&mut vcx, 3);
         vcx.deactivate_window();
-        pass(&mut vcx, 3);
+        vcx.simulate_visibility_change(WindowVisibility::Hidden);
+        pass(&mut vcx, BEHIND.as_secs() + 1);
         for _ in 0..RISE {
             vcx.update(|_, cx| take_for_test(97., cx));
         }
         let level = |cx: &mut VisualTestContext| {
-            cx.update(|_, cx| Monitor::shared(cx).read(cx).shown.as_ref().unwrap().cpu_level)
+            cx.update(|_, cx| {
+                Monitor::shared(cx)
+                    .read(cx)
+                    .shown
+                    .as_ref()
+                    .unwrap()
+                    .cpu_level
+            })
         };
         assert_eq!(level(&mut vcx), Level::Red);
+        vcx.simulate_visibility_change(WindowVisibility::Visible);
         vcx.update(|window, _| window.activate_window());
         vcx.run_until_parked();
         assert_eq!(level(&mut vcx), Level::Red);

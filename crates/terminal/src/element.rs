@@ -1556,7 +1556,12 @@ mod tests {
                 "{grey}"
             );
         }
-        assert!(ratio(luminance(lift_contrast(hex("#3b4048"), dark, 3.)), luminance(dark)) < 3.1);
+        assert!(
+            ratio(
+                luminance(lift_contrast(hex("#3b4048"), dark, 3.)),
+                luminance(dark)
+            ) < 3.1
+        );
         let mut set = Colors::default();
         set[NamedColor::Foreground] = Some(Rgb {
             r: 0x3b,
