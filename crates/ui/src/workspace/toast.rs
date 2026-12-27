@@ -334,7 +334,10 @@ pub fn bound_to_project(note: Notification) -> Notification {
 /// Takes down the notices bound to the project that was open, once this update is done.
 pub(super) fn drop_project_notices(window: &mut Window, cx: &mut App) {
     window.defer(cx, |window, cx| {
-        window.remove_notification::<OfProject>(cx);
+        // A window without the root has no notices to take down (a bare one in a test).
+        if window.root::<gpui_kit::base::Root>().flatten().is_some() {
+            window.remove_notification::<OfProject>(cx);
+        }
     });
 }
 
