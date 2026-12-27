@@ -50,3 +50,11 @@ gtk = "=0.18.2"
 objc2 = "=0.6.4"
 # UNUserNotificationCenter's completion handlers (notifications.rs).
 block2 = "=0.6.2"
+
+[dev-dependencies]
+# Not used here: they give this crate's tests the dependency features of every other build, so checking
+# or testing it alone doesn't build those crates again. gitviber-assets doesn't depend on this crate.
+gitviber-assets = { path = "../assets" }
+gpui-test.workspace = true
+gpui-snapshot-platform.workspace = true
+digest.workspace = true

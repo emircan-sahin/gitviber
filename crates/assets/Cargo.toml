@@ -12,3 +12,28 @@ name = "gitviber_assets"
 
 [dependencies]
 gpui-kit.workspace = true
+
+# Not used here. These are the features the whole app turns on in crates below gpui; naming them in the crate
+# under all others gives each `-p` choice the same ones. Without them `-p gitviber-ui` and
+# `-p gitviber-terminal` each built their own gpui and everything above it. Keep at the locked versions.
+base64 = "=0.23.1"
+bitflags = { version = "=2.13.2", features = ["serde"] }
+fontdb = "=0.23.0"
+getrandom = { version = "=0.4.3", features = ["std", "sys_rng"] }
+httparse = "=1.10.1"
+percent-encoding = "=2.3.2"
+phf = { version = "=0.11.3", features = ["macros"] }
+regex-automata = "=0.4.18"
+ttf-parser = { version = "=0.25.1", features = ["gvar-alloc"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "=1.1.5", default-features = false, features = ["termios"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Not used here, as above.
+objc2-core-foundation = "=0.3.2"
+
+[dev-dependencies]
+gpui-test.workspace = true
+gpui-snapshot-platform.workspace = true
+digest.workspace = true

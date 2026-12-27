@@ -61,6 +61,8 @@ serde_json = "=1.0.151"
 chrono = "=0.4.45"
 # Core's events cross to the UI thread over its channel.
 futures = "=0.3.34"
+# Only for its feature, in tests and snapshot builds: the updater's signing test crate turns it on.
+digest = { version = "=0.10.7", features = ["mac", "std"] }
 
 # gpui-base with two changes (vendor/gpui-base/PATCH.md): closed markdown documents' shaped text
 # was kept in a table swept only every 4096 entries, and the code editor gains blocks between
