@@ -597,7 +597,7 @@ impl SessionsSidebar {
                     )
             })
             .child(match &key {
-                Some(path) => project_tile(path, 16., cx),
+                Some(path) => project_tile(path, t.scaled(16.).into(), cx),
                 None => div().flex_none().child(
                     Icon::new(IconName::Folder)
                         .size(px(14.))

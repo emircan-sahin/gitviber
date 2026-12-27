@@ -196,7 +196,7 @@ impl Render for ProjectMenu {
                             .text_size(t.scaled(12.))
                             .when(at == hot, |d| d.bg(t.active))
                             .hover(|s| s.bg(t.hover))
-                            .child(project_tile(path, 16., cx))
+                            .child(project_tile(path, t.scaled(16.).into(), cx))
                             .child(
                                 div()
                                     .min_w_0()

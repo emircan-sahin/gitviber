@@ -144,20 +144,31 @@ pub fn project_name(path: &str) -> &str {
 }
 
 /// The letters a project's tile shows: its name's first two words' initials (`git_viber` GV,
-/// `GitViber` GV), else its first two letters.
+/// `GitViber` GV), else its first two letters. A second word that is a number gives its last
+/// digit, so that `project-01` and `project-02` differ (P1, P2).
 pub fn initials(name: &str) -> String {
-    let mut words: Vec<char> = Vec::new();
+    let mut words: Vec<String> = Vec::new();
     let mut was: Option<char> = None;
     for c in name.chars() {
         let starts = c.is_alphanumeric()
             && was.is_none_or(|w| !w.is_alphanumeric() || (w.is_lowercase() && c.is_uppercase()));
         if starts {
-            words.push(c);
+            words.push(c.into());
+        } else if let Some(word) = words.last_mut().filter(|_| c.is_alphanumeric()) {
+            word.push(c);
         }
         was = Some(c);
     }
     let letters: String = match words.as_slice() {
-        [a, b, ..] => [*a, *b].iter().collect(),
+        [a, b, ..] => {
+            let number = b.chars().all(|c| c.is_ascii_digit());
+            let b = if number {
+                b.chars().last()
+            } else {
+                b.chars().next()
+            };
+            a.chars().take(1).chain(b).collect()
+        }
         _ => name
             .chars()
             .filter(|c| c.is_alphanumeric())
@@ -597,6 +608,10 @@ mod tests {
             ("senchabot", "SE"),
             (".dotfiles", "DO"),
             ("x", "X"),
+            ("project-01", "P1"),
+            ("project-02", "P2"),
+            ("sprint 12", "S2"),
+            ("v2-app", "VA"),
             ("ışık-ev", "IE"),
             ("__", "?"),
         ] {
