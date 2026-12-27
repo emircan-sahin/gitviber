@@ -25,6 +25,12 @@ network, your disk and your logins.
   repositories, or logs), always masked in the UI, and Gemini keys (`AIza…`, `?key=…`) are
   redacted from `errors.log`.
 
+## Your computer
+
+The status bar reads how busy your computer's CPU and memory are and how much disk is free. While
+the pointer is on those numbers it also reads the names, CPU and memory of your running programs, to
+list the heaviest. Never their command lines. Nothing of it is written down or sent anywhere.
+
 ## Your GitHub login
 
 GitViber has no sign-in of its own. It borrows a login you already have, the GitHub CLI

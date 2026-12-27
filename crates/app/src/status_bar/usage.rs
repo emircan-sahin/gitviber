@@ -1,51 +1,138 @@
-//! The status bar's resource use: the CPU and memory of GitViber and what runs in its terminals,
-//! the tooltip naming the sessions using the most and the whole machine's GPU, then the free
-//! space of the open project's disk. One sampler for every window, running only while a window
-//! showing it is the active one.
+//! The status bar's resource use: the whole computer's CPU and memory, grey while fine, then the
+//! free space of the open project's disk. The tooltip says what is using the most: apps, and the
+//! terminals' sessions by name. One meter for every window, running only while a window showing it
+//! is the active one; the walk over all processes only while the pointer is on the numbers.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use gitviber_core::usage::{Disk, Reading, SUPPORTED, Sampler, Usage};
-use gitviber_terminal::session_shells;
+use gitviber_core::usage::{
+    Disk, Eater, Load, Memory, Meter, Pressure, Processes, SUPPORTED, Walk, Who,
+};
+use gitviber_terminal::{SessionShell, session_shells};
 use gitviber_ui::memory::Live;
 use gitviber_ui::projects::project_name;
+use gitviber_ui::theme::ThemeId;
 use gitviber_ui::{ActiveAppTheme, UiState};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, BorrowAppContext as _, Context, Entity, Global,
+    AnyElement, App, AppContext as _, BorrowAppContext as _, Context, Entity, Global, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window, div,
-    prelude::FluentBuilder as _,
+    prelude::FluentBuilder as _, rems,
 };
 
-/// A change draws the whole window again, so the numbers don't follow faster.
-const EVERY: Duration = Duration::from_secs(5);
-/// The wait for the second reading, which the first has a CPU share against.
+/// A new number draws the status bar again; the panels are cached and stay as they are.
+const EVERY: Duration = Duration::from_secs(2);
+/// The wait for the second reading, which the first has a CPU share against. No shorter: macOS
+/// hands an app that asks for these counts more than a couple of times a second an old copy.
 const SOON: Duration = Duration::from_secs(1);
-/// The CPU turns the alarm color once it has stayed above this for this long.
-const HOT: f32 = 80.;
-const HOT_FOR: Duration = Duration::from_secs(30);
-/// How far a number moves before the bar follows, in percent and bytes: a redraw costs the whole
-/// window, and noise around a boundary ("0%", "1%", "0%") would ask for one every round.
-const CPU_STEP: u64 = 2;
-const MEMORY_STEP: u64 = 50 << 20;
-/// How many sessions the tooltip names.
+/// How far a percent moves before the bar follows: noise of a point around a boundary would ask
+/// for a redraw every round.
+const STEP: u64 = 2;
+/// Percents where the CPU and memory turn amber and red; memory also follows what the OS says.
+const CPU_AMBER: u8 = 80;
+const CPU_RED: u8 = 90;
+const MEMORY_AMBER: u8 = 90;
+const MEMORY_RED: u8 = 95;
+/// Under this share of memory in use macOS's warning stays grey: it fills memory on purpose.
+const WARNING_COUNTS: u8 = 75;
+/// How many readings in a row take the CPU up to a color, and down from it: a short spike doesn't
+/// blink.
+const RISE: usize = 3;
+const FALL: usize = 2;
+/// How many eaters the tooltip names, GitViber aside.
 const NAMED: usize = 4;
 const DISK_EVERY: Duration = Duration::from_secs(30);
-/// Under either, free space is running out: bytes (10 GB, as the OS counts a disk) and a share.
+/// A disk is filling up from this share, and about full from this or under this many bytes.
+const DISK_AMBER: u8 = 85;
+const DISK_RED: u8 = 90;
 const DISK_LOW: u64 = 10_000_000_000;
-const DISK_LOW_SHARE: u64 = 20;
 const BAR_WIDTH: f32 = 36.;
+const TIP_WIDTH: f32 = 260.;
+
+/// How a number looks: grey, amber or red.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum Level {
+    #[default]
+    Calm,
+    Amber,
+    Red,
+}
+
+impl Level {
+    /// The theme's amber or red; None for grey. The Rose Pine themes' "modified" is a rose too
+    /// close to their red, so their gold, "conflict", is the amber there.
+    fn color(self, cx: &App) -> Option<Hsla> {
+        let t = cx.app_theme();
+        match self {
+            Level::Calm => None,
+            Level::Amber if matches!(t.id, ThemeId::RosePine | ThemeId::RosePineDawn) => {
+                Some(t.conflict)
+            }
+            Level::Amber => Some(t.modified),
+            Level::Red => Some(t.removed),
+        }
+    }
+}
+
+fn cpu_level(percent: u8) -> Level {
+    match percent {
+        CPU_RED.. => Level::Red,
+        CPU_AMBER.. => Level::Amber,
+        _ => Level::Calm,
+    }
+}
+
+/// `fills`: the OS keeps memory full on purpose (macOS), so its warning counts only with most of
+/// it in use.
+fn memory_level(percent: u8, pressure: Pressure, fills: bool) -> Level {
+    let warned = pressure == Pressure::Warning && (percent >= WARNING_COUNTS || !fills);
+    if pressure == Pressure::Critical || percent >= MEMORY_RED {
+        Level::Red
+    } else if warned || percent >= MEMORY_AMBER {
+        Level::Amber
+    } else {
+        Level::Calm
+    }
+}
+
+fn disk_level(used: u8, free: u64) -> Level {
+    if used >= DISK_RED || free < DISK_LOW {
+        Level::Red
+    } else if used >= DISK_AMBER {
+        Level::Amber
+    } else {
+        Level::Calm
+    }
+}
+
+/// The color after the readings in `recent` (the latest last), from `shown`: up to what the last
+/// `RISE` all reached, down to the worst of the last `FALL`.
+fn settle(shown: Level, recent: &VecDeque<Level>) -> Level {
+    let last = |n| recent.iter().rev().take(n).copied();
+    let up = last(RISE).min().filter(|_| recent.len() >= RISE);
+    let down = last(FALL).max().filter(|_| recent.len() >= FALL);
+    match (up, down) {
+        (Some(up), _) if up > shown => up,
+        (_, Some(down)) if down < shown => down,
+        _ => shown,
+    }
+}
+
+fn percent(memory: Memory) -> u8 {
+    (memory.used as f64 / memory.total.max(1) as f64 * 100.).round() as u8
+}
 
 /// What the bar says. Items draw again only when this changes.
 #[derive(Clone, Debug, PartialEq)]
 struct Shown {
     /// None until two readings give a share.
-    cpu: Option<String>,
-    memory: String,
-    hot: bool,
-    tight: bool,
+    cpu: Option<u8>,
+    memory: Option<u8>,
+    cpu_level: Level,
+    memory_level: Level,
 }
 
 /// A disk as the bar says it.
@@ -55,18 +142,23 @@ struct Room {
     total: String,
     /// Percent, for the bar.
     used: u8,
-    low: bool,
+    level: Level,
 }
 
 impl Room {
     fn new(d: Disk) -> Self {
         let used = d.total.saturating_sub(d.free) as f64 / d.total.max(1) as f64 * 100.;
+        let used = used.round() as u8;
         Room {
             free: disk_size(d.free),
             total: disk_size(d.total),
-            used: used.round() as u8,
-            low: d.free < DISK_LOW || d.free < d.total / DISK_LOW_SHARE,
+            used,
+            level: disk_level(used, d.free),
         }
+    }
+
+    fn tip(&self) -> String {
+        format!("{} free of {} · {}% used", self.free, self.total, self.used)
     }
 }
 
@@ -100,31 +192,82 @@ fn fit(width: f32, scale: f32, operation: bool) -> Fit {
     }
 }
 
-/// A session and what it uses, for the tooltip.
-struct Session {
+/// A line of the tooltip's list.
+#[derive(Clone, Debug, PartialEq)]
+struct Row {
     name: String,
-    project: String,
-    usage: Usage,
+    cpu: u8,
+    memory: u64,
+}
+
+/// A walk's eaters as the tooltip lists them: the heaviest by CPU, then memory, and GitViber
+/// whether or not it is among them.
+fn rows(walk: Vec<Eater>, sessions: &[SessionShell], projects: &[String]) -> Vec<Row> {
+    let label = |e: &Eater| match &e.who {
+        Who::Own => "GitViber".to_string(),
+        Who::Program(name) => name.clone(),
+        Who::Session(pid) => {
+            let Some(s) = sessions.iter().find(|s| s.pid == *pid) else {
+                return e.name.clone();
+            };
+            // The saved project its folder is in, the innermost of them.
+            let project = projects
+                .iter()
+                .filter(|p| s.dir.starts_with(p))
+                .max_by_key(|p| p.len())
+                .map(|p| project_name(p))
+                .unwrap_or_else(|| project_name(s.dir.to_str().unwrap_or_default()));
+            if s.name == e.name {
+                format!("{} ({project})", e.name)
+            } else {
+                format!("{} ({project}, {})", e.name, s.name)
+            }
+        }
+    };
+    let mut all: Vec<(bool, Row)> = walk
+        .iter()
+        .map(|e| {
+            let row = Row {
+                name: label(e),
+                cpu: e.cpu.round() as u8,
+                memory: e.memory,
+            };
+            (e.who == Who::Own, row)
+        })
+        .collect();
+    // By the number shown, so idle ones order by memory rather than by noise.
+    all.sort_by(|(_, a), (_, b)| {
+        (b.cpu, b.memory)
+            .cmp(&(a.cpu, a.memory))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    all.into_iter()
+        .enumerate()
+        .filter(|(i, (own, _))| *i < NAMED || *own)
+        .map(|(_, (_, row))| row)
+        .collect()
 }
 
 #[derive(Default)]
 struct Monitor {
     shown: Option<Shown>,
-    /// The CPU percent and memory bytes `shown` was written from.
+    /// The percents `shown` was written from.
     cpu: Option<u64>,
     memory: Option<u64>,
-    /// GitViber's own, its terminals' left out.
-    own: Usage,
-    /// The heaviest first.
-    sessions: Vec<Session>,
-    hot_since: Option<Instant>,
-    /// The whole machine's, read while the pointer is on the item.
-    gpu: Option<u8>,
-    gpu_read: Option<Task<()>>,
+    /// The last few readings' CPU colors, and the one they settled on.
+    recent: VecDeque<Level>,
+    cpu_level: Level,
+    /// The last reading's memory, for the tooltip's bytes.
+    bytes: Option<Memory>,
     /// Each shown project folder's disk, and when it was read; None where it can't be.
     disks: HashMap<PathBuf, (Instant, Option<Room>)>,
     items: Vec<WeakEntity<Item>>,
     task: Option<Task<()>>,
+    /// The walks over all processes, while the pointer is on the numbers.
+    walk: Option<Task<()>>,
+    /// The heaviest of the last walk; None until one has CPU shares.
+    top: Option<Vec<Row>>,
+    gpu: Option<u8>,
 }
 
 struct Shared(Entity<Monitor>);
@@ -180,33 +323,32 @@ impl Monitor {
         }
     }
 
-    /// Starts the rounds, unless they run: two readings a second apart, then one every few
-    /// seconds for as long as an active window shows them.
+    /// Starts the rounds, unless they run: two readings a second apart, then one every other
+    /// second for as long as an active window shows them.
     fn wake(&mut self, cx: &mut Context<Self>) {
         if self.task.is_some() {
             return;
         }
-        self.hot_since = None;
+        self.recent.clear();
+        self.cpu_level = Level::Calm;
         self.task = Some(cx.spawn(async move |this, cx| {
-            let mut sampler = Sampler::default();
+            let mut meter = Meter::default();
+            let mut read = 0u32;
             loop {
-                let Ok((sessions, due)) =
-                    this.update(cx, |m, cx| (session_shells(cx), m.disks_due(cx)))
-                else {
+                let Ok(due) = this.update(cx, |m, cx| m.disks_due(cx)) else {
                     return;
                 };
-                let pids: Vec<u32> = sessions.iter().map(|s| s.pid).collect();
-                let (next, reading, disks) = cx
+                let (next, load, disks) = cx
                     .background_spawn(async move {
-                        let reading = sampler.sample(&pids);
-                        (sampler, reading, read_disks(due))
+                        let load = meter.read();
+                        (meter, load, read_disks(due))
                     })
                     .await;
-                sampler = next;
-                let timed = reading.timed;
+                meter = next;
+                read = read.saturating_add(1);
                 if this
                     .update(cx, |m, cx| {
-                        m.take(reading, sessions, cx);
+                        m.take(load, cx);
                         m.take_disks(disks, cx);
                     })
                     .is_err()
@@ -214,10 +356,10 @@ impl Monitor {
                     return;
                 }
                 cx.background_executor()
-                    .timer(if timed { EVERY } else { SOON })
+                    .timer(if read == 1 { SOON } else { EVERY })
                     .await;
                 // The first two readings always happen, so the bar has something to show.
-                if timed
+                if read > 1
                     && !this
                         .update(cx, |m, cx| {
                             let watched = m.watched(cx);
@@ -234,55 +376,28 @@ impl Monitor {
         }));
     }
 
-    fn take(
-        &mut self,
-        reading: Reading,
-        sessions: Vec<gitviber_terminal::SessionShell>,
-        cx: &mut Context<Self>,
-    ) {
-        let projects = cx
-            .try_global::<UiState>()
-            .map_or(&[][..], |s| s.recent_projects.as_slice());
-        let mut own = reading.total;
-        let mut named: Vec<Session> = sessions
-            .into_iter()
-            .zip(&reading.roots)
-            .map(|(s, &(_, usage))| {
-                own.cpu = (own.cpu - usage.cpu).max(0.);
-                own.memory = own.memory.saturating_sub(usage.memory);
-                // The saved project its folder is in, the innermost of them.
-                let project = projects
-                    .iter()
-                    .filter(|p| s.dir.starts_with(p))
-                    .max_by_key(|p| p.len())
-                    .map(|p| project_name(p))
-                    .unwrap_or_else(|| project_name(s.dir.to_str().unwrap_or_default()));
-                Session {
-                    project: project.to_string(),
-                    name: s.name,
-                    usage,
-                }
-            })
-            .collect();
-        // By the number shown, so idle ones order by memory rather than by noise.
-        named.sort_by_key(|s| std::cmp::Reverse((s.usage.cpu.round() as u32, s.usage.memory)));
-        named.truncate(NAMED);
-        self.own = own;
-        self.sessions = named;
-        let hot = reading.timed && reading.total.cpu > HOT;
-        self.hot_since = hot.then(|| self.hot_since.unwrap_or_else(Instant::now));
-        let memory = steady(self.memory, reading.total.memory, MEMORY_STEP);
-        self.memory = Some(memory);
+    fn take(&mut self, load: Load, cx: &mut Context<Self>) {
         // The first reading has no share yet; a restart's keeps what was there until the next.
-        if reading.timed {
-            let percent = reading.total.cpu.round() as u64;
-            self.cpu = Some(steady(self.cpu, percent, CPU_STEP));
+        if let Some(cpu) = load.cpu {
+            let cpu = steady(self.cpu, cpu.round() as u64, STEP);
+            self.cpu = Some(cpu);
+            self.recent.push_back(cpu_level(cpu as u8));
+            if self.recent.len() > RISE {
+                self.recent.pop_front();
+            }
+            self.cpu_level = settle(self.cpu_level, &self.recent);
         }
+        self.bytes = load.memory;
+        self.memory = load
+            .memory
+            .map(|m| steady(self.memory, u64::from(percent(m)), STEP));
         let shown = Shown {
-            cpu: self.cpu.map(cpu_text),
-            memory: memory_text(memory),
-            hot: self.hot_since.is_some_and(|at| at.elapsed() >= HOT_FOR),
-            tight: reading.tight,
+            cpu: self.cpu.map(|c| c as u8),
+            memory: self.memory.map(|m| m as u8),
+            cpu_level: self.cpu_level,
+            memory_level: self.memory.map_or(Level::Calm, |m| {
+                memory_level(m as u8, load.pressure, cfg!(target_os = "macos"))
+            }),
         };
         if self.shown.as_ref() != Some(&shown) {
             self.shown = Some(shown);
@@ -290,33 +405,77 @@ impl Monitor {
         }
     }
 
-    fn tooltip(&self) -> String {
-        let line = |name: &str, u: Usage| format!("{name}: {:.0}% · {}", u.cpu, bytes(u.memory));
-        let mut lines = vec![line("GitViber", self.own)];
-        lines.extend(
-            self.sessions
-                .iter()
-                .map(|s| line(&format!("{} ({})", s.name, s.project), s.usage)),
-        );
-        if let Some(gpu) = self.gpu {
-            let machine = if cfg!(target_os = "macos") {
-                "Mac"
-            } else {
-                "system"
-            };
-            lines.push(format!("GPU: {gpu}% (whole {machine})"));
+    /// The pointer came to the numbers or left them: the tooltip is about to show, or is gone.
+    fn hover(&mut self, over: bool, cx: &mut Context<Self>) {
+        if !over {
+            self.walk = None;
+            self.top = None;
+            return;
         }
-        lines.join("\n")
+        if self.walk.is_some() {
+            return;
+        }
+        self.walk = Some(cx.spawn(async move |this, cx| {
+            let mut processes = Processes::default();
+            let mut walked = 0u32;
+            loop {
+                let Ok(sessions) = this.update(cx, |_, cx| session_shells(cx)) else {
+                    return;
+                };
+                let pids: Vec<u32> = sessions.iter().map(|s| s.pid).collect();
+                let (next, walk, gpu) = cx
+                    .background_spawn(async move {
+                        let walk = processes.walk(&pids);
+                        (processes, walk, gitviber_core::usage::gpu())
+                    })
+                    .await;
+                processes = next;
+                walked = walked.saturating_add(1);
+                if this
+                    .update(cx, |m, cx| m.take_walk(walk, gpu, &sessions, cx))
+                    .is_err()
+                {
+                    return;
+                }
+                cx.background_executor()
+                    .timer(if walked == 1 { SOON } else { EVERY })
+                    .await;
+                // Behind another window the tooltip keeps what it had, and nothing is walked;
+                // the first two walks happen anyway, or it would have no list at all.
+                if walked == 1 {
+                    continue;
+                }
+                loop {
+                    let Ok((watched, gone)) =
+                        this.update(cx, |m, cx| (m.watched(cx), m.items.is_empty()))
+                    else {
+                        return;
+                    };
+                    if gone {
+                        return;
+                    }
+                    if watched {
+                        break;
+                    }
+                    cx.background_executor().timer(EVERY).await;
+                }
+            }
+        }));
     }
 
-    /// Read when the pointer arrives, well before the tooltip shows.
-    fn read_gpu(&mut self, cx: &mut Context<Self>) {
-        self.gpu_read = Some(cx.spawn(async move |this, cx| {
-            let gpu = cx
-                .background_spawn(async { gitviber_core::usage::gpu() })
-                .await;
-            let _ = this.update(cx, |m, _| m.gpu = gpu);
-        }));
+    fn take_walk(
+        &mut self,
+        walk: Walk,
+        gpu: Option<u8>,
+        sessions: &[SessionShell],
+        cx: &mut Context<Self>,
+    ) {
+        let projects = cx
+            .try_global::<UiState>()
+            .map_or(&[][..], |s| s.recent_projects.as_slice());
+        self.top = walk.timed.then(|| rows(walk.eaters, sessions, projects));
+        self.gpu = gpu;
+        cx.notify();
     }
 }
 
@@ -338,15 +497,10 @@ fn steady(shown: Option<u64>, new: u64, step: u64) -> u64 {
     }
 }
 
-/// "CPU 12% ". This and the two below pad after the number, so it stays by its label and a digit
+/// "12% ". This and the one below pad after the number, so it stays by its label and a digit
 /// more or less shifts nothing.
-fn cpu_text(share: u64) -> String {
-    format!("CPU {:<4}", format!("{share}%"))
-}
-
-/// "RAM 640 MB ", "RAM 1.4 GB ".
-fn memory_text(memory: u64) -> String {
-    format!("RAM {:<7}", bytes(memory))
+fn share_text(share: u8) -> String {
+    format!("{:<4}", format!("{share}%"))
 }
 
 /// "159 GB free", or "159 GB" where the words don't fit.
@@ -369,6 +523,94 @@ fn bytes(bytes: u64) -> String {
     } else {
         format!("{:.1} GB", gigabytes(bytes))
     }
+}
+
+/// The tooltip's first line: "CPU 96% · RAM 14.1 of 16 GB · GPU 12%".
+fn summary(cpu: Option<u8>, memory: Option<Memory>, gpu: Option<u8>) -> String {
+    let cpu = cpu.map(|c| format!("CPU {c}%"));
+    let memory = memory.map(|m| {
+        let (used, total) = (gigabytes(m.used), gigabytes(m.total));
+        format!("RAM {used:.1} of {total:.0} GB")
+    });
+    let gpu = gpu.map(|g| format!("GPU {g}%"));
+    [cpu, memory, gpu]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+/// What the colors mean, in words: color is not the only sign.
+fn warnings(shown: &Shown) -> Vec<(&'static str, Level)> {
+    [
+        ("The CPU is very busy.", shown.cpu_level),
+        ("Memory is running short.", shown.memory_level),
+    ]
+    .into_iter()
+    .filter(|(_, level)| *level != Level::Calm)
+    .collect()
+}
+
+/// The numbers' tooltip, drawn again with each walk while it shows.
+fn tip(monitor: &Monitor, cx: &App) -> AnyElement {
+    let t = cx.app_theme();
+    let line = |row: &Row| {
+        div()
+            .flex()
+            .gap_2()
+            .child(div().flex_1().min_w_0().truncate().child(row.name.clone()))
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .justify_end()
+                    .w(t.scaled(34.))
+                    .child(format!("{}%", row.cpu)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_none()
+                    .justify_end()
+                    .w(t.scaled(54.))
+                    .child(bytes(row.memory)),
+            )
+    };
+    let shown = monitor.shown.as_ref();
+    div()
+        .debug_selector(|| "usage-tip".into())
+        .flex()
+        .flex_col()
+        .w(t.scaled(TIP_WIDTH))
+        .py_0p5()
+        .text_size(rems(0.71875))
+        .child(summary(
+            shown.and_then(|s| s.cpu),
+            monitor.bytes,
+            monitor.gpu,
+        ))
+        .children(
+            shown
+                .map(warnings)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(words, level)| {
+                    div()
+                        .when_some(level.color(cx), |d, c| d.text_color(c))
+                        .child(words)
+                }),
+        )
+        .child(
+            div()
+                .mt_2()
+                .text_color(t.muted_foreground)
+                .child("Using the most"),
+        )
+        .map(|d| match &monitor.top {
+            Some(top) => d.children(top.iter().map(line)),
+            None => d.child(div().text_color(t.muted_foreground).child("Reading…")),
+        })
+        .into_any_element()
 }
 
 /// One window's view of the monitor.
@@ -432,11 +674,19 @@ impl Item {
     }
 
     fn use_and_memory(&self, shown: Shown, cpu: bool, cx: &App) -> impl IntoElement {
-        let conflict = cx.app_theme().conflict;
-        let part = |text: String, alarm: bool| {
+        let t = cx.app_theme();
+        // The label quieter than the number, which is read first; amber or red says look.
+        let part = |label: &'static str, value: u8, level: Level| {
             div()
-                .when(alarm, |d| d.text_color(conflict))
-                .child(SharedString::from(text))
+                .flex()
+                .items_center()
+                .gap(t.scaled(5.))
+                .child(div().text_color(t.subtle).child(label))
+                .child(
+                    div()
+                        .text_color(level.color(cx).unwrap_or(t.foreground))
+                        .child(SharedString::from(share_text(value))),
+                )
         };
         let (hovered, weak) = (self.monitor.downgrade(), self.monitor.downgrade());
         div()
@@ -444,34 +694,36 @@ impl Item {
             .debug_selector(|| "status-usage".into())
             .flex()
             .items_center()
-            .gap(cx.app_theme().scaled(8.))
+            .gap(t.scaled(8.))
             .h_full()
-            .px(cx.app_theme().scaled(6.))
-            .children(shown.cpu.filter(|_| cpu).map(|text| part(text, shown.hot)))
-            .child(part(shown.memory, shown.tight))
+            .px(t.scaled(6.))
+            .children(
+                shown
+                    .cpu
+                    .filter(|_| cpu)
+                    .map(|v| part("CPU", v, shown.cpu_level)),
+            )
+            .children(shown.memory.map(|v| part("RAM", v, shown.memory_level)))
             .on_hover(move |&over, _, cx| {
-                if over {
-                    let _ = hovered.update(cx, |m, cx| m.read_gpu(cx));
-                }
+                let _ = hovered.update(cx, |m, cx| m.hover(over, cx));
             })
             .tooltip(move |window, cx| {
-                let text = weak
-                    .upgrade()
-                    .map(|m| m.read(cx).tooltip())
-                    .unwrap_or_default();
-                gpui_kit::component::tooltip::Tooltip::new(text).build(window, cx)
+                let weak = weak.clone();
+                Tooltip::element(move |_, cx| match weak.upgrade() {
+                    Some(m) => tip(m.read(cx), cx),
+                    None => div().into_any_element(),
+                })
+                .build(window, cx)
             })
     }
 }
 
 fn free_space(room: Room, fit: &Fit, cx: &App) -> impl IntoElement {
     let t = cx.app_theme();
-    let (fill, text) = if room.low {
-        (t.conflict, t.conflict)
-    } else {
-        (t.muted_foreground, t.muted_foreground)
-    };
-    let tip = format!("{} free of {}", room.free, room.total);
+    let level = room.level.color(cx);
+    let fill = level.unwrap_or(t.muted_foreground);
+    let tip = room.tip();
+    let filling = room.level != Level::Calm;
     div()
         .id("status-disk")
         .debug_selector(|| "status-disk".into())
@@ -480,7 +732,7 @@ fn free_space(room: Room, fit: &Fit, cx: &App) -> impl IntoElement {
         .gap(t.scaled(6.))
         .h_full()
         .px(t.scaled(6.))
-        .text_color(text)
+        .text_color(level.unwrap_or(t.foreground))
         .when(fit.bar, |d| {
             d.child(
                 div()
@@ -499,7 +751,12 @@ fn free_space(room: Room, fit: &Fit, cx: &App) -> impl IntoElement {
         })
         .child(free_text(&room.free, fit.words))
         .tooltip(move |window, cx| {
-            gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx)
+            let text = if filling {
+                format!("{tip}\nDisk is filling up.")
+            } else {
+                tip.clone()
+            };
+            Tooltip::new(text).build(window, cx)
         })
 }
 
@@ -542,9 +799,23 @@ pub(super) fn item(
     })
 }
 
+/// A reading as if taken: what the bar does with a new number.
+#[cfg(test)]
+pub(crate) fn take_for_test(cpu: f32, cx: &mut App) {
+    let load = Load {
+        cpu: Some(cpu),
+        memory: Some(Memory {
+            used: 1 << 30,
+            total: 2 << 30,
+        }),
+        pressure: Pressure::Normal,
+    };
+    Monitor::shared(cx).update(cx, |m, cx| m.take(load, cx));
+}
+
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{AnyWindowHandle, TestAppContext, VisualTestContext};
+    use gpui_kit::{AnyWindowHandle, Modifiers, TestAppContext, VisualTestContext, px};
 
     use super::*;
 
@@ -552,16 +823,22 @@ mod tests {
     fn memory_reads_in_the_unit_that_fits() {
         assert_eq!(bytes(40 << 20), "40 MB");
         assert_eq!(bytes(3 << 29), "1.5 GB");
+        let all = Memory {
+            used: (14 << 30) + (1 << 27),
+            total: 16 << 30,
+        };
+        assert_eq!(percent(all), 88);
+        assert_eq!(
+            summary(Some(96), Some(all), Some(12)),
+            "CPU 96% · RAM 14.1 of 16 GB · GPU 12%"
+        );
+        assert_eq!(summary(None, Some(all), None), "RAM 14.1 of 16 GB");
     }
 
     #[test]
     fn numbers_keep_their_width_and_stay_by_their_label() {
-        assert_eq!(cpu_text(0), "CPU 0%  ");
-        assert_eq!(cpu_text(100), "CPU 100%");
-        assert_eq!(memory_text(22 << 20), "RAM 22 MB  ");
-        assert_eq!(memory_text(1023 << 20), "RAM 1023 MB");
-        assert_eq!(memory_text(3 << 29), "RAM 1.5 GB ");
-        assert_eq!(memory_text(12 << 30), "RAM 12.0 GB");
+        assert_eq!(share_text(0), "0%  ");
+        assert_eq!(share_text(100), "100%");
         assert_eq!(free_text("74 GB", true), "74 GB free ");
         assert_eq!(free_text("159 GB", true), "159 GB free");
         assert_eq!(free_text("9.4 GB", false), "9.4 GB");
@@ -569,15 +846,154 @@ mod tests {
 
     #[test]
     fn a_number_that_only_jitters_is_held() {
-        assert_eq!(steady(None, 1, CPU_STEP), 1);
-        assert_eq!(steady(Some(1), 0, CPU_STEP), 1);
-        assert_eq!(steady(Some(1), 3, CPU_STEP), 3);
-        assert_eq!(steady(Some(3), 1, CPU_STEP), 1);
-        let gb = 1u64 << 30;
-        assert_eq!(steady(Some(gb), gb + (49 << 20), MEMORY_STEP), gb);
+        assert_eq!(steady(None, 1, STEP), 1);
+        assert_eq!(steady(Some(1), 0, STEP), 1);
+        assert_eq!(steady(Some(1), 3, STEP), 3);
+        assert_eq!(steady(Some(3), 1, STEP), 1);
+        assert_eq!(steady(Some(99), 100, STEP), 99);
+    }
+
+    #[test]
+    fn cpu_turns_amber_at_80_and_red_at_90() {
+        let at = [79, 80, 89, 90, 100].map(cpu_level);
+        use Level::{Amber, Calm, Red};
+        assert_eq!(at, [Calm, Amber, Amber, Red, Red]);
+    }
+
+    /// The color after each of `readings`, from grey.
+    fn colors(readings: &[u8]) -> Vec<Level> {
+        let (mut shown, mut recent) = (Level::Calm, VecDeque::new());
+        readings
+            .iter()
+            .map(|&r| {
+                recent.push_back(cpu_level(r));
+                if recent.len() > RISE {
+                    recent.pop_front();
+                }
+                shown = settle(shown, &recent);
+                shown
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_color_comes_after_three_readings_and_goes_after_two() {
+        use Level::{Amber, Calm, Red};
+        // A spike of two readings doesn't blink.
+        assert_eq!(colors(&[100, 100, 10, 100, 100]), [Calm; 5]);
+        assert_eq!(colors(&[100, 100, 100]), [Calm, Calm, Red]);
+        // Three readings only two of which were red are all at least amber.
+        assert_eq!(colors(&[85, 95, 95, 95]), [Calm, Calm, Amber, Red]);
+        // One reading below keeps it; two take it down to the worse of them.
         assert_eq!(
-            steady(Some(gb), gb - (50 << 20), MEMORY_STEP),
-            gb - (50 << 20)
+            colors(&[95, 95, 95, 10, 95, 10, 85, 10, 10]),
+            [Calm, Calm, Red, Red, Red, Red, Amber, Amber, Calm]
+        );
+    }
+
+    #[test]
+    fn memory_follows_the_os_and_how_full_it_is() {
+        use Level::{Amber, Calm, Red};
+        use Pressure::{Critical, Normal, Warning};
+        let mac = |p, o| memory_level(p, o, true);
+        assert_eq!(mac(89, Normal), Calm);
+        assert_eq!(mac(90, Normal), Amber);
+        assert_eq!(mac(94, Normal), Amber);
+        assert_eq!(mac(95, Normal), Red);
+        // macOS's warning with little in use stays grey; its critical never does.
+        assert_eq!(mac(74, Warning), Calm);
+        assert_eq!(mac(75, Warning), Amber);
+        assert_eq!(mac(10, Critical), Red);
+        // Linux's stall is a stall however much is free.
+        assert_eq!(memory_level(10, Warning, false), Amber);
+    }
+
+    #[test]
+    fn a_disk_turns_amber_at_85_percent_and_red_at_90_or_under_10_gb() {
+        use Level::{Amber, Calm, Red};
+        let gb = 1_000_000_000;
+        let level = |free: u64, total: u64| Room::new(Disk { free, total }).level;
+        assert_eq!(level(160 * gb, 1000 * gb), Calm);
+        assert_eq!(level(156 * gb, 1000 * gb), Calm, "84%");
+        assert_eq!(level(150 * gb, 1000 * gb), Amber, "85%");
+        assert_eq!(level(106 * gb, 1000 * gb), Amber, "89%");
+        assert_eq!(level(100 * gb, 1000 * gb), Red, "90%");
+        assert_eq!(level(10 * gb, 40 * gb), Calm, "75%, 10 GB");
+        assert_eq!(level(9 * gb, 40 * gb), Red, "under 10 GB");
+        let room = Room::new(Disk {
+            free: 71 * gb,
+            total: 460 * gb,
+        });
+        assert_eq!(room.tip(), "71 GB free of 460 GB · 85% used");
+    }
+
+    #[test]
+    fn warnings_are_said_in_words_and_only_when_colored() {
+        let shown = |cpu_level, memory_level| Shown {
+            cpu: Some(1),
+            memory: Some(1),
+            cpu_level,
+            memory_level,
+        };
+        assert!(warnings(&shown(Level::Calm, Level::Calm)).is_empty());
+        assert_eq!(
+            warnings(&shown(Level::Calm, Level::Amber)),
+            [("Memory is running short.", Level::Amber)]
+        );
+        assert_eq!(warnings(&shown(Level::Red, Level::Red)).len(), 2);
+    }
+
+    #[test]
+    fn the_list_is_the_four_heaviest_and_gitviber_named_as_sessions_are() {
+        let eater = |who: Who, name: &str, cpu: f32, memory: u64| Eater {
+            who,
+            name: name.into(),
+            cpu,
+            memory,
+        };
+        let program = |n: &str, cpu, memory| eater(Who::Program(n.into()), n, cpu, memory);
+        let sessions = [SessionShell {
+            pid: 7,
+            name: "Terminal 3".into(),
+            dir: "/w/git_viber/crates".into(),
+        }];
+        let projects = ["/w/git_viber".to_string()];
+        let walk = vec![
+            eater(Who::Own, "gitviber", 1., 180),
+            program("Google Chrome", 9.4, 3000),
+            program("idle big", 0.2, 900),
+            program("idle small", 0.4, 100),
+            program("WindowServer", 9.4, 500),
+            eater(Who::Session(7), "cargo", 71.2, 2000),
+        ];
+        let listed = rows(walk, &sessions, &projects);
+        let names: Vec<&str> = listed.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "cargo (git_viber, Terminal 3)",
+                "Google Chrome",
+                "WindowServer",
+                // 0.2% and 0.4% are both the 0% shown: the bigger comes first. 1% is above them,
+                // so GitViber is the fourth here.
+                "GitViber",
+            ]
+        );
+        assert_eq!(listed[0].cpu, 71);
+
+        // Not among the four, it's still listed, after them.
+        let walk = (0..6)
+            .map(|i| program(&format!("p{i}"), 10., i))
+            .chain([eater(Who::Own, "gitviber", 0., 1)])
+            .collect();
+        let listed = rows(walk, &[], &[]);
+        let names: Vec<&str> = listed.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["p5", "p4", "p3", "p2", "GitViber"]);
+        // A session whose program is its name isn't said twice.
+        let walk = vec![eater(Who::Session(7), "Terminal 3", 1., 1)];
+        assert_eq!(
+            rows(walk, &sessions, &projects)[0].name,
+            "Terminal 3 (git_viber)"
         );
     }
 
@@ -588,24 +1004,6 @@ mod tests {
         assert_eq!(disk_size(9_960_000_000), "10 GB");
         assert_eq!(disk_size(9_440_000_000), "9.4 GB");
         assert_eq!(disk_size(0), "0.0 GB");
-    }
-
-    #[test]
-    fn a_disk_is_low_below_ten_gigabytes_or_a_twentieth() {
-        let low = |free: u64, total: u64| Room::new(Disk { free, total }).low;
-        let gb = 1_000_000_000;
-        assert!(!low(159 * gb, 460 * gb));
-        // Under 10 GB, however big the share.
-        assert!(low(9 * gb, 20 * gb));
-        assert!(!low(10 * gb, 20 * gb));
-        // Under 5%, however many bytes.
-        assert!(low(49 * gb, 1000 * gb));
-        assert!(!low(50 * gb, 1000 * gb));
-        let room = Room::new(Disk {
-            free: 115 * gb,
-            total: 460 * gb,
-        });
-        assert_eq!((room.used, room.free.as_str()), (75, "115 GB"));
     }
 
     #[test]
@@ -666,11 +1064,17 @@ mod tests {
         vcx.update(|window, _| window.activate_window());
         draw(&mut vcx);
         pass(&mut vcx, 2);
-        let shown = vcx.update(|_, cx| Monitor::shared(cx).read(cx).shown.clone());
-        let shown = shown.expect("two readings in");
-        assert!(shown.cpu.is_some(), "{shown:?}");
-        let unit = shown.memory.trim_end().rsplit(' ').next();
-        assert!(matches!(unit, Some("MB" | "GB")), "{shown:?}");
+        // The ticks and their cache go by the machine's own clock: a round or two more, until
+        // one counted something.
+        let shown = (0..10)
+            .find_map(|_| {
+                std::thread::sleep(Duration::from_millis(300));
+                pass(&mut vcx, 2);
+                let shown = vcx.update(|_, cx| Monitor::shared(cx).read(cx).shown.clone());
+                shown.filter(|s| s.cpu.is_some())
+            })
+            .expect("two readings in");
+        assert!(shown.memory.is_some_and(|m| m > 0 && m <= 100), "{shown:?}");
         assert!(running(&mut vcx));
         draw(&mut vcx);
         assert!(vcx.debug_bounds("status-usage").is_some());
@@ -696,6 +1100,48 @@ mod tests {
             vcx.run_until_parked();
         }
         vcx.update(|_, cx| cx.assert_no_new_leaks(&snapshot));
+    }
+
+    /// Every process is walked only while the pointer is on the numbers: then the tooltip lists
+    /// them, drawn again with each walk.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[gpui_kit::test]
+    fn processes_are_walked_only_under_the_pointer(cx: &mut TestAppContext) {
+        gitviber_ui::test_support::config_dir("app-usage-walk");
+        cx.update(gitviber_ui::init);
+        let window = open(std::env::temp_dir(), cx);
+        let mut vcx = VisualTestContext::from_window(window, cx);
+        vcx.update(|window, _| window.activate_window());
+        draw(&mut vcx);
+        pass(&mut vcx, 3);
+        // The pointer starts on the item, which this little window puts in its corner.
+        let away = gpui_kit::point(px(500.), px(400.));
+        vcx.simulate_mouse_move(away, None, Modifiers::default());
+        draw(&mut vcx);
+        let walking = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| Monitor::shared(cx).read(cx).walk.is_some())
+        };
+        let listed = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| Monitor::shared(cx).read(cx).top.clone())
+        };
+        assert!(!walking(&mut vcx));
+        let numbers = vcx.debug_bounds("status-usage").unwrap().center();
+        vcx.simulate_mouse_move(numbers, None, Modifiers::default());
+        draw(&mut vcx);
+        assert!(walking(&mut vcx));
+        assert_eq!(listed(&mut vcx), None, "no shares from one walk");
+        // The walks' own clock is real; the wait between them the test's.
+        std::thread::sleep(Duration::from_millis(100));
+        pass(&mut vcx, 2);
+        draw(&mut vcx);
+        let top = listed(&mut vcx).expect("a second walk");
+        assert!(top.iter().any(|r| r.name == "GitViber"), "{top:?}");
+        assert!(vcx.debug_bounds("usage-tip").is_some(), "the tooltip is up");
+
+        vcx.simulate_mouse_move(away, None, Modifiers::default());
+        draw(&mut vcx);
+        assert!(!walking(&mut vcx));
+        assert_eq!(listed(&mut vcx), None);
     }
 
     /// A folder whose disk can't be read shows no disk; CPU and memory stay.

@@ -3103,6 +3103,60 @@ mod tests {
             }
         }
 
+        /// How often each counting panel was rendered.
+        static RENDERED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+        struct Counting;
+
+        impl Render for Counting {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                RENDERED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                div()
+            }
+        }
+
+        impl gitviber_ui::workspace::Panel for Counting {}
+
+        /// The numbers come every other second: the panels, cached, stay as they are.
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        #[gpui_kit::test]
+        fn a_new_reading_renders_no_panel(cx: &mut TestAppContext) {
+            let project = setup("readings", cx);
+            cx.update(|cx| {
+                for (id, slot) in [
+                    ("changes", Slot::Left),
+                    ("explorer", Slot::Right),
+                    ("terminal", Slot::Bottom),
+                ] {
+                    gitviber_ui::workspace::register_panel(
+                        cx,
+                        gitviber_ui::workspace::PanelSpec::new(id, slot, id, |_, _, cx| {
+                            cx.new(|_| Counting)
+                        }),
+                    );
+                }
+            });
+            let cx = &mut launch(Some(project), START, cx);
+            let ws = workspace(cx);
+            for slot in [Slot::Left, Slot::Right, Slot::Bottom] {
+                ws.update(cx, |ws, cx| ws.set_open(slot, true, cx));
+                draw(cx);
+            }
+            let rendered = || RENDERED.load(std::sync::atomic::Ordering::Relaxed);
+            let take = |cpu: f32, cx: &mut VisualTestContext| {
+                cx.update(|_, cx| crate::status_bar::take_for_test(cpu, cx));
+                cx.run_until_parked();
+            };
+            take(10., cx);
+            let before = rendered();
+            assert!(before >= 3, "each was drawn");
+            let width = |cx: &mut VisualTestContext| cx.debug_bounds("status-usage").unwrap();
+            assert!(width(cx).size.width > px(0.), "the numbers show");
+            take(55., cx);
+            take(97., cx);
+            assert_eq!(rendered(), before);
+        }
+
         /// The Sessions side draws no git panel, so focus can't be left on that panel.
         #[gpui_kit::test]
         fn the_sessions_side_opens_with_focus_on_what_it_draws(cx: &mut TestAppContext) {

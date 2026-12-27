@@ -9,7 +9,7 @@ on GitHub are its section below.
 ### Added
 
 - **Sessions by project.** The Sessions sidebar groups terminals and agents under their project. Start one in any saved project with **+**, and split, zoom or move a pane from its row.
-- **Status bar.** Your recent projects are a click away on the left. On the right are the CPU and memory of GitViber and everything its terminals run, and the free space on the project's disk. Hover for the heaviest sessions.
+- **Status bar.** Your recent projects are a click away on the left. On the right are your computer's CPU and memory and the free space on the project's disk: grey while fine, amber and then red as it gets serious. Hover to see which apps and terminal sessions use the most.
 - **Project rail.** Point at it to see names; the list slides open and shut, and waits while a menu, popover or dialog is up. An open folder is a card round its projects, the open list heads the pinned projects and the rest, and each project's icon is found by itself. A project keeps its place; only a drag, a pin or a folder moves it. Choose Always, On hover or Off in Settings → Appearance.
 - **Settings backups.** GitViber copies its settings before a new version first runs. Settings → Updates restores them, with Undo.
 - **Restore Last Terminals**, in the terminal's **+** menu and the command palette.

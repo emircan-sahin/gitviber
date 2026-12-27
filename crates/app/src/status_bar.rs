@@ -5,6 +5,9 @@
 mod recent;
 mod usage;
 
+#[cfg(test)]
+pub(crate) use usage::take_for_test;
+
 use gitviber_ui::ActiveAppTheme;
 use gitviber_ui::memory;
 use gitviber_ui::workspace::{BarSlot, PanelContext, Registry};
