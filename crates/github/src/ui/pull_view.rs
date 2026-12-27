@@ -79,10 +79,10 @@ fn row_h(t: &AppTheme) -> Pixels {
     px(28. * t.ui_scale)
 }
 
-/// How high a list inside the page grows before it scrolls on its own: 60% of the page, and
-/// never under 14 rows.
+/// How high a list inside the page grows before it scrolls on its own: 60% of the page, or 14
+/// rows where that is more, but never over 75% of the page: the rest stays in reach of a swipe.
 fn list_room(page_height: Pixels, t: &AppTheme) -> Pixels {
-    (page_height * 0.6).max(row_h(t) * 14.)
+    (page_height * 0.6).max((row_h(t) * 14.).min(page_height * 0.75))
 }
 /// How far past the commits list's view its lines are still drawn.
 const COMMITS_OVERSCAN: Pixels = px(360.);
@@ -3849,10 +3849,14 @@ mod tests {
         assert!((commits - px(720.)).abs() < px(1.), "{commits:?}");
         let (files, _) = lists(2000., cx);
         assert!((files - row * 30.).abs() < px(1.), "{files:?}");
-        // Short: still 14 rows.
-        let (files, commits) = lists(400., cx);
+        // Shorter: 14 rows, more than 60%.
+        let (files, commits) = lists(600., cx);
         assert!((files - row * 14.).abs() < px(1.), "{files:?}");
         assert!((commits - row * 14.).abs() < px(1.), "{commits:?}");
+        // Short: never over 75%.
+        let (files, commits) = lists(400., cx);
+        assert!((files - px(300.)).abs() < px(1.), "{files:?}");
+        assert!((commits - px(300.)).abs() < px(1.), "{commits:?}");
     }
 
     /// Four commits in a line, two on each of two days, oldest first as GitHub sends them.
