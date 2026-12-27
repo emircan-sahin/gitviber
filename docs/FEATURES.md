@@ -63,7 +63,8 @@ its place: opening one moves nothing and a new one goes to the end. GitViber loo
 for a picture in the project, then shows its language. **Icon** in the menu picks an image or a
 website's icon instead, and **Automatic** goes back. An open
 folder is a card round its projects, and the open list heads the pinned projects **Pinned** and the
-ones in no folder **Projects**; drop a project on either to move it there.
+ones in no folder **Projects**; drop a project on either to move it there. Closed, a small pin stands
+over the pinned ones.
 
 ### Terminals
 
@@ -97,10 +98,12 @@ can handle mouse events themselves.
 Choose Follow app theme, Gruber Darker, Tokyo Night, Catppuccin Mocha, Nord, Rosé Pine or
 Solarized Dark. These palettes are dark, so a picked one holds while the app is dark; while the app
 is light the terminal takes the app's light colours, in open terminals too, and programs that ask
-are told. Text is then kept at a contrast of at least 3:1 against its background, since programs set
-up for a dark terminal print near-white text; a higher **Minimum contrast** of your own wins. Greys
-that would all but vanish (under 1.7:1) swap lightness first, so white text comes out near black and
-light grey dark grey.
+are told. In a light app, with **Follow app theme** too, text is kept at a contrast of at least 3:1
+against its background, since programs set up for a dark terminal print near-white text; a higher
+**Minimum contrast** of your own wins. Greys that would all but vanish on a light background (under
+1.7:1) swap lightness first, so white text comes out near black and light grey dark grey. On a dark
+background a program draws itself, only the terminal's own default text swaps (under 3:1); the
+program's greys there get the 3:1 minimum and stay faint.
 **Brighten bold text** and **Minimum contrast** are off by default.
 
 ### Knowing when an agent needs you
@@ -202,7 +205,8 @@ the older or newer one. See why a check failed and copy it for the agent (GitHub
 
 Long lists on the page (the commits, Files changed, a check's log) scroll on their own, and grow to
 most of the page's height first. A swipe that starts on one stays on it, at its end too; the next
-swipe from there moves the page.
+swipe from there moves the page. What a flick still has to go after your fingers lift goes to what
+is under the pointer, so it follows the pointer to another list or to the page.
 
 ---
 
@@ -702,7 +706,11 @@ worktree.
   disk. The numbers are grey while fine. CPU turns amber at 80% and red at 90% (after a few readings,
   so a spike doesn't blink); memory at 90% and 95%, or when the system says it is short of it; disk
   at 85% full, and red at 90% full or under 10 GB free. Hover over CPU and memory for what is using
-  the most: the four heaviest apps and terminal sessions, and GitViber.
+  the most: the four heaviest apps and terminal sessions, and GitViber. What can't be read (the
+  system's own processes, other users') gets one more line, its CPU only, from 3%. The numbers are
+  read every 2 seconds while the window is in front, every 5 while it is only on screen (beside
+  another app, or behind Settings), and not while it is minimized or fully covered. A session goes by
+  the name you gave it, else its number, never by a title its shell or program set.
 - **Settings** (`⌘,`) has one search over every setting. Before a new version first runs, GitViber
   copies its settings; Settings → Updates restores one of the last five copies.
 - **Shortcuts.** Most actions have one, every one can be rebound in Settings (`⌘,`), and holding `⌘`

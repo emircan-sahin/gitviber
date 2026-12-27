@@ -461,6 +461,12 @@ impl TerminalPane {
         self.title.as_deref()
     }
 
+    /// As a program's escape sequence would set it.
+    #[cfg(test)]
+    pub(crate) fn set_title_for_test(&mut self, title: &str) {
+        self.title = Some(title.into());
+    }
+
     pub fn has_exited(&self) -> bool {
         self.exited
     }

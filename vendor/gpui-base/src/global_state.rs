@@ -7,7 +7,7 @@ use std::{
 #[cfg(target_family = "wasm")]
 use web_time::Instant;
 
-use gpui::{App, Entity, Global, OwnedMenu};
+use gpui::{App, Entity, Global, OwnedMenu, WindowId};
 
 use crate::text::TextViewState;
 
@@ -22,6 +22,8 @@ pub struct DeferredPopover(Rc<bool>);
 pub struct GlobalState {
     app_menus: Vec<OwnedMenu>,
     deferred_popovers: Vec<Weak<bool>>,
+    /// The window each of them is in.
+    popup_windows: Vec<(Weak<bool>, Option<WindowId>)>,
     suppress_text_selection: bool,
     /// The text views being prepainted or painted, innermost last. Kept
     /// apart from what views read of this global: pushing and popping as
@@ -42,6 +44,7 @@ impl GlobalState {
         Self {
             app_menus: Vec::new(),
             deferred_popovers: Vec::new(),
+            popup_windows: Vec::new(),
             suppress_text_selection: false,
             text_view_state_stack: RefCell::new(Vec::new()),
             selection_document_order: Cell::new(1),
@@ -154,6 +157,26 @@ impl GlobalState {
         })
     }
 
+    /// Whether a popover, select or menu is up in `window`.
+    pub fn is_popup_up_in(window: WindowId, cx: &App) -> bool {
+        cx.try_global::<Self>().is_some_and(|state| {
+            state.popup_windows.iter().any(|(popup, at)| {
+                popup.strong_count() > 0 && at.is_none_or(|at| at == window)
+            })
+        })
+    }
+
+    /// Says which window `popup` is in, where its owner knows better than the one in front
+    /// when it was registered.
+    pub fn place_popup(popup: &DeferredPopover, window: WindowId, cx: &mut App) {
+        let token = Rc::downgrade(&popup.0);
+        for (other, at) in &mut Self::global_mut(cx).popup_windows {
+            if other.ptr_eq(&token) {
+                *at = Some(window);
+            }
+        }
+    }
+
     /// The popups and menus opened after `popover` that are still open, which
     /// is how those opened from inside it appear here.
     pub(crate) fn deferred_popovers_after(popover: &DeferredPopover, cx: &App) -> Vec<Weak<bool>> {
@@ -192,11 +215,15 @@ impl GlobalState {
 
     fn register(menu: bool, cx: &mut App) -> DeferredPopover {
         let token = Rc::new(menu);
+        // A popup is opened by the person in front of its window.
+        let window = cx.active_window().map(|w| w.window_id());
         let state = Self::global_mut(cx);
         state
             .deferred_popovers
             .retain(|popover| popover.strong_count() > 0);
         state.deferred_popovers.push(Rc::downgrade(&token));
+        state.popup_windows.retain(|(popup, _)| popup.strong_count() > 0);
+        state.popup_windows.push((Rc::downgrade(&token), window));
         DeferredPopover(token)
     }
 }

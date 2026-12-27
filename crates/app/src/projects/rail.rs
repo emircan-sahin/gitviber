@@ -4,7 +4,7 @@
 //! list.
 
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gitviber_ui::actions::{project as project_cmds, workbench};
 use gitviber_ui::memory::Live;
@@ -58,7 +58,7 @@ enum RowId {
 #[derive(Clone, Debug, PartialEq)]
 enum Kind {
     /// Over the pinned projects, and over those in no folder. The open list names it; the column
-    /// has only the hairline over the latter.
+    /// has a pin over the former and a hairline over the latter.
     Heading(Section),
     Folder {
         id: u64,
@@ -331,12 +331,13 @@ impl ProjectRail {
         cx.notify();
     }
 
-    /// How much of the open list is on screen. Reduce Motion: all of it or none, at once.
-    fn progress(&self, cx: &App) -> f32 {
+    /// How much of the open list is on screen at `now`. Reduce Motion: all of it or none, at
+    /// once.
+    fn progress(&self, now: Instant, cx: &App) -> f32 {
         if cx.reduce_motion() {
             if self.open { 1. } else { 0. }
         } else {
-            self.shown.value(cx.background_executor().now())
+            self.shown.value(now)
         }
     }
 
@@ -381,7 +382,7 @@ impl ProjectRail {
             }
         } else if self.open {
             self.timer = None;
-        } else if self.progress(cx) > 0. {
+        } else if self.progress(cx.background_executor().now(), cx) > 0. {
             // Still on its way out: the pointer on what's left of it turns it round at once.
             self.set_open(window, cx);
         } else {
@@ -710,6 +711,27 @@ impl ProjectRail {
                     Section::Projects => ("Projects", Place::Loose),
                 };
                 base.child(wash)
+                    // The pin, like the hairline below, gives way to the name as the list opens.
+                    .when(*section == Section::Pinned && shown < 1., |d| {
+                        d.child(
+                            div()
+                                .debug_selector(|| "rail-pin".into())
+                                .absolute()
+                                .left_0()
+                                .top_0()
+                                .h_full()
+                                .w(t.scaled(CELL))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .opacity(1. - shown)
+                                .child(
+                                    Icon::new(IconName::Pin)
+                                        .size(t.scaled(11.))
+                                        .text_color(t.subtle),
+                                ),
+                        )
+                    })
                     // The hairline gives way to the name as the list opens, so neither pops.
                     .when(*section == Section::Projects && shown < 1., |d| {
                         d.child(
@@ -1139,10 +1161,10 @@ impl ProjectRail {
     }
 }
 
-/// A popover, a menu or a dialog is up: one floating thing at a time, as native menus have it.
+/// A popover, a menu or a dialog is up in this window: one floating thing at a time, as native
+/// menus have it.
 fn popup_up(window: &mut Window, cx: &mut App) -> bool {
-    GlobalState::is_in_deferred_context(cx)
-        || GlobalState::is_popup_menu_open(cx)
+    GlobalState::is_popup_up_in(window.window_handle().window_id(), cx)
         || window.has_active_dialog(cx)
 }
 
@@ -1310,8 +1332,11 @@ impl Render for ProjectRail {
             .flex()
             .flex_col()
             .on_key_down(cx.listener(Self::on_key));
-        let shown = self.progress(cx);
-        if !cx.reduce_motion() && self.shown.moving(cx.background_executor().now()) {
+        // One reading of the clock: the list's place and whether it still moves have to agree, or
+        // its last frame is never asked for.
+        let now = cx.background_executor().now();
+        let shown = self.progress(now, cx);
+        if !cx.reduce_motion() && self.shown.moving(now) {
             window.request_animation_frame();
         }
         if self.open || shown > 0. {
@@ -1634,6 +1659,36 @@ mod tests {
         point_at(20., cx);
         wait(150, cx);
         assert!(open(cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_popup_in_another_window_leaves_the_list_alone(cx: &mut gpui_kit::TestAppContext) {
+        gitviber_ui::test_support::config_dir("rail-popup-window");
+        cx.update(|cx| {
+            gitviber_ui::init(cx);
+            UiState::update(cx, |s| *s = state(&["/a", "/b"]));
+        });
+        let make = |cx: &mut gpui_kit::TestAppContext, popover: bool| {
+            let mut host = None;
+            let window = cx.add_window(|window, cx| {
+                let rail = cx.new(|cx| ProjectRail::new(window, cx));
+                let view = cx.new(|_| Beside { rail, popover });
+                host = Some(view.clone());
+                gpui_kit::base::Root::new(view, window, cx)
+            });
+            (gpui_kit::AnyWindowHandle::from(window), host.unwrap())
+        };
+        let (_other, _) = make(cx, true);
+        let (here, host) = make(cx, false);
+        let rail = host.read_with(cx, |h, _| h.rail.clone());
+        let mut cx = gpui_kit::VisualTestContext::from_window(here, cx);
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        cx.simulate_mouse_move(point(px(20.), px(100.)), None, Default::default());
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(400));
+        cx.run_until_parked();
+        assert!(rail.read_with(&cx, |r, _| r.open));
     }
 
     #[test]

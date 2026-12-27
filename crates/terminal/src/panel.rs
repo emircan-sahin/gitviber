@@ -736,16 +736,16 @@ pub fn config_from(s: &Settings, t: &AppTheme) -> TerminalConfig {
     }
 }
 
-/// Contrast the light colors keep while they stand in for a picked (dark) palette: programs set
-/// up for that one print near-white text.
-const STAND_IN_CONTRAST: f32 = 3.0;
+/// Contrast text keeps at least while the app is light: programs set up for a dark terminal print
+/// near-white text.
+const LIGHT_CONTRAST: f32 = 3.0;
 
 /// The terminal's colors from Settings and the app's theme: the picked palette in a dark app,
 /// otherwise the app's surfaces and ANSI set.
 pub fn theme_from(s: &Settings, t: &AppTheme) -> TerminalTheme {
     let picked = preset_palette(s.terminal_theme.as_str());
     // Every palette on offer is a dark one, so a light app keeps its own colors.
-    let stands_in = picked.is_some() && !t.dark;
+    let light_app = !t.dark;
     let (background, foreground, cursor, cursor_text, selection, selection_text, ansi) =
         match picked.filter(|_| t.dark) {
             Some(p) => {
@@ -795,11 +795,11 @@ pub fn theme_from(s: &Settings, t: &AppTheme) -> TerminalTheme {
         destructive: t.destructive,
         find_match: t.find_match,
         find_current: t.find_current,
-        minimum_contrast: match stands_in {
-            true => s.terminal_minimum_contrast.max(STAND_IN_CONTRAST),
+        minimum_contrast: match light_app {
+            true => s.terminal_minimum_contrast.max(LIGHT_CONTRAST),
             false => s.terminal_minimum_contrast,
         },
-        stands_in,
+        light_app,
     }
 }
 
@@ -807,6 +807,15 @@ impl Focusable for TerminalPanel {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
     }
+}
+
+/// "Terminal 3", a pane of a split "Terminal 3.2": what a terminal nobody named is told by.
+fn terminal_number(tab: usize, pane: usize, panes: usize) -> String {
+    let mut label = format!("Terminal {}", tab + 1);
+    if panes > 1 {
+        label.push_str(&format!(".{}", pane + 1));
+    }
+    label
 }
 
 fn folder_name(path: &Path) -> String {
@@ -2834,11 +2843,7 @@ impl TerminalPanel {
                 });
                 // A plain terminal's number; the list adds where it runs.
                 let subtitle = if agent_name.is_none() && look.is_none() {
-                    let mut label = format!("Terminal {}", tab + 1);
-                    if group_len > 1 {
-                        label.push_str(&format!(".{}", pane + 1));
-                    }
-                    label
+                    terminal_number(tab, pane, group_len)
                 } else {
                     String::new()
                 };
@@ -5555,7 +5560,7 @@ mod tests {
             (p.selection, p.selection_text, p.ansi)
         );
         assert_eq!(term.minimum_contrast, 1.);
-        assert!(!term.stands_in);
+        assert!(!term.light_app);
         assert!(app.dark);
 
         // Light: the app's colors, as if it were followed, with a floor under the contrast.
@@ -5564,13 +5569,17 @@ mod tests {
         assert_eq!(term.foreground, app.foreground);
         assert_eq!(term.ansi, ansi_colors(app.id.as_str(), false));
         assert_eq!(term.minimum_contrast, 3.);
-        assert!(term.stands_in);
+        assert!(term.light_app);
         assert_eq!(colors(true, gruber, 4.5, cx).0.minimum_contrast, 4.5);
-        // Following the app was asked for: nothing stands in, so no floor.
+        // Following the app, a light one is as readable.
         let (followed, _) = colors(true, TerminalColorTheme::App, 1., cx);
-        assert_eq!(followed.minimum_contrast, 1.);
-        assert!(!followed.stands_in);
+        assert_eq!(followed.minimum_contrast, 3.);
+        assert!(followed.light_app);
         assert_eq!(followed.background, term.background);
+        // A dark one that follows gets no floor.
+        let (followed, _) = colors(false, TerminalColorTheme::App, 1., cx);
+        assert_eq!(followed.minimum_contrast, 1.);
+        assert!(!followed.light_app);
     }
 
     /// Open terminals follow the app at once, and a program that asked (mode 2031) is told once.
@@ -5628,6 +5637,57 @@ mod tests {
         appearance(Appearance::Dark, cx);
         assert_eq!(writes(), ["\x1b[?997;1n"]);
         assert_eq!(background(cx), dark);
+        panel.update(cx, |p, cx| p.close_all(cx));
+    }
+
+    /// The status bar's tooltip says the user's name or a number, never a title, which a shell
+    /// may set to the command it runs, password and all.
+    #[gpui::test]
+    fn a_sessions_name_is_never_a_title(cx: &mut TestAppContext) {
+        real_shells(cx);
+        gitviber_ui::test_support::config_dir("terminal-session-names");
+        cx.update(|cx| {
+            gitviber_ui::init(cx);
+            gitviber_ui::install_core(cx);
+            crate::init(cx);
+        });
+        let core = Arc::new(Core::new(Arc::new(|_| {})));
+        let dir = std::env::temp_dir();
+        let (panel, cx) = cx.add_window_view(|window, cx| {
+            TerminalPanel::new(
+                core.clone(),
+                dir.clone(),
+                TerminalConfig::default(),
+                TerminalTheme::dark(),
+                window,
+                cx,
+            )
+        });
+        panel.update_in(cx, |p, window, cx| {
+            p.open_terminal(dir.clone(), None, window, cx)
+        });
+        // As a workspace's panel joins them.
+        let weak = panel.downgrade();
+        cx.update(|window, cx| LivePanels::register(weak, window.window_handle(), false, cx));
+        let pane = panel.read_with(cx, |p, _| p.active_pane()).expect("a pane");
+        let names = |cx: &mut VisualTestContext| -> Vec<String> {
+            cx.update(|_, cx| session_shells(cx).into_iter().map(|s| s.name).collect())
+        };
+        // A pane's shell starts with its first layout, on its own thread.
+        let started = (0..100).any(|_| {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            cx.run_until_parked();
+            !names(cx).is_empty()
+        });
+        assert!(started, "a shell");
+        pane.update(cx, |p, _| {
+            p.set_title_for_test("mysql -u root -pSECRET shop")
+        });
+        assert_eq!(names(cx), ["Terminal 1"]);
+        let id = panel.read_with(cx, |p, _| *p.panes.keys().next().expect("a pane"));
+        panel.update(cx, |p, cx| p.rename_pane_from_sidebar(id, "db".into(), cx));
+        assert_eq!(names(cx), ["db"]);
         panel.update(cx, |p, cx| p.close_all(cx));
     }
 

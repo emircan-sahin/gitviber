@@ -857,7 +857,7 @@ pub fn terminal(cx: &App) -> Page {
             "terminal-min-contrast",
             "Minimum contrast",
             "Increase text contrast. Off preserves the colors sent by the program; in light mode \
-             a picked dark palette still gets 3.0.",
+             text still gets 3.0.",
             options(TERMINAL_MINIMUM_CONTRASTS, |r| {
                 if *r <= 1.0 {
                     "Off".into()

@@ -116,6 +116,9 @@ impl PopoverState {
             self.previous_focus_handle = window.focused(cx);
         }
         self.set_open(opening, cx);
+        if let Some(context) = &self.deferred_context {
+            GlobalState::place_popup(context, window.window_handle().window_id(), cx);
+        }
 
         if self.open {
             // Weak: the subscription is stored on this state, so a strong
