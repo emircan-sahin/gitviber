@@ -117,6 +117,8 @@ pub struct FileView {
     pinch: PinchZoom,
     focus: FocusHandle,
     _load: Task<()>,
+    /// Waits for Discard's answer: apart from `_load`, which each read of the file replaces.
+    _discard: Task<()>,
     _web: Task<()>,
     _link: Task<()>,
     _subs: Vec<Subscription>,
@@ -217,6 +219,7 @@ impl FileView {
             pinch: PinchZoom::new(),
             focus: cx.focus_handle(),
             _load: Task::ready(()),
+            _discard: Task::ready(()),
             _web: Task::ready(()),
             _link: Task::ready(()),
             _subs: Vec::new(),
@@ -508,7 +511,7 @@ impl FileView {
             cx,
         );
         let core = self.core.clone();
-        self._load = cx.spawn_in(window, async move |this, cx| {
+        self._discard = cx.spawn_in(window, async move |this, cx| {
             if answer.await != Ok(0) {
                 return;
             }

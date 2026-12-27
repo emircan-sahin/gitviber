@@ -132,6 +132,34 @@ fn typing_stays_when_its_file_is_deleted_on_disk(cx: &mut TestAppContext) {
     _ = std::fs::remove_dir_all(&repo);
 }
 
+/// Discard stays answerable while the repo changes: a read of the file mustn't drop the wait
+/// for the answer.
+#[gpui_kit::test]
+fn discard_works_though_the_file_was_read_again_while_it_asked(cx: &mut TestAppContext) {
+    setup(cx);
+    let repo = small_repo("discard-reread");
+    let file = repo.join("src/b.rs");
+    let (ws, cx) = open_repo(cx, &repo);
+    let view = open(cx, &ws, "src/b.rs");
+    let code = code_of(cx, &view).expect("the text shows");
+    type_in(cx, &code, "mine ");
+    std::fs::write(&file, "theirs\n").unwrap();
+    reread(cx, &view);
+    assert_eq!(flags(cx, &code), (true, OnDisk::Changed));
+
+    cx.update(|window, cx| view.update(cx, |v, cx| v.reload(window, cx)));
+    cx.run_until_parked();
+    assert!(cx.has_pending_prompt(), "Discard asks");
+    // An agent goes on working while the question is up.
+    reread(cx, &view);
+    cx.simulate_prompt_answer("Discard Changes");
+    cx.run_until_parked();
+    assert_eq!(flags(cx, &code), (false, OnDisk::Same));
+    let shown = cx.update(|_, cx| code.read(cx).state().read(cx).text().to_string());
+    assert_eq!(shown, "theirs\n");
+    _ = std::fs::remove_dir_all(&repo);
+}
+
 /// A file turned binary under unsaved typing keeps the typing, as changed on disk.
 #[gpui_kit::test]
 fn typing_stays_when_its_file_turns_binary(cx: &mut TestAppContext) {
