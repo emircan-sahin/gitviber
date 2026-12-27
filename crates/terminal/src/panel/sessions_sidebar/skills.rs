@@ -666,16 +666,25 @@ impl SessionsSidebar {
                 );
             } else {
                 let mut rows: Vec<AnyElement> = Vec::new();
+                let mut heights: Vec<f32> = Vec::new();
                 for (i, a) in self.studio.list.iter().enumerate() {
-                    rows.push(self.agent_row(i, a, cx));
+                    let fact = self.fact(a, cx);
+                    heights.push(row_height(fact.below));
+                    rows.push(self.agent_row(i, a, fact, cx));
                 }
                 for (i, b) in self.studio.broken.iter().enumerate() {
+                    heights.push(row_height(true));
                     rows.push(broken_row(i, b, &t));
                 }
                 section = section.child(
                     v_flex()
                         .id("agent-list")
-                        .max_h(t.scaled(176.))
+                        .max_h(
+                            whole_rows(&heights)
+                                .into_iter()
+                                .map(|h| t.scaled(h))
+                                .sum::<gpui::Pixels>(),
+                        )
                         .overflow_y_scroll()
                         .track_scroll(&self.studio.scroll)
                         .children(rows),
@@ -685,14 +694,19 @@ impl SessionsSidebar {
         section.into_any_element()
     }
 
-    fn agent_row(&self, i: usize, a: &Skill, cx: &mut Context<Self>) -> AnyElement {
+    fn agent_row(
+        &self,
+        i: usize,
+        a: &Skill,
+        fact: runs::Fact,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let t = cx.app_theme().clone();
         let group: SharedString = format!("skill-row-{i}").into();
         let run = a.clone();
         let edit = a.clone();
         let menu_skill = a.clone();
         let sidebar = cx.weak_entity();
-        let fact = self.fact(a, cx);
         let tone = match fact.tone {
             runs::Tone::Muted => t.muted_foreground,
             runs::Tone::New => t.foreground,
@@ -726,7 +740,7 @@ impl SessionsSidebar {
             .relative()
             .flex_none()
             .group(group.clone())
-            .h(t.scaled(if fact.below { 44. } else { 32. }))
+            .h(t.scaled(row_height(fact.below)))
             .px_1()
             .rounded(px(6.))
             .hover(|s| s.bg(t.hover))
@@ -844,6 +858,24 @@ impl SessionsSidebar {
     }
 }
 
+/// A row's height, with or without a line below the name.
+fn row_height(below: bool) -> f32 {
+    if below { 44. } else { 32. }
+}
+
+/// The rows the list has room for before it scrolls: it ends on a whole one.
+fn whole_rows(heights: &[f32]) -> Vec<f32> {
+    let mut room = 176.;
+    heights
+        .iter()
+        .copied()
+        .take_while(|h| {
+            room -= h;
+            room >= 0.
+        })
+        .collect()
+}
+
 /// The dialog's heading, with the one other thing to do to a saved agent as an icon.
 fn dialog_title(editor: &Entity<AgentEditor>, cx: &App) -> AnyElement {
     let t = cx.app_theme();
@@ -885,14 +917,15 @@ fn broken_row(i: usize, b: &Broken, t: &gitviber_ui::AppTheme) -> AnyElement {
         .id(("broken-agent", i))
         .debug_selector(move || format!("broken-agent-{i}"))
         .flex_none()
-        .h(t.scaled(44.))
+        .h(t.scaled(row_height(true)))
         .px_1()
         .gap_2()
         .opacity(0.6)
         .child(
             div()
                 .flex_none()
-                .size(t.scaled(30.))
+                // The portraits' size, so that the names line up.
+                .size(t.scaled(26.))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -923,6 +956,13 @@ fn broken_row(i: usize, b: &Broken, t: &gitviber_ui::AppTheme) -> AnyElement {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn the_list_ends_on_a_whole_row() {
+        assert_eq!(whole_rows(&[44.; 5]), [44.; 4]);
+        assert_eq!(whole_rows(&[32.; 7]), [32.; 5]);
+        assert_eq!(whole_rows(&[32., 44., 32., 44., 32.]).len(), 4);
+        assert_eq!(whole_rows(&[32., 44.]), [32., 44.]);
+    }
     #[test]
     fn global_defaults_follow_settings_until_overridden() {
         let mut s = translator();

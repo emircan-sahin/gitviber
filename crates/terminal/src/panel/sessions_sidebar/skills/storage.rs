@@ -1,6 +1,8 @@
 use super::*;
+use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
+use std::sync::Mutex;
 
 /// How late a run may start and still count as on time: the check is every 30 s.
 const LATE: u64 = 90;
@@ -98,8 +100,10 @@ fn result_file(name: &str) -> PathBuf {
         .join(format!("{name}.json"))
 }
 
-/// The last answer of a skill's task, to show after a restart.
-pub(super) fn keep_result(name: &str, mut kept: Kept) -> io::Result<()> {
+/// The last answer of a skill's task, to show after a restart. `turn` orders them: one older than
+/// what was written already is dropped, and so is one of a skill deleted meanwhile.
+pub(super) fn keep_result(name: &str, turn: u64, mut kept: Kept) -> io::Result<()> {
+    static WRITTEN: Mutex<BTreeMap<String, u64>> = Mutex::new(BTreeMap::new());
     if kept.text.len() > MAX_KEPT {
         let mut end = MAX_KEPT;
         while !kept.text.is_char_boundary(end) {
@@ -109,7 +113,16 @@ pub(super) fn keep_result(name: &str, mut kept: Kept) -> io::Result<()> {
         kept.text
             .push_str("\n\n[Cut: only the start is kept after a restart.]");
     }
-    store::write_atomic(&result_file(name), &serde_json::to_string(&kept)?)
+    // Holds deleting off too.
+    let _guard = lock(name)?;
+    let skill = store::config_dir().join("agents").join(name);
+    let mut written = WRITTEN.lock().unwrap_or_else(|e| e.into_inner());
+    if written.get(name).is_some_and(|last| *last > turn) || !skill.join("SKILL.md").is_file() {
+        return Ok(());
+    }
+    store::write_atomic(&result_file(name), &serde_json::to_string(&kept)?)?;
+    written.insert(name.to_string(), turn);
+    Ok(())
 }
 
 pub(super) fn kept_result(name: &str) -> Option<Kept> {
@@ -273,8 +286,9 @@ impl Skill {
         gone(fs::remove_file(path))?;
         // Fails, rightly, when the user put files of their own in it.
         let _ = fs::remove_dir(folder);
-        gone(fs::remove_file(result_file(&self.name)))?;
-        gone(fs::remove_file(private_file(&self.name, "lock")))
+        // The lock file stays: another process may be waiting on it, and one made anew would
+        // lock nobody out.
+        gone(fs::remove_file(result_file(&self.name)))
     }
 
     // Reserve before starting the CLI. A crash may skip one run but cannot bill the same slot twice.
@@ -329,6 +343,29 @@ mod tests {
             task: "Private request".into(),
         };
         s
+    }
+    fn answer(text: &str) -> Kept {
+        Kept {
+            ok: true,
+            text: text.into(),
+            ended: 1.,
+            scheduled: true,
+            unread: true,
+        }
+    }
+    /// Each write is a task of its own, and an older one may run last.
+    #[test]
+    fn an_older_answer_never_replaces_a_newer_one() {
+        gitviber_ui::test_support::config_dir("answer-order");
+        let s = scheduled();
+        s.save(None).unwrap();
+        let mut viewed = answer("done");
+        viewed.unread = false;
+        keep_result(&s.name, 6, viewed).unwrap();
+        keep_result(&s.name, 5, answer("done")).unwrap();
+        assert!(!kept_result(&s.name).unwrap().unread);
+        keep_result(&s.name, 7, answer("next")).unwrap();
+        assert_eq!(kept_result(&s.name).unwrap().text, "next");
     }
     #[test]
     fn private_schedule_is_claimed_once_even_after_reload() {
@@ -454,17 +491,7 @@ mod tests {
         let dir = gitviber_ui::test_support::config_dir("delete-agent");
         let s = scheduled();
         s.save(None).unwrap();
-        keep_result(
-            &s.name,
-            Kept {
-                ok: true,
-                text: "x".repeat(MAX_KEPT + 10),
-                ended: 1.,
-                scheduled: true,
-                unread: true,
-            },
-        )
-        .unwrap();
+        keep_result(&s.name, 1, answer(&"x".repeat(MAX_KEPT + 10))).unwrap();
         assert!(kept_result(&s.name).unwrap().text.len() < MAX_KEPT + 100);
         let home = dir.join("home");
         let owned = home.join(".claude/skills").join(&s.name);
@@ -477,7 +504,10 @@ mod tests {
         assert!(others.is_dir(), "a skill of the user's own stays");
         assert!(!s.path().exists() && !s.path().parent().unwrap().exists());
         assert!(!private_file(&s.name, "json").exists());
-        assert!(!private_file(&s.name, "lock").exists());
+        assert!(private_file(&s.name, "lock").exists());
+        assert!(kept_result(&s.name).is_none());
+        // An answer still on its way to the disk doesn't come back after that.
+        keep_result(&s.name, u64::MAX, answer("late")).unwrap();
         assert!(kept_result(&s.name).is_none());
     }
     #[test]

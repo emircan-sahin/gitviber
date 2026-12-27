@@ -7,6 +7,7 @@ use gpui_kit::base::text::{TextView, TextViewStyle};
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::input::Enter;
 use gpui_kit::component::menu::{DropdownMenu as _, PopupMenuItem};
+use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 pub(super) struct Composer {
@@ -114,13 +115,11 @@ fn keep(cx: &mut App) {
             ))
         })
         .collect();
+    static TURN: AtomicU64 = AtomicU64::new(0);
+    let turn = TURN.fetch_add(1, Ordering::Relaxed);
     cx.background_spawn(async move {
         for (name, kept) in changed {
-            // Not for one deleted meanwhile.
-            let skill = store::config_dir().join("agents").join(&name);
-            if skill.join("SKILL.md").is_file()
-                && let Err(e) = keep_result(&name, kept)
-            {
+            if let Err(e) = keep_result(&name, turn, kept) {
                 eprintln!("gitviber: couldn't keep {name}'s answer: {e}");
             }
         }
@@ -562,8 +561,10 @@ impl SessionsSidebar {
                     relative_time(ended as i64, now_secs() as i64)
                 );
             }
+            // As tall as the answer, up to the room left; then it scrolls.
             v_flex()
-                .flex_1()
+                .debug_selector(|| "agent-card".into())
+                .flex_initial()
                 .min_h_0()
                 .rounded(px(9.))
                 .border_1()
@@ -620,7 +621,7 @@ impl SessionsSidebar {
                     v_flex()
                         .id("agent-answer")
                         .debug_selector(|| "agent-answer".into())
-                        .flex_1()
+                        .flex_initial()
                         .min_h_0()
                         .overflow_y_scroll()
                         .p_2()
