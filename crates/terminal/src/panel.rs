@@ -732,11 +732,18 @@ pub fn config_from(s: &Settings, t: &AppTheme) -> TerminalConfig {
     }
 }
 
-/// The terminal's colors from Settings and the app's theme: standalone preset when chosen,
+/// Contrast the light colors keep while they stand in for a picked (dark) palette: programs set
+/// up for that one print near-white text.
+const STAND_IN_CONTRAST: f32 = 3.0;
+
+/// The terminal's colors from Settings and the app's theme: the picked palette in a dark app,
 /// otherwise the app's surfaces and ANSI set.
 pub fn theme_from(s: &Settings, t: &AppTheme) -> TerminalTheme {
+    let picked = preset_palette(s.terminal_theme.as_str());
+    // Every palette on offer is a dark one, so a light app keeps its own colors.
+    let stands_in = picked.is_some() && !t.dark;
     let (background, foreground, cursor, cursor_text, selection, selection_text, ansi) =
-        match preset_palette(s.terminal_theme.as_str()) {
+        match picked.filter(|_| t.dark) {
             Some(p) => {
                 let bg = match t.glass {
                     Some(g) if g.terminal => p.background.opacity(g.code),
@@ -784,7 +791,10 @@ pub fn theme_from(s: &Settings, t: &AppTheme) -> TerminalTheme {
         destructive: t.destructive,
         find_match: t.find_match,
         find_current: t.find_current,
-        minimum_contrast: s.terminal_minimum_contrast,
+        minimum_contrast: match stands_in {
+            true => s.terminal_minimum_contrast.max(STAND_IN_CONTRAST),
+            false => s.terminal_minimum_contrast,
+        },
     }
 }
 
@@ -5471,6 +5481,132 @@ mod tests {
     }
 
     use gpui::{TestAppContext, VisualTestContext};
+
+    #[gpui::test]
+    fn a_picked_palette_holds_only_while_the_app_is_dark(cx: &mut TestAppContext) {
+        use gitviber_ui::settings::{Appearance, TerminalColorTheme};
+        gitviber_ui::test_support::config_dir("terminal-light-palette");
+        cx.update(gitviber_ui::init);
+        let colors =
+            |light: bool, theme: TerminalColorTheme, floor: f32, cx: &mut TestAppContext| {
+                cx.update(|cx| {
+                    Settings::update(cx, |s| {
+                        s.appearance = if light {
+                            Appearance::Light
+                        } else {
+                            Appearance::Dark
+                        };
+                        s.terminal_theme = theme;
+                        s.terminal_minimum_contrast = floor;
+                    });
+                });
+                cx.run_until_parked();
+                cx.update(|cx| {
+                    (
+                        theme_from(Settings::get(cx), cx.app_theme()),
+                        cx.app_theme().clone(),
+                    )
+                })
+            };
+        let gruber = TerminalColorTheme::GruberDarker;
+
+        // Dark: the palette's own colors, to the byte, and the contrast as set.
+        let (term, app) = colors(false, gruber, 1., cx);
+        let p = preset_palette("gruber-darker").expect("preset");
+        assert_eq!(
+            (
+                term.background,
+                term.foreground,
+                term.cursor,
+                term.cursor_text
+            ),
+            (p.background, p.foreground, p.cursor, p.cursor_text)
+        );
+        assert_eq!(
+            (term.selection, term.selection_text, term.ansi),
+            (p.selection, p.selection_text, p.ansi)
+        );
+        assert_eq!(term.minimum_contrast, 1.);
+        assert!(app.dark);
+
+        // Light: the app's colors, as if it were followed, with a floor under the contrast.
+        let (term, app) = colors(true, gruber, 1., cx);
+        assert_eq!(term.background, app.terminal_background());
+        assert_eq!(term.foreground, app.foreground);
+        assert_eq!(term.ansi, ansi_colors(app.id.as_str(), false));
+        assert_eq!(term.minimum_contrast, 3.);
+        assert_eq!(colors(true, gruber, 4.5, cx).0.minimum_contrast, 4.5);
+        // Following the app was asked for: nothing stands in, so no floor.
+        let (followed, _) = colors(true, TerminalColorTheme::App, 1., cx);
+        assert_eq!(followed.minimum_contrast, 1.);
+        assert_eq!(followed.background, term.background);
+    }
+
+    /// Open terminals follow the app at once, and a program that asked (mode 2031) is told once.
+    #[gpui::test]
+    fn switching_the_app_to_light_tells_the_program_once(cx: &mut TestAppContext) {
+        use gitviber_ui::settings::Appearance;
+        cx.executor().allow_parking();
+        gitviber_ui::test_support::config_dir("terminal-light-switch");
+        cx.update(|cx| {
+            gitviber_ui::init(cx);
+            gitviber_ui::install_core(cx);
+            crate::init(cx);
+        });
+        let appearance = |to: Appearance, cx: &mut VisualTestContext| {
+            cx.update(|_, cx| Settings::update(cx, |s| s.appearance = to));
+            cx.run_until_parked();
+        };
+        let (host, cx) = cx.add_window_view(|_, cx| WsHost(cx.new(Workspace::new)));
+        appearance(Appearance::Dark, cx);
+        let ws = host.read_with(cx, |h, _| h.0.clone());
+        let panel = cx.update(|window, cx| {
+            let ctx = PanelContext {
+                workspace: ws.downgrade(),
+                project: None,
+            };
+            cx.new(|cx| TerminalPanel::for_workspace(&ctx, window, cx))
+        });
+        panel.update_in(cx, |p, window, cx| {
+            p.open_terminal(std::env::temp_dir(), None, window, cx)
+        });
+        let pane = panel.read_with(cx, |p, _| p.active_pane()).expect("a pane");
+        let writes = pane.update(cx, |p, _| {
+            p.session.emu.lock().feed(b"\x1b[?2031h");
+            p.session.outbox.capture()
+        });
+        let background = |cx: &mut VisualTestContext| {
+            pane.read_with(cx, |p, _| {
+                (p.theme.background, p.session.outbox.answers().background)
+            })
+        };
+        let dark = background(cx);
+
+        appearance(Appearance::Light, cx);
+        assert_eq!(writes(), ["\x1b[?997;2n"]);
+        let (shown, answered) = background(cx);
+        assert_eq!(
+            shown,
+            cx.update(|_, cx| cx.app_theme().terminal_background())
+        );
+        // OSC 11 and `CSI ? 996 n` are answered from the new colors.
+        assert_eq!(answered, crate::config::to_rgb(shown));
+        pane.update(cx, |p, _| p.session.emu.lock().feed(b"\x1b[?996n"));
+        assert_eq!(writes(), ["\x1b[?997;2n"]);
+
+        appearance(Appearance::Dark, cx);
+        assert_eq!(writes(), ["\x1b[?997;1n"]);
+        assert_eq!(background(cx), dark);
+        panel.update(cx, |p, cx| p.close_all(cx));
+    }
+
+    struct WsHost(Entity<Workspace>);
+
+    impl Render for WsHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
 
     /// Drawn panes start shells, whose reader threads wake them as in the app: the test scheduler
     /// would fail the test on such a wake (one came on a loaded machine).

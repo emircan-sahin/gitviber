@@ -17,6 +17,7 @@ on GitHub are its section below.
 
 ### Changed
 
+- **The terminal follows a light app.** A picked palette holds in dark mode; in light mode the terminal takes the app's light colors and keeps faint text readable.
 - **A pull request's commits** are listed newest first, as History is. The keys follow what you see, and `←` and `→` still mean older and newer.
 - **Voice settings**: Save also tests the key, hints are in plain words, and every language can be picked by hand, not only five.
 - **The agent list** takes up to 40% of the sidebar, so more agents show at once.

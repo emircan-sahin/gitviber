@@ -245,6 +245,22 @@ impl Outbox {
     pub fn set_answers(&self, f: impl FnOnce(&mut Answers)) {
         f(&mut self.answers.lock().unwrap_or_else(|e| e.into_inner()));
     }
+
+    /// Takes over the writes to the program, so a test reads them without a PTY: each call
+    /// returns what was written since the last one.
+    #[cfg(test)]
+    pub(crate) fn capture(&self) -> impl Fn() -> Vec<String> + use<> {
+        let (tx, rx) = std::sync::mpsc::channel();
+        *self.io.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
+        move || {
+            rx.try_iter()
+                .filter_map(|io| match io {
+                    Io::Write(text, _) => Some(text),
+                    Io::Resize(..) => None,
+                })
+                .collect()
+        }
+    }
 }
 
 pub(crate) struct Listener(Arc<Outbox>);
