@@ -19,6 +19,95 @@ use super::fields::{choice, segmented, switch, text};
 use super::shell::{Group, Page, Row};
 use crate::voice_overlay::modifier_label;
 
+/// What Gemini's transcription takes by hand, by its BCP-47 code (Google's "Supported
+/// languages" table for live transcription), and es-ES, offered before the whole list was.
+const LANGUAGES: &[(&str, &str)] = &[
+    ("af-ZA", "Afrikaans"),
+    ("am-ET", "Amharic"),
+    ("ar-EG", "Arabic (Egypt)"),
+    ("hy-AM", "Armenian"),
+    ("as-IN", "Assamese"),
+    ("az-AZ", "Azerbaijani"),
+    ("be-BY", "Belarusian"),
+    ("bn-BD", "Bengali (Bangladesh)"),
+    ("bn-IN", "Bengali (India)"),
+    ("bs-BA", "Bosnian"),
+    ("bg-BG", "Bulgarian"),
+    ("rup-BG", "Bulgarian (Aromanian)"),
+    ("my-MM", "Burmese"),
+    ("yue-Hant-HK", "Cantonese (Traditional)"),
+    ("ca-ES", "Catalan"),
+    ("ceb", "Cebuano"),
+    ("cmn-Hans-CN", "Chinese (Mandarin, Simplified)"),
+    ("hr-HR", "Croatian"),
+    ("cs-CZ", "Czech"),
+    ("da-DK", "Danish"),
+    ("nl-NL", "Dutch"),
+    ("en-GB", "English (Great Britain)"),
+    ("en-IN", "English (India)"),
+    ("en-US", "English (United States)"),
+    ("et-EE", "Estonian"),
+    ("fa-IR", "Farsi"),
+    ("fil-PH", "Filipino"),
+    ("fi-FI", "Finnish"),
+    ("fr-FR", "French"),
+    ("gl-ES", "Galician"),
+    ("ka-GE", "Georgian"),
+    ("de-DE", "German"),
+    ("el-GR", "Greek"),
+    ("gu-IN", "Gujarati"),
+    ("ha-NG", "Hausa"),
+    ("he-IL", "Hebrew"),
+    ("hi-IN", "Hindi"),
+    ("hu-HU", "Hungarian"),
+    ("is-IS", "Icelandic"),
+    ("id-ID", "Indonesian"),
+    ("it-IT", "Italian"),
+    ("ja-JP", "Japanese"),
+    ("jv-ID", "Javanese"),
+    ("kea-CV", "Kabuverdianu"),
+    ("kn-IN", "Kannada"),
+    ("kk-KZ", "Kazakh"),
+    ("km-KH", "Khmer"),
+    ("ko-KR", "Korean"),
+    ("ky-KG", "Kyrgyz"),
+    ("lv-LV", "Latvian"),
+    ("ln-CD", "Lingala"),
+    ("lt-LT", "Lithuanian"),
+    ("mk-MK", "Macedonian"),
+    ("ms-MY", "Malay"),
+    ("ml-IN", "Malayalam"),
+    ("mt-MT", "Maltese"),
+    ("mr-IN", "Marathi"),
+    ("mn-MN", "Mongolian"),
+    ("ne-NP", "Nepali"),
+    ("nb-NO", "Norwegian"),
+    ("or-IN", "Oriya"),
+    ("pl-PL", "Polish"),
+    ("pt-BR", "Portuguese (Brazil)"),
+    ("pt-PT", "Portuguese (Portugal)"),
+    ("pa-IN", "Punjabi"),
+    ("pa-Guru-IN", "Punjabi (Gurmukhi)"),
+    ("ro-RO", "Romanian"),
+    ("ru-RU", "Russian"),
+    ("sr-RS", "Serbian"),
+    ("sd-Arab-IN", "Sindhi (Arabic script)"),
+    ("sk-SK", "Slovak"),
+    ("sl-SI", "Slovenian"),
+    ("es-419", "Spanish (Latin America)"),
+    ("es-ES", "Spanish (Spain)"),
+    ("es-US", "Spanish (United States)"),
+    ("sw-KE", "Swahili (Kenya)"),
+    ("sv-SE", "Swedish"),
+    ("tg-TJ", "Tajik"),
+    ("te-IN", "Telugu"),
+    ("th-TH", "Thai"),
+    ("tr-TR", "Turkish"),
+    ("uk-UA", "Ukrainian"),
+    ("uz-UZ", "Uzbek"),
+    ("vi-VN", "Vietnamese"),
+];
+
 pub fn page(win: &SettingsWindow, cx: &gpui_kit::App) -> Page {
     let has_saved = win.data.voice_has_saved_key;
     let has_env = gitviber_voice::has_env_key();
@@ -42,7 +131,7 @@ pub fn page(win: &SettingsWindow, cx: &gpui_kit::App) -> Page {
                 t.modified,
                 "Key needed",
                 "Add a Gemini API key to start",
-                "Paste your key below. It is saved on this computer and always masked.",
+                "Paste your key below and save it.",
             )
         } else {
             (
@@ -165,7 +254,6 @@ pub fn page(win: &SettingsWindow, cx: &gpui_kit::App) -> Page {
         let input_clear = input.clone();
         let input_enter = input.clone();
         let weak_save = weak.clone();
-        let weak_test = weak.clone();
         let weak_clear = weak.clone();
         let weak_enter = weak.clone();
 
@@ -193,23 +281,22 @@ pub fn page(win: &SettingsWindow, cx: &gpui_kit::App) -> Page {
         });
 
         let t = cx.app_theme().clone();
-        let (caption, caption_color) = if let Some((ok, msg)) = status_text.clone() {
-            (msg, if ok { t.added } else { t.destructive })
+        let caption = if testing {
+            Some(("Checking the key…".to_string(), t.muted_foreground))
+        } else if let Some((ok, msg)) = status_text.clone() {
+            Some((msg, if ok { t.added } else { t.destructive }))
         } else if has_saved {
-            (
-                "Encrypted on disk · never shown back in plaintext.".into(),
-                t.muted_foreground,
-            )
+            None
         } else if has_env {
-            (
+            Some((
                 "Using GEMINI_API_KEY from your environment.".into(),
                 t.muted_foreground,
-            )
+            ))
         } else {
-            (
+            Some((
                 "Get a free or paid key in Google AI Studio.".into(),
                 t.muted_foreground,
-            )
+            ))
         };
 
         v_flex()
@@ -225,19 +312,10 @@ pub fn page(win: &SettingsWindow, cx: &gpui_kit::App) -> Page {
                             .primary()
                             .small()
                             .label("Save")
+                            .disabled(testing)
                             .on_click(move |_, w, cx| {
                                 let raw = input_save.read(cx).value().to_string();
                                 save_key_and_clear(&weak_save, &input_save, &raw, w, cx);
-                            }),
-                    )
-                    .child(
-                        Button::new("voice-key-test")
-                            .ghost()
-                            .small()
-                            .label(if testing { "Testing…" } else { "Test" })
-                            .disabled(testing || !has_key)
-                            .on_click(move |_, _, cx| {
-                                let _ = weak_test.update(cx, |w, cx| w.test_voice_key(cx));
                             }),
                     )
                     .when(has_saved, |d| {
@@ -273,18 +351,12 @@ pub fn page(win: &SettingsWindow, cx: &gpui_kit::App) -> Page {
                         )
                     }),
             )
-            .child(
-                div()
-                    .text_size(rems(0.72))
-                    .text_color(caption_color)
-                    .child(caption),
+            .children(
+                caption.map(|(text, color)| div().text_size(rems(0.72)).text_color(color).child(text)),
             )
             .into_any_element()
     })
-    .description(
-        "Saved in GitViber's app data folder, not in settings.json, repositories or logs. It is \
-         encrypted, but what opens it sits beside it: anyone who can read your files can read it.",
-    );
+    .description("Saved on this computer. Anyone who can open your files could read it.");
 
     let mut device_options = vec![(String::new(), "System Default".to_string())];
     for dev in &win.data.voice_devices {
@@ -328,19 +400,15 @@ pub fn page(win: &SettingsWindow, cx: &gpui_kit::App) -> Page {
         ]
     };
 
-    let lang_options: Vec<(String, String)> = vec![
-        ("auto".into(), "Auto-detect (88 languages)".into()),
-        ("tr-TR".into(), "Türkçe (tr-TR)".into()),
-        ("en-US".into(), "English (en-US)".into()),
-        ("de-DE".into(), "Deutsch (de-DE)".into()),
-        ("fr-FR".into(), "Français (fr-FR)".into()),
-        ("es-ES".into(), "Español (es-ES)".into()),
-    ];
+    let lang_options: Vec<(String, String)> = std::iter::once(("auto", "Auto-detect"))
+        .chain(LANGUAGES.iter().copied())
+        .map(|(code, name)| (code.to_string(), name.to_string()))
+        .collect();
 
     let mic_hint = if win.data.voice_mic_denied {
         "Microphone permission is currently denied in System Settings → Privacy → Microphone."
     } else {
-        "Choose the microphone GitViber captures when voice dictation starts."
+        "The microphone dictation listens to."
     };
 
     Page::new().groups([
@@ -348,8 +416,7 @@ pub fn page(win: &SettingsWindow, cx: &gpui_kit::App) -> Page {
         Group::new().title("Gemini Voice Dictation").items([
             switch(
                 "Enable voice dictation",
-                "Off by default. Audio streams directly to Google Gemini only while you are \
-                 actively recording.",
+                "Off by default. Your voice goes to Google Gemini only while you record.",
                 |s| s.voice_enabled,
                 |s, v| s.voice_enabled = v,
             ),
@@ -375,7 +442,7 @@ pub fn page(win: &SettingsWindow, cx: &gpui_kit::App) -> Page {
             ),
             choice(
                 "Language",
-                "Auto-detect handles Turkish, English, and mid-sentence code-switching.",
+                "Auto-detect also follows you when you switch languages mid-sentence.",
                 lang_options,
                 |s| s.voice_language.clone(),
                 |s, v| s.voice_language = v.to_string(),
@@ -392,8 +459,8 @@ pub fn page(win: &SettingsWindow, cx: &gpui_kit::App) -> Page {
             segmented(
                 "voice-trigger",
                 "Trigger mode",
-                "Tap to Toggle starts on one tap and inserts on the next (easier on hands/RSI). \
-                 Hold to Talk records while held.",
+                "Tap to Toggle: tap to start, tap again to insert, with no key to hold down. Hold \
+                 to Talk: record while you hold it.",
                 vec![
                     (
                         VoiceTriggerSetting::TapToToggle.as_str().into(),
@@ -414,8 +481,8 @@ pub fn page(win: &SettingsWindow, cx: &gpui_kit::App) -> Page {
             choice(
                 "Quick modifier key (in-app)",
                 if IS_MAC {
-                    "Single tap inside GitViber (no Accessibility permission needed). Chords like \
-                     ⌘C and holding ⌘ for the shortcut overlay keep working."
+                    "Tap this key inside GitViber to dictate; macOS asks no extra permission. \
+                     Shortcuts like ⌘C and holding ⌘ still work."
                 } else {
                     "Single modifier tap inside GitViber, or use Ctrl+Alt+V (rebindable under \
                      Keyboard Shortcuts)."
@@ -438,8 +505,8 @@ pub fn page(win: &SettingsWindow, cx: &gpui_kit::App) -> Page {
             text(
                 "voice-vocabulary",
                 "Custom vocabulary",
-                "Optional comma-separated product, repo, or technical terms to bias recognition \
-                 accuracy (e.g. GitViber, GPUI, nextest).",
+                "Names and terms it should spell right, separated by commas (e.g. GitViber, \
+                 GPUI, nextest).",
                 "GitViber, GPUI, nextest",
                 true,
                 |s| s.voice_vocabulary.clone(),
@@ -471,10 +538,10 @@ fn save_key_and_clear(
                 i.set_value("", window, cx);
                 i.set_placeholder(key_placeholder(true), window, cx);
             });
+            // Saved, then tried at once: the answer takes the caption's place.
             let _ = weak.update(cx, |w, cx| {
                 w.data.voice_has_saved_key = true;
-                w.data.voice_status = Some((true, "Gemini API key saved (encrypted).".into()));
-                cx.notify();
+                w.test_voice_key(cx);
             });
         }
         Err(err) => {

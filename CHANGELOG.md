@@ -17,6 +17,7 @@ on GitHub are its section below.
 
 ### Changed
 
+- **Voice settings**: Save also tests the key, hints are in plain words, and every language can be picked by hand, not only five.
 - **The agent list** takes up to 40% of the sidebar, so more agents show at once.
 - **Words**: "Open Project…" everywhere, "Discard all…" for the button that discards every change, and clearer notes on conflicts.
 - **An agent's effort** reads "App default · Medium" like its provider and model, and "CLI default" is no longer offered. Agents that have it keep it.
