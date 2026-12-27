@@ -1,6 +1,6 @@
 # gpui-base 0.8.0, patched
 
-The crates.io release of gpui-base 0.8.0, byte for byte, except nine changes and this file:
+The crates.io release of gpui-base 0.8.0, byte for byte, except ten changes and this file:
 1. `src/text/inline.rs`: closed markdown documents' shaped text is swept (below). Drop it once
    an upstream release sweeps the table itself.
 2. Line blocks in the code editor (the second half of this file). Drop it once upstream has
@@ -19,6 +19,8 @@ The crates.io release of gpui-base 0.8.0, byte for byte, except nine changes and
    once upstream can cap a scrolling document's blocks narrower than the view and size its code.
 9. A popover stays open on a press in a menu or popup opened from inside it (the end of this
    file). Drop it once upstream does so for menus too (its PR 3909 covers popups only).
+10. A popup counts for the window it is in (the end of this file). Drop it once upstream's
+    registry knows windows.
 
 Wired in through `[patch.crates-io]` in the workspace Cargo.toml (and excluded from the
 workspace). The whole patch: `diff -ru ~/.cargo/registry/src/index.crates.io-*/gpui-base-0.8.0
@@ -234,3 +236,17 @@ PR 3909, and extended to menus, which upstream doesn't register.
   open at the press count, so one the same press opens elsewhere doesn't hold this one open.
 
 Tested from crates/refs (`popover_tests`, real mouse events on the worktree and project lists).
+
+## 10. Popups by window: why and the change
+
+The registry of open popups is app-wide, so a popover left open in one window counted as open in
+every other one: GitViber's project list, which stays closed under a popup, stayed closed in all
+of them.
+
+- `src/global_state.rs`: each registration also notes its window, the one in front as it opens.
+  `place_popup` sets it where the owner knows it; `is_popup_up_in` asks for one window's popovers,
+  selects and menus. The app-wide questions are as they were.
+- `src/popover.rs` places a popover in the window it opens in; gpui-component's `PopupMenu` does
+  the same for a menu.
+
+Tested from crates/app (`a_popup_in_another_window_leaves_the_list_alone`).

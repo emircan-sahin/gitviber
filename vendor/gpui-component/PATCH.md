@@ -108,6 +108,9 @@ size table once beats setting a size at ~360 call sites.
   component's managed tooltip is also dismissed by a press of any button (upstream: left only).
   The view's `tooltip` debug selector is for tests.
 
+- A popup menu says which window it is in (`menu/popup_menu.rs`, `GlobalState::place_popup` of
+  the patched gpui-base), so a menu in one window holds nothing back in another.
+
 - A toast's close button always shows (`notification.rs`; upstream: on hover), with room kept
   for it, and `hide_after` sets how long one that goes by itself stays (upstream: 5 s).
 

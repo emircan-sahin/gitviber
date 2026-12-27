@@ -1139,10 +1139,10 @@ impl ProjectRail {
     }
 }
 
-/// A popover, a menu or a dialog is up: one floating thing at a time, as native menus have it.
+/// A popover, a menu or a dialog is up in this window: one floating thing at a time, as native
+/// menus have it.
 fn popup_up(window: &mut Window, cx: &mut App) -> bool {
-    GlobalState::is_in_deferred_context(cx)
-        || GlobalState::is_popup_menu_open(cx)
+    GlobalState::is_popup_up_in(window.window_handle().window_id(), cx)
         || window.has_active_dialog(cx)
 }
 
@@ -1634,6 +1634,36 @@ mod tests {
         point_at(20., cx);
         wait(150, cx);
         assert!(open(cx));
+    }
+
+    #[gpui_kit::test]
+    fn a_popup_in_another_window_leaves_the_list_alone(cx: &mut gpui_kit::TestAppContext) {
+        gitviber_ui::test_support::config_dir("rail-popup-window");
+        cx.update(|cx| {
+            gitviber_ui::init(cx);
+            UiState::update(cx, |s| *s = state(&["/a", "/b"]));
+        });
+        let make = |cx: &mut gpui_kit::TestAppContext, popover: bool| {
+            let mut host = None;
+            let window = cx.add_window(|window, cx| {
+                let rail = cx.new(|cx| ProjectRail::new(window, cx));
+                let view = cx.new(|_| Beside { rail, popover });
+                host = Some(view.clone());
+                gpui_kit::base::Root::new(view, window, cx)
+            });
+            (gpui_kit::AnyWindowHandle::from(window), host.unwrap())
+        };
+        let (_other, _) = make(cx, true);
+        let (here, host) = make(cx, false);
+        let rail = host.read_with(cx, |h, _| h.rail.clone());
+        let mut cx = gpui_kit::VisualTestContext::from_window(here, cx);
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        cx.simulate_mouse_move(point(px(20.), px(100.)), None, Default::default());
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(400));
+        cx.run_until_parked();
+        assert!(rail.read_with(&cx, |r, _| r.open));
     }
 
     #[test]

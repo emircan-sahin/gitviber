@@ -1527,6 +1527,7 @@ impl Render for PopupMenu {
             window.use_keyed_state(("popup-menu-open", cx.entity_id()), cx, |_, _| None);
         if open_popup.read(cx).is_none() {
             let token = GlobalState::register_popup_menu(cx);
+            GlobalState::place_popup(&token, window.window_handle().window_id(), cx);
             open_popup.update(cx, |open, _| *open = Some(token));
         }
         self.open_popup = Some(open_popup.downgrade());
