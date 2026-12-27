@@ -16,10 +16,10 @@ sudo apt install libgtk-3-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-d
 Then build and run it on a repository:
 
 ```sh
-cargo run -p gitviber -- /path/to/repo
+cargo run -p gitviber --features snapshot -- /path/to/repo
 ```
 
-The first build compiles the whole GPUI stack and takes a while. macOS is where GitViber is used daily; Linux is being worked through in #35, and nobody has tried Windows. An issue describing what broke on either is a great first contribution.
+The first build compiles the whole GPUI stack and takes a few minutes. The `snapshot` feature draws pictures off screen (below); with it, the app and the tests share one build. macOS is where GitViber is used daily; Linux is being worked through in #35, and nobody has tried Windows. An issue describing what broke on either is a great first contribution.
 
 ## Where things live
 
@@ -53,7 +53,7 @@ These are the product, not style preferences. A PR that breaks one will be sent 
 - **Few dependencies.** Explain a new crate in the PR, pin its exact version with `=`, and pick a release published at least two weeks ago (its sub-crates too). gpui-kit's features are chosen once in the workspace `Cargo.toml`; a crate asking for its own set builds the whole GPUI stack again. Then regenerate the license list, so the crate shows under About → Third-Party Licenses:
 
   ```sh
-  GITVIBER_WRITE_LICENSES=1 cargo nextest run -p gitviber licenses_are_current
+  GITVIBER_WRITE_LICENSES=1 cargo nextest run -p gitviber --tests licenses_are_current
   ```
 
 ## Memory
@@ -83,12 +83,28 @@ Most feature crates have a `<crate>-demo` example that opens just its panel or t
 GITVIBER_SNAPSHOT=out.png cargo run -p gitviber-changes --example changes-demo -- /path/to/repo --open
 ```
 
+## What to run when
+
+Run the smallest check that can catch your mistake. Seconds are from an M2 Pro with a warm `target/`, after one changed line in `terminal` and in `ui`; a busy machine takes several times longer.
+
+| When | Command | Time |
+|---|---|---|
+| After an edit | `cargo check -p <crate> --all-targets` | 1-4 s |
+| Before a commit | `cargo nextest run -p <crate> --tests <part of a name>` | 4-8 s to build, then the tests |
+| To look at it | `cargo build -p gitviber --features snapshot` | 7-9 s |
+| Before you push | `cargo fmt --all`, then clippy and the tests of the crates you changed (below) | 2 min for seven crates on a busy machine |
+| Once per batch of merges, by whoever merges | `cargo nextest run --workspace`, release builds, size and memory checks | minutes |
+
+Keep to these forms: `--all-targets`, `--tests` and `--features snapshot` give all of them the same features, so gpui and our crates are built once. Without them cargo builds another copy. `--tests` also leaves out the demos, 150-300 MB each. If a crate's `Cargo.toml` changes which features a shared dependency gets, name the feature in `crates/assets/Cargo.toml` too, which explains how.
+
+Several worktrees: `scripts/warm.sh` in the main checkout, after a merge, builds what new worktrees clone. Dev builds have no debug info, so a backtrace shows functions without line numbers (panics do name their line); set `CARGO_PROFILE_DEV_DEBUG=line-tables-only` for one build when you need them.
+
 ## Before you push
 
 ```sh
 cargo fmt --all
 cargo clippy -p <crate> --all-targets -- -D warnings
-cargo nextest run -p <crate>
+cargo nextest run -p <crate> --tests
 ```
 
 Use [nextest](https://nexte.st) (`cargo install cargo-nextest --locked`): it runs each test in a process of its own, which the tests that point the config folder elsewhere depend on. CI runs the same three on macOS and Linux for the whole workspace (`--workspace`), plus `scripts/version.sh check`. If you change how a git operation behaves, add or update a scenario in core's `scenario_tests/`.

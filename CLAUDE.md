@@ -7,18 +7,25 @@ Long form: `CONTRIBUTING.md` (setup, crate map, ground rules), `RELEASING.md`, `
 ## Commands
 
 ```sh
-prx wt pool <type>/<slug>                                      # reuse warm APFS CoW worktree slot (wt1..wt4)
-cargo quicken check -p <crate> --message-format=short          # fast edit loop (APFS artifact store)
-cargo quicken build --profile fast -p gitviber                 # 3-8 s near-release build for local runs
-cargo run --profile fast -p gitviber -- /path/to/repo          # run fast build on a repo
+prx wt pool <type>/<slug>                                      # a worktree with a warm target/, cloned from main's
+cargo quicken check -p <crate> --all-targets --message-format=short   # after each edit
+cargo nextest run -p <crate> --tests <part of a name>          # always nextest: each test needs its own process
+cargo build -p gitviber --features snapshot                    # the app, for pictures and for running it
 cargo fmt --all                                                # CI's first step; it fails in 30 s without it
-cargo clippy -p <crate> --all-targets -- -D warnings
-cargo nextest run -p <crate>                                   # always nextest: each test needs its own process
+cargo clippy -p <crate> --all-targets -- -D warnings           # once, at the end of a task
 scripts/version.sh check                                       # CI also runs this
+scripts/warm.sh                                                # main checkout only, after each merge
+prx wt gc <worktree>                                           # last step of a task: drops replaced builds
 ```
 
+- **Use exactly these shapes:** they share one build of gpui and of our crates. Leaving out `--all-targets`, `--tests` or
+  `--features snapshot`, or setting `CARGO_INCREMENTAL=0` or a debug level, builds another copy.
+- **Always give `prx wt gc` a path:** without one it also removes idle worktree slots.
+- **What to run when** (times in `CONTRIBUTING.md`): after an edit, the check; before a commit, that crate's tests by
+  name; at the end of a task, tests and clippy of the crates you changed. The full suite, release builds and size
+  checks run once per merge batch, by whoever merges.
 - **Concurrent worktrees:** Always work in warm pooled worktrees (`prx wt pool <branch>`, `prx wt park` when done); never build in a raw cold worktree or share `CARGO_TARGET_DIR` across parallel agents. Debug builds and `GITVIBER_CONFIG_DIR` isolate `cache_dir`, `log_dir`, and `browser-*.sock` automatically so parallel worktrees never collide.
-- **Single-build rule:** Use `cargo quicken check -p <crate>` for edit loops and `cargo quicken build --profile fast -p gitviber` for local UI runs. Reserve `--exact --release` for shipped builds and perf measurements.
+- `--profile fast` and `--release` are for measuring speed, memory and size.
 - Toolchain is pinned to 1.100 (`rust-toolchain.toml`).
 - `.config/nextest.toml` sets `retries = 0`: a flaky test is a bug, not something to rerun.
 - Linux clippy runs only in CI. When you gate code with `cfg(target_os = "macos")`, gate the `use`
@@ -32,7 +39,7 @@ Top level:
 |---|---|
 | `crates/` | the Cargo workspace, one crate per area (below) |
 | `vendor/` | crates.io crates patched through `[patch.crates-io]`: `gpui-base`, `gpui-component`, `gpui-pre-apple`, `gpui-pre-macos`. Each has a `PATCH.md` that says what changed and why |
-| `scripts/` | `macos.sh` and `linux.sh` (build, bundle, sign), `version.sh`, `release-notes.sh`, `updater-json.sh` |
+| `scripts/` | `macos.sh` and `linux.sh` (build, bundle, sign), `version.sh`, `release-notes.sh`, `updater-json.sh`, `warm.sh` (the build that new worktrees clone) |
 | `packaging/` | per-OS bundle files (`macos/Info.plist`, `linux/GitViber.desktop`), `homebrew/`, `icons/`, `update-proxy/` (a Cloudflare worker, tested by `pnpm test`) |
 | `site/` | the Vite website (`pnpm site:dev`) |
 | `docs/` | `FEATURES.md`, `SHORTCUTS.md`, `PRIVACY.md`, `LINUX_BROWSER.md` |
@@ -77,7 +84,7 @@ Tests:
 - **UI thread:** core calls block, so they run in `cx.background_spawn`. Disk reads too.
 - **Dependencies:** a new crate needs a reason. Pin it with `=` to a release at least two weeks
   old, then regenerate the license list:
-  `GITVIBER_WRITE_LICENSES=1 cargo nextest run -p gitviber licenses_are_current`.
+  `GITVIBER_WRITE_LICENSES=1 cargo nextest run -p gitviber --tests licenses_are_current`.
 - **Git scenarios:** changing how a git operation behaves means adding or updating a scenario in
   `crates/core/src/scenario_tests/`.
 

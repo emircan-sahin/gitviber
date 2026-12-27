@@ -9,7 +9,7 @@ description: Launch a debug build of GitViber and drive its real window (keys to
 
 A live UI run takes 15–30 minutes of screenshot/click round trips and takes over the mouse.
 
-1. Verify with scripts first: `command cargo nextest run -p <crate>` and
+1. Verify with scripts first: `command cargo nextest run -p <crate> --tests` and
    `command cargo clippy -p <crate> --all-targets -- -D warnings` for the logic and the crate's
    leak test, plain `git` in a scratch repo for what the backend does, and an off-screen picture
    with the `snapshot` feature for layout (CONTRIBUTING.md, "Check a UI change off screen").
@@ -27,7 +27,7 @@ mkdir -p $UI_DIR/config $UI_DIR/repos/proj && git -C $UI_DIR/repos/proj init -q 
   echo hi > $UI_DIR/repos/proj/a.txt && git -C $UI_DIR/repos/proj add . &&
   git -C $UI_DIR/repos/proj -c user.name=t -c user.email=t@t commit -qm init
 swiftc -O $ROOT/.claude/skills/drive-gitviber/gvwin.swift -o $UI_DIR/gvwin
-command cargo build -p gitviber && cp -c $ROOT/target/debug/gitviber $UI_DIR/gitviber
+command cargo build -p gitviber --features snapshot && cp -c $ROOT/target/debug/gitviber $UI_DIR/gitviber
 ```
 
 Test in that scratch repo, never the real one: other agents' worktrees live in git_viber. The
@@ -73,7 +73,7 @@ What already failed, so don't retry it:
 One script for the browser end to end, the user's tabs and agents' tabs. It drives the window:
 keys to the app's pid, real clicks only while it's frontmost and its window is on top at the
 point, and OCR of its own window shots (`gvwin.swift`). Build first (`command cargo build -p
-gitviber`); a run takes about 12 minutes.
+gitviber --features snapshot`); a run takes about 12 minutes.
 
 ```zsh
 .claude/skills/drive-gitviber/browser-check-native.sh [check...]
