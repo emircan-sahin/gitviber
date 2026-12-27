@@ -25,6 +25,15 @@ pub fn effort_of(p: &Preset, efforts: &Models) -> String {
     p.effort_in(efforts)
 }
 
+/// The model and effort a review runs with, each said once: an id saved with its level in it
+/// ("gemini-4-neon-high") is the model and that effort.
+pub fn runs_with(p: &Preset, agent: &ReviewAgent) -> (String, String) {
+    p.model_effort(
+        &model_of(p, &agent.models),
+        agent.efforts.get(p.key).map(String::as_str),
+    )
+}
+
 /// The command as run: a preset's with its lean (`reads`: a guided review's), model and effort
 /// flags; a custom one carries its own.
 pub fn command_line(
@@ -268,6 +277,26 @@ mod tests {
         );
         let codex = preset_of("codex exec").unwrap();
         assert_eq!(model_choices(codex, "gpt-6-luna"), ["gpt-6-luna"]);
+    }
+
+    #[test]
+    fn a_model_saved_with_its_level_shows_as_both() {
+        let agy = preset_of("agy -p").unwrap();
+        let models = |id: &str| [("agy".to_string(), id.to_string())].into();
+        let mut agent = ReviewAgent {
+            models: models("gemini-4-neon-high"),
+            ..ReviewAgent::from_settings(&gitviber_ui::Settings::default())
+        };
+        agent.efforts.clear();
+        assert_eq!(
+            runs_with(agy, &agent),
+            ("gemini-4-neon".into(), "high".into())
+        );
+        agent.efforts.insert("agy".into(), "low".into());
+        assert_eq!(
+            runs_with(agy, &agent),
+            ("gemini-4-neon".into(), "low".into())
+        );
     }
 
     #[test]

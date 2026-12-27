@@ -1,7 +1,7 @@
 //! How the guide tab draws: its header and notices, the guide column and the diffs beside it.
 
 use super::*;
-use crate::model::agent::{PRESETS, effort_of, model_choices, model_of, preset_of, program_of};
+use crate::model::agent::{PRESETS, model_choices, model_of, preset_of, program_of, runs_with};
 use gitviber_ui::settings::REVIEW_LANGUAGES;
 
 fn elapsed(run: &Option<Run>) -> String {
@@ -109,7 +109,7 @@ impl GuideView {
                 if let Some(p) = preset_of(&agent.command)
                     && let Some((_, levels, _)) = p.effort
                 {
-                    let now = effort_of(p, &agent.efforts);
+                    let now = runs_with(p, &agent).1;
                     let key = p.key;
                     menu = menu.separator().label("Effort");
                     for level in levels {
@@ -124,7 +124,7 @@ impl GuideView {
                     }
                 }
                 if let Some(p) = preset_of(&agent.command) {
-                    let now = model_of(p, &agent.models);
+                    let now = runs_with(p, &agent).0;
                     let key = p.key;
                     menu = menu.separator().label("Model");
                     for m in model_choices(p, &now) {
