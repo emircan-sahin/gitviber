@@ -548,7 +548,7 @@ mod tests {
         assert!(second.timed);
         // The busy loop is over and its process gone, yet its time is here. CPU time, not the
         // share of the machine: a busy one stretches how long the loop took, not what it used.
-        // The loop takes well over 100 ms, so this also fails on unconverted mach ticks.
+        // The loop takes over 100 ms, so unconverted mach ticks, a 41st of it, fail this too.
         let used = sampler.roots_ns[&pid] - before;
         assert!(used > 10_000_000, "{used} ns");
         assert!(

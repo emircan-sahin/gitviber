@@ -74,8 +74,8 @@ fn disk_size(bytes: u64) -> String {
     }
 }
 
-/// What the right side shows in a window `room` wide, at the UI's own scale: a narrow one
-/// shortens the disk's words, then drops its bar, then the CPU.
+/// What the right side shows: a window narrow for its interface scale shortens the disk's words,
+/// then drops its bar, then the CPU.
 #[derive(Debug, PartialEq)]
 struct Fit {
     words: bool,
@@ -83,7 +83,10 @@ struct Fit {
     cpu: bool,
 }
 
-fn fit(room: f32) -> Fit {
+/// `scale` is the setting itself: a scaled length is rounded to whole pixels, so dividing by one
+/// would take 1.5 for 2. A merge or rebase under way takes room of its own.
+fn fit(width: f32, scale: f32, operation: bool) -> Fit {
+    let room = width / scale - if operation { 160. } else { 0. };
     Fit {
         words: room >= 900.,
         bar: room >= 820.,
@@ -486,11 +489,8 @@ impl Render for Item {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = cx.app_theme();
         let code = t.fonts.code.clone();
-        let mut wide = f32::from(window.viewport_size().width) / f32::from(t.scaled(1.));
-        if self.operation {
-            wide -= 160.;
-        }
-        let fit = fit(wide);
+        let width = f32::from(window.viewport_size().width);
+        let fit = fit(width, t.ui_scale, self.operation);
         let monitor = self.monitor.read(cx);
         let shown = monitor.shown.clone();
         let room = self
@@ -578,10 +578,15 @@ mod tests {
     #[test]
     fn a_narrowing_window_drops_the_words_then_the_bar_then_the_cpu() {
         let all = |words, bar, cpu| Fit { words, bar, cpu };
-        assert_eq!(fit(900.), all(true, true, true));
-        assert_eq!(fit(899.), all(false, true, true));
-        assert_eq!(fit(819.), all(false, false, true));
-        assert_eq!(fit(719.), all(false, false, false));
+        let at_one = |width| fit(width, 1., false);
+        assert_eq!(at_one(900.), all(true, true, true));
+        assert_eq!(at_one(899.), all(false, true, true));
+        assert_eq!(at_one(819.), all(false, false, true));
+        assert_eq!(at_one(719.), all(false, false, false));
+        // A wide window stays whole at a larger scale, and a narrow one counts it.
+        assert_eq!(fit(1400., 1.5, false), all(true, true, true));
+        assert_eq!(fit(900., 1.5, false), all(false, false, false));
+        assert_eq!(fit(1000., 1., true), all(false, true, true));
     }
 
     struct Host(PathBuf);
