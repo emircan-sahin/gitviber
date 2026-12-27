@@ -14,14 +14,14 @@ use crate::text::TextViewState;
 /// Holds the deferred interaction context open for as long as it is alive.
 ///
 /// Handed out by [`GlobalState::register_deferred_popover`]; drop it to close
-/// the context again. The registry only ever weighs the token's liveness, so
-/// there is nothing inside to read.
-pub struct DeferredPopover(#[allow(dead_code)] Rc<()>);
+/// the context again. The registry only ever weighs the token's liveness, its
+/// place among the others and whether it is a popup menu's.
+pub struct DeferredPopover(Rc<bool>);
 
 /// Application-wide state shared by Base behaviors.
 pub struct GlobalState {
     app_menus: Vec<OwnedMenu>,
-    deferred_popovers: Vec<Weak<()>>,
+    deferred_popovers: Vec<Weak<bool>>,
     suppress_text_selection: bool,
     /// The text views being prepainted or painted, innermost last. Kept
     /// apart from what views read of this global: pushing and popping as
@@ -135,12 +135,37 @@ impl GlobalState {
     }
 
     /// Returns whether any deferred popup currently owns an open interaction
-    /// context.
+    /// context. Popup menus don't count: a text input steps aside for popups
+    /// around it, not for a menu that is about to close.
     pub fn is_in_deferred_context(cx: &App) -> bool {
         Self::global(cx)
             .deferred_popovers
             .iter()
-            .any(|popover| popover.strong_count() > 0)
+            .any(|popover| popover.upgrade().is_some_and(|menu| !*menu))
+    }
+
+    /// Whether a popup menu (context menu, dropdown or submenu) is on screen.
+    pub fn is_popup_menu_open(cx: &App) -> bool {
+        cx.try_global::<Self>().is_some_and(|state| {
+            state
+                .deferred_popovers
+                .iter()
+                .any(|popover| popover.upgrade().is_some_and(|menu| *menu))
+        })
+    }
+
+    /// The popups and menus opened after `popover` that are still open, which
+    /// is how those opened from inside it appear here.
+    pub(crate) fn deferred_popovers_after(popover: &DeferredPopover, cx: &App) -> Vec<Weak<bool>> {
+        let token = Rc::downgrade(&popover.0);
+        Self::global(cx)
+            .deferred_popovers
+            .iter()
+            .skip_while(|other| !other.ptr_eq(&token))
+            .skip(1)
+            .filter(|other| other.strong_count() > 0)
+            .cloned()
+            .collect()
     }
 
     /// Registers an open deferred popup, which stays registered for as long as
@@ -155,7 +180,18 @@ impl GlobalState {
     /// steps aside for open popups (the native context menu of a text input,
     /// say) would stay disabled for the rest of the session.
     pub fn register_deferred_popover(cx: &mut App) -> DeferredPopover {
-        let token = Rc::new(());
+        Self::register(false, cx)
+    }
+
+    /// Registers a popup menu while it is on screen, so that a popover it was
+    /// opened from knows a press in it is not a press outside.
+    pub fn register_popup_menu(cx: &mut App) -> DeferredPopover {
+        Self::init(cx);
+        Self::register(true, cx)
+    }
+
+    fn register(menu: bool, cx: &mut App) -> DeferredPopover {
+        let token = Rc::new(menu);
         let state = Self::global_mut(cx);
         state
             .deferred_popovers

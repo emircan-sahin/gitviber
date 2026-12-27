@@ -97,5 +97,10 @@ size table once beats setting a size at ~360 call sites.
   exceeds the viewport cap) so dynamic menus never overflow off-screen. Submenus stay deferred so
   scroll clipping never cuts them off.
 
+- A popover keeps open for a press in its menus (`menu/popup_menu.rs`): a `PopupMenu` registers
+  with gpui-base while it is drawn (element state, so it goes on the first frame it isn't) and
+  `dismiss` drops the entry at once (gpui-base's PATCH.md, part 9). Rows of plain items and
+  submenus have a `menu-item-<label>` debug selector for tests.
+
 Untouched on purpose: icon sizes, tabs, toggles, lists' row padding, the switch's own sizes
 (28×16 at Small is the old app's).

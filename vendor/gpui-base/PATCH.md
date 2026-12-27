@@ -1,6 +1,6 @@
 # gpui-base 0.8.0, patched
 
-The crates.io release of gpui-base 0.8.0, byte for byte, except eight changes and this file:
+The crates.io release of gpui-base 0.8.0, byte for byte, except nine changes and this file:
 1. `src/text/inline.rs`: closed markdown documents' shaped text is swept (below). Drop it once
    an upstream release sweeps the table itself.
 2. Line blocks in the code editor (the second half of this file). Drop it once upstream has
@@ -17,6 +17,8 @@ The crates.io release of gpui-base 0.8.0, byte for byte, except eight changes an
    file). Drop it once upstream reads them.
 8. A reading column and inline code's size for the text view (the end of this file). Drop it
    once upstream can cap a scrolling document's blocks narrower than the view and size its code.
+9. A popover stays open on a press in a menu or popup opened from inside it (the end of this
+   file). Drop it once upstream does so for menus too (its PR 3909 covers popups only).
 
 Wired in through `[patch.crates-io]` in the workspace Cargo.toml (and excluded from the
 workspace). The whole patch: `diff -ru ~/.cargo/registry/src/index.crates.io-*/gpui-base-0.8.0
@@ -213,3 +215,22 @@ Inline code was drawn at a fixed 0.875 of the text around it; a reading view, it
 than the code font, draws it at the code font's own size.
 `TextViewStyle::with_inline_code_scale` / `inline_code_scale()` (default 0.875, part of the
 style's equality) set it; `src/text/node.rs` (`mark_highlight`) reads it.
+
+## 9. Menus and popups opened from a popover: why and the change
+
+A popover dismisses on `on_mouse_down_out`, which tests bounds only. A row's context menu, a
+submenu or a select's list opened from inside reaches past the popover, so a press there closed
+the popover, and the menu with it, before the release: the item never ran. Taken from gpui-kit's
+PR 3909, and extended to menus, which upstream doesn't register.
+
+- `src/global_state.rs`: an entry of the deferred popup registry knows whether it is a popup
+  menu's. `register_popup_menu` (public; gpui-component's `PopupMenu` holds it while drawn) and
+  `is_popup_menu_open`; `is_in_deferred_context` still counts popovers, selects and comboboxes
+  only, so a text input's own right-click menu behaves as before. `deferred_popovers_after`
+  lists those opened after one that are still open.
+- `src/popover.rs`: an outside press with such a popup open decides after the event: the popover
+  dismisses only if every popup open at the press has closed, so it was outside them all. It
+  waits two `defer` turns, as a menu's owner closes through a `DismissEvent`. Only the popups
+  open at the press count, so one the same press opens elsewhere doesn't hold this one open.
+
+Tested from crates/refs (`popover_tests`, real mouse events on the worktree and project lists).

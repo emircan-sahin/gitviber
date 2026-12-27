@@ -448,6 +448,10 @@ impl ProjectPicker {
         let weak = cx.weak_entity();
         div()
             .id(SharedString::from(format!("project-row-{path}")))
+            .debug_selector({
+                let path = path.clone();
+                move || format!("project-row-{path}")
+            })
             .flex_none()
             .flex()
             .items_center()
@@ -539,6 +543,7 @@ impl Render for ProjectPicker {
         let empty = shown.is_empty();
         let weak = cx.weak_entity();
         let sort_button = Button::new("project-sort")
+            .debug_selector(|| "project-sort".into())
             .ghost()
             .xsmall()
             .icon(IconName::ArrowDownUp)
@@ -589,6 +594,7 @@ impl Render for ProjectPicker {
                 })
         };
         on_list_keys(div(), cx.listener(Self::on_key))
+            .debug_selector(|| "project-picker".into())
             .key_context("ProjectPicker ListFilter")
             .capture_key_down(cx.listener(Self::on_key))
             .w(t.scaled(340.))

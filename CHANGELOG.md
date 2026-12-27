@@ -28,6 +28,7 @@ on GitHub are its section below.
 
 ### Fixed
 
+- **Right-click menus in the worktree, branch and project lists** work all over: an item past the list's edge no longer closes the list without running.
 - **Settings** survive updates: a terminal font, size or theme you chose is no longer reset, and changing one setting no longer rewrites others. A data file that can't be read is set aside instead of being overwritten.
 - **Terminals** from your last run stay on offer until you restore or forget them. A restored agent keeps its resume command until it runs again.
 - **Unsaved text** in files is kept across project switches, quits and crashes, and stays with a note that is moved or deleted. Unsaved text in `.env` files and private keys is never written to disk, so GitViber asks instead.
