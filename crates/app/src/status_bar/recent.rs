@@ -41,8 +41,13 @@ fn keep_places(places: &mut Vec<String>, recent: &[String], open: Option<&str>) 
     *places = next;
 }
 
-/// `open`: the window's project (its main folder), which the top bar names already.
-pub(super) fn recent_projects(open: Option<&str>, window: &mut Window, cx: &mut App) -> AnyElement {
+/// `open`: the window's project (its main folder), which the top bar names already. None while
+/// there is no other to show.
+pub(super) fn recent_projects(
+    open: Option<&str>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<AnyElement> {
     let strip = window.use_keyed_state("status-recent", cx, |_, _| Strip::default());
     // Only the first few can be wanted: no need to copy a long list each draw.
     let recent: Vec<String> = cx.try_global::<UiState>().map_or_else(Vec::new, |s| {
@@ -52,6 +57,9 @@ pub(super) fn recent_projects(open: Option<&str>, window: &mut Window, cx: &mut 
         keep_places(&mut s.places, &recent, open);
         (s.places.clone(), s.scroll.clone())
     });
+    if places.is_empty() {
+        return None;
+    }
     let t = cx.app_theme().clone();
     let home = home_dir();
     let items = places.into_iter().enumerate().map(|(i, path)| {
@@ -86,9 +94,10 @@ pub(super) fn recent_projects(open: Option<&str>, window: &mut Window, cx: &mut 
             .into_any_element()
     });
     let bg = t.chrome(t.sidebar);
-    div()
+    let strip = div()
         .relative()
-        .flex_1()
+        .flex()
+        // As wide as its projects, so the divider follows the last; narrower when they don't fit.
         .min_w_0()
         .h_full()
         .child(
@@ -98,14 +107,15 @@ pub(super) fn recent_projects(open: Option<&str>, window: &mut Window, cx: &mut 
                 .flex()
                 .items_center()
                 .gap_px()
-                .size_full()
+                .h_full()
+                .min_w_0()
                 .overflow_x_scroll()
                 .track_scroll(&scroll)
                 .children(items),
         )
         .child(fade(scroll.clone(), bg, Edge::Left))
-        .child(fade(scroll, bg, Edge::Right))
-        .into_any_element()
+        .child(fade(scroll, bg, Edge::Right));
+    Some(strip.into_any_element())
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -207,7 +217,7 @@ mod tests {
                 div()
                     .h(px(24.))
                     .flex()
-                    .child(recent_projects(None, window, cx)),
+                    .children(recent_projects(None, window, cx)),
             )
         }
     }

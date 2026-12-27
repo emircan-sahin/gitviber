@@ -694,9 +694,13 @@ worktree.
 - **Projects.** The top bar's project list has a filter, pins, folders you name, and last opened or
   your own drag order on top of them. Each project wears a color of its own on its tile, picked
   for it unless you choose one; drag a row onto a folder or header to move it, or right-click it.
-- **Status bar.** Recent projects on the left, a click away. On the right: a merge or rebase in
-  progress, the CPU and memory of GitViber with everything its terminals run (hover for the heaviest
-  sessions), and the free space on the project's disk, which turns red under 10 GB or 5%.
+- **Status bar.** Recent projects on the left, a click away. Thin lines set its groups apart. On the
+  right: a merge or rebase in
+  progress, the whole computer's CPU and memory in percent, and the free space on the project's
+  disk. The numbers are grey while fine. CPU turns amber at 80% and red at 90% (after a few readings,
+  so a spike doesn't blink); memory at 90% and 95%, or when the system says it is short of it; disk
+  at 85% full, and red at 90% full or under 10 GB free. Hover over CPU and memory for what is using
+  the most: the four heaviest apps and terminal sessions, and GitViber.
 - **Settings** (`⌘,`) has one search over every setting. Before a new version first runs, GitViber
   copies its settings; Settings → Updates restores one of the last five copies.
 - **Shortcuts.** Most actions have one, every one can be rebound in Settings (`⌘,`), and holding `⌘`

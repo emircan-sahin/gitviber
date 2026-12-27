@@ -1,9 +1,9 @@
 //! The top bar: the traffic lights' room, the wordmark, the chips and git actions features put
 //! there (project, branch, worktree, pull request; undo, refresh, pull, push), a newer
-//! release's badge, and the panel toggles. A button whose command nothing handles yet shows
-//! disabled.
+//! release's badge, and the panel toggles. These act on the workspace itself, never by way of
+//! focus: they work whatever has it.
 
-use gitviber_ui::actions::{terminal, view, workbench};
+use gitviber_ui::actions::workbench;
 use gitviber_ui::assets::LOGO;
 use gitviber_ui::keymap;
 use gitviber_ui::widgets::{BarWords, Look, StatusDot, command_kbd};
@@ -13,14 +13,14 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Disableable as _, Sizable as _, TitleBar};
 use gpui_kit::{
-    Action, AnyElement, App, IntoElement, ParentElement as _, SharedString, Styled as _, Window,
-    div, img, prelude::*, px, rems,
+    AnyElement, App, ClickEvent, IntoElement, ParentElement as _, SharedString, Styled as _,
+    WeakEntity, Window, div, img, prelude::*, px, rems,
 };
 
-/// What the buttons need to know to draw: the commands that apply where focus is (None before
-/// a frame is drawn, which GPUI tells them from), and the app.
+use crate::workspace_view::WorkspaceView;
+
+/// What the buttons need to know to draw.
 struct Bar<'a> {
-    available: Option<Vec<&'static str>>,
     cx: &'a App,
 }
 
@@ -30,28 +30,13 @@ impl Bar<'_> {
         keymap::command(id).map(|c| c.title).unwrap_or_default()
     }
 
-    /// Handled along focus's path or by a global listener (a feature's `cx.on_action`).
-    fn enabled(&self, action: &dyn Action) -> bool {
-        self.available
-            .as_ref()
-            .is_none_or(|names| names.contains(&action.name()))
-    }
-
-    fn icon_button(
-        &self,
-        id: &'static str,
-        icon: IconName,
-        command: &str,
-        action: impl Action + Clone,
-    ) -> Button {
+    fn icon_button(&self, id: &'static str, icon: IconName, command: &str) -> Button {
         Button::new(id)
             .ghost()
             .small()
             .icon(icon)
             .tooltip(self.title(command))
             .tooltip_key_binding(command_kbd(command, self.cx))
-            .disabled(!self.enabled(&action))
-            .on_click(move |_, window, cx| window.dispatch_action(action.boxed_clone(), cx))
     }
 
     /// A panel's button: a screen reader hears the panel's name and whether it's shown, where
@@ -62,16 +47,21 @@ impl Bar<'_> {
         icon: IconName,
         name: impl Into<SharedString>,
         command: &str,
-        action: impl Action + Clone,
         shown: bool,
     ) -> Button {
-        self.icon_button(id, icon, command, action)
+        self.icon_button(id, icon, command)
             .accessibility_label(name)
             .toggled(shown)
     }
 }
 
-fn divider(words: BarWords, cx: &App) -> AnyElement {
+/// An element the tests find on screen by its id.
+pub(crate) fn named(id: &'static str, button: impl IntoElement) -> impl IntoElement {
+    div().debug_selector(move || id.into()).child(button)
+}
+
+/// The line between two groups, in this bar and the status bar.
+pub(crate) fn divider(words: BarWords, cx: &App) -> AnyElement {
     div()
         .flex_none()
         .w(px(1.))
@@ -83,22 +73,30 @@ fn divider(words: BarWords, cx: &App) -> AnyElement {
 
 /// The terminal's button; while it's hidden, a dot for an agent that asked or news not looked at
 /// (`news`), which its tooltip and name say too.
-fn terminal_button(bar: &Bar, shown: bool, news: Option<Look>) -> AnyElement {
+fn terminal_button(
+    bar: &Bar,
+    shown: bool,
+    news: Option<Look>,
+    open: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
     let what = news.map(|look| match look {
         Look::Needs => "needs you",
         _ => "not viewed",
     });
-    let mut button = bar.panel_button(
-        "toggle-terminal",
-        IconName::PanelBottom,
-        what.map_or_else(
-            || "Terminal".into(),
-            |what| format!("Terminal, a terminal {what}"),
-        ),
-        "terminal.toggle",
-        terminal::Toggle,
-        shown,
-    );
+    let mut button = bar
+        .panel_button(
+            "toggle-terminal",
+            IconName::PanelBottom,
+            what.map_or_else(
+                || "Terminal".into(),
+                |what| format!("Terminal, a terminal {what}"),
+            ),
+            "terminal.toggle",
+            shown,
+        )
+        .disabled(!open)
+        .on_click(on_click);
     if let Some(what) = what {
         button = button.tooltip(format!(
             "{} · a terminal: {what}",
@@ -122,7 +120,7 @@ fn terminal_button(bar: &Bar, shown: bool, news: Option<Look>) -> AnyElement {
 
 pub fn top_bar(
     ctx: &PanelContext,
-    drawn: bool,
+    view: WeakEntity<WorkspaceView>,
     terminal_news: Option<Look>,
     // The project rail has its column, and Settings at its foot.
     rail: bool,
@@ -160,14 +158,15 @@ pub fn top_bar(
                     .child("GitViber"),
             )
         });
-    let available = drawn.then(|| {
-        window
-            .available_actions(cx)
-            .iter()
-            .map(|a| a.name())
-            .collect()
-    });
-    let bar = Bar { available, cx };
+    let bar = Bar { cx };
+    // The panels are a project's: without one there is nothing to show or hide.
+    let open = ctx.project.is_some();
+    let toggle = |slot| {
+        let view = view.clone();
+        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+            let _ = view.update(cx, |view, cx| view.toggle_panel(slot, window, cx));
+        }
+    };
     let shown = |slot| {
         ctx.workspace
             .upgrade()
@@ -185,30 +184,48 @@ pub fn top_bar(
         })
         .children(actions)
         .child(divider(words, cx))
-        .child(terminal_button(&bar, shown(Slot::Bottom), terminal_news))
-        .child(bar.panel_button(
-            "toggle-git",
-            IconName::PanelLeft,
-            "Git Panel",
-            "view.toggleGitPanel",
-            view::ToggleGitPanel,
-            shown(Slot::Left),
+        .child(named(
+            "toggle-terminal",
+            terminal_button(
+                &bar,
+                shown(Slot::Bottom),
+                terminal_news,
+                open,
+                toggle(Slot::Bottom),
+            ),
         ))
-        .child(bar.panel_button(
+        .child(named(
+            "toggle-git",
+            bar.panel_button(
+                "toggle-git",
+                IconName::PanelLeft,
+                "Git Panel",
+                "view.toggleGitPanel",
+                shown(Slot::Left),
+            )
+            .disabled(!open)
+            .on_click(toggle(Slot::Left)),
+        ))
+        .child(named(
             "toggle-explorer",
-            IconName::PanelRight,
-            "Explorer",
-            "view.toggleExplorer",
-            view::ToggleExplorer,
-            shown(Slot::Right),
+            bar.panel_button(
+                "toggle-explorer",
+                IconName::PanelRight,
+                "Explorer",
+                "view.toggleExplorer",
+                shown(Slot::Right),
+            )
+            .disabled(!open)
+            .on_click(toggle(Slot::Right)),
         ))
         .children((!rail).then(|| {
+            // A global command: it opens whatever has focus.
             bar.icon_button(
                 "settings",
                 IconName::SlidersHorizontal,
                 "workbench.openSettings",
-                workbench::OpenSettings,
             )
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(workbench::OpenSettings), cx))
         }));
     TitleBar::new()
         .h(t.scaled(40.).max(windows::TOP_BAR_HEIGHT))
@@ -256,16 +273,12 @@ mod tests {
         gitviber_ui::test_support::config_dir("top-bar");
         cx.update(|cx| {
             gitviber_ui::init(cx);
-            let bar = Bar {
-                available: None,
-                cx,
-            };
+            let bar = Bar { cx };
             let button = bar.panel_button(
                 "toggle-git",
                 IconName::PanelLeft,
                 "Git Panel",
                 "view.toggleGitPanel",
-                view::ToggleGitPanel,
                 true,
             );
             assert_eq!(button.accessibility_name().as_deref(), Some("Git Panel"));
