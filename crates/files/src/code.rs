@@ -19,6 +19,7 @@ use gitviber_core::{Core, api};
 /// The widening rules, for the vault's editor too.
 pub use gitviber_diff::model::indent;
 use gitviber_ui::ActiveAppTheme as _;
+use gitviber_ui::kept_edits;
 use gitviber_ui::keymap::{self, editor, file, find, review, search};
 use gitviber_ui::memory::Live;
 use gitviber_ui::workspace::{Toast, Workspace};
@@ -311,6 +312,8 @@ pub struct CodeView {
     disk: OnDisk,
     /// The recovery copy (`edits`) has this view's typing.
     kept: bool,
+    /// `kept_edits::mark` as it was made.
+    made_at: usize,
     /// The bracket at the caret and its match, in the editable view.
     brackets: Option<RangeDecorationCollection>,
     /// The caret and edit count they were found for.
@@ -690,6 +693,7 @@ impl CodeView {
             saving: None,
             disk: OnDisk::Same,
             kept: false,
+            made_at: kept_edits::mark(cx),
             brackets: None,
             brackets_at: (usize::MAX, 0),
             goto: None,
@@ -950,7 +954,10 @@ impl CodeView {
             }
             return;
         }
-        if self.state.read(cx).text().len() > max || !self.keeps_edits() {
+        if self.state.read(cx).text().len() > max
+            || !self.keeps_edits()
+            || kept_edits::gone_since(self.made_at, &root, &self.source.path, cx)
+        {
             return;
         }
         let (text, base) = (self.content(cx), self.base);

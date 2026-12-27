@@ -141,6 +141,11 @@ pub(crate) const KEPT: kept_edits::Store = kept_edits::Store {
             .collect()
     },
     forget: |root, file, cx| set_edit(root, file, None, cx),
+    rename: |(root, file), (to_root, to_file), cx| {
+        let kept = edit(root, file, cx);
+        set_edit(root, file, None, cx);
+        set_edit(to_root, to_file, kept, cx);
+    },
 };
 
 pub fn view(cx: &mut App) -> ChangesView {
@@ -320,6 +325,9 @@ mod tests {
             kept_edits::drop_under("/w/gone", cx);
             assert_eq!(edit("/w/gone", "a.rs", cx), None);
             assert_eq!(edit("/w/stays", "b.rs", cx), typed());
+            kept_edits::move_under("/w/stays", "/w/moved", cx);
+            assert_eq!(edit("/w/stays", "b.rs", cx), None);
+            assert_eq!(edit("/w/moved", "b.rs", cx), typed());
         });
     }
 

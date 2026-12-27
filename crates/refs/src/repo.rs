@@ -830,15 +830,41 @@ mod tests {
                         let typed = &mut cx.default_global::<Typed>().0;
                         typed.retain(|(d, f)| (d.as_str(), f.as_str()) != (dir, file));
                     },
+                    rename: |(dir, file), (to_dir, to_file), cx| {
+                        let typed = &mut cx.default_global::<Typed>().0;
+                        for (d, f) in typed {
+                            if (d.as_str(), f.as_str()) == (dir, file) {
+                                (*d, *f) = (to_dir.into(), to_file.into());
+                            }
+                        }
+                    },
                 },
             );
         });
-        let worktree = api::worktrees::worktrees(&cx.update(|_, cx| gitviber_ui::core(cx)))
-            .unwrap()
-            .iter()
-            .map(crate::worktrees::Worktree::from)
-            .find(|w| w.path == side)
-            .expect("listed");
+        let listed = |at: &str, cx: &mut VisualTestContext| {
+            api::worktrees::worktrees(&cx.update(|_, cx| gitviber_ui::core(cx)))
+                .unwrap()
+                .iter()
+                .map(crate::worktrees::Worktree::from)
+                .find(|w| w.path == at)
+                .expect("listed")
+        };
+        let worktree = listed(&side, cx);
+        // Renaming it, folder and all, takes the typing along.
+        cx.update(|window, cx| crate::worktrees::open_rename(worktree.clone(), window, cx));
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_keystrokes("cmd-a backspace");
+        cx.simulate_input("moved");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(repo.join("moved").exists(), "renamed");
+        let side = repo.join("moved").to_string_lossy().into_owned();
+        let worktree = listed(&side, cx);
+        assert_eq!(
+            cx.update(|_, cx| kept_edits::under(&side, cx)),
+            ["notes.md"]
+        );
         let answer = |key: &str, cx: &mut VisualTestContext| {
             cx.update(|window, cx| {
                 crate::ops::remove_worktree(&state, worktree.clone(), None, window, cx)
@@ -854,10 +880,10 @@ mod tests {
             })
         };
         answer("escape", cx);
-        assert!(repo.join("side").exists());
+        assert!(repo.join("moved").exists());
         assert_eq!(typed(cx), (vec!["notes.md".to_string()], 2));
         answer("enter", cx);
-        assert!(!repo.join("side").exists(), "removed");
+        assert!(!repo.join("moved").exists(), "removed");
         assert_eq!(typed(cx), (vec![], 1), "the other folder's stays");
     }
 

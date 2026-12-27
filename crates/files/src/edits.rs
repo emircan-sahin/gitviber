@@ -60,6 +60,11 @@ pub(crate) const KEPT: kept_edits::Store = kept_edits::Store {
             .collect()
     },
     forget: |root, file, cx| set(root, file, None, cx),
+    rename: |(root, file), (to_root, to_file), cx| {
+        let edit = get(root, file, cx);
+        set(root, file, None, cx);
+        set(to_root, to_file, edit, cx);
+    },
 };
 
 fn write(cx: &mut App) {
@@ -123,6 +128,9 @@ mod tests {
             kept_edits::drop_under("/w/gone", cx);
             assert_eq!(get("/w/gone", "a.rs", cx), None);
             assert_eq!(get("/w/stays", "b.rs", cx), edit("b"));
+            kept_edits::move_under("/w/stays", "/w/moved", cx);
+            assert_eq!(get("/w/stays", "b.rs", cx), None);
+            assert_eq!(get("/w/moved", "b.rs", cx), edit("b"));
         });
     }
 }

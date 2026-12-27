@@ -847,6 +847,7 @@ impl RenameWorktree {
                 }
                 if let Some(to) = to.filter(|t| *t != from) {
                     crate::store::move_root(&from, &to, cx);
+                    gitviber_ui::kept_edits::move_under(&from, &to, cx);
                     // Kept as it showed, rather than the new name's.
                     if !had_pick && let Some(h) = hue {
                         crate::store::set_color(&to, Some(super::hue_name(h)), cx);

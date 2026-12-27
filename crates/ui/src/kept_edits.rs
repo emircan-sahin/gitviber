@@ -1,7 +1,9 @@
 //! Unsaved typing the editors keep on disk, by the folder it was typed in: each editor's crate
-//! registers its store at startup. Removing a worktree would strand it there, where nothing lists
-//! or opens it, so whoever removes a folder asks here first (`under`) and lets it go after
-//! (`drop_under`). The stores are read into memory at their first use.
+//! registers its store at startup. Removing or moving a worktree would strand it there, where
+//! nothing lists or opens it, so whoever removes a folder asks here first (`under`) and lets it go
+//! after (`drop_under`), and whoever moves one takes it along (`move_under`). A view made before
+//! then mustn't write its typing back there (`mark`, `gone_since`). The stores are read into
+//! memory at their first use.
 
 use gpui_kit::{App, Global};
 
@@ -12,12 +14,35 @@ pub struct Store {
     pub files: fn(&mut App) -> Vec<(String, String)>,
     /// Forgets what's kept for one of them.
     pub forget: fn(&str, &str, &mut App),
+    /// Keeps what's kept for one of them as another, (folder, path in it) each.
+    pub rename: fn((&str, &str), (&str, &str), &mut App),
 }
 
 #[derive(Default)]
 struct Stores(Vec<Store>);
 
 impl Global for Stores {}
+
+/// The folders removed or moved away this run, in the order they went.
+#[derive(Default)]
+struct Gone(Vec<String>);
+
+impl Global for Gone {}
+
+/// Taken as an editor view is made, for `gone_since`.
+pub fn mark(cx: &App) -> usize {
+    cx.try_global::<Gone>().map_or(0, |g| g.0.len())
+}
+
+/// Whether `file` of `folder` was under a folder removed or moved away since `mark`: what a view
+/// from before that holds is for a file that isn't there any more.
+pub fn gone_since(mark: usize, folder: &str, file: &str, cx: &App) -> bool {
+    cx.try_global::<Gone>().is_some_and(|g| {
+        g.0[mark..]
+            .iter()
+            .any(|d| within(folder, file, d).is_some())
+    })
+}
 
 pub fn register(cx: &mut App, store: Store) {
     cx.default_global::<Stores>().0.push(store);
@@ -47,8 +72,33 @@ pub fn under(dir: &str, cx: &mut App) -> Vec<String> {
     out
 }
 
+/// Where (`folder`, `file`) is kept once `from` is at `to`; None when it didn't move.
+fn moved(folder: &str, file: &str, from: &str, to: &str) -> Option<(String, String)> {
+    let inside = |rest: &&str| rest.is_empty() || rest.starts_with('/');
+    if let Some(rest) = folder.strip_prefix(from).filter(inside) {
+        return Some((format!("{to}{rest}"), file.to_string()));
+    }
+    // Reached through an outer folder's tree.
+    let path = format!("{to}/{}", within(folder, file, from)?);
+    let file = path.strip_prefix(folder)?.strip_prefix('/')?;
+    Some((folder.to_string(), file.to_string()))
+}
+
+/// Takes the typing kept for files under `from` along to `to`, where the folder is now.
+pub fn move_under(from: &str, to: &str, cx: &mut App) {
+    for store in stores(cx) {
+        for (folder, file) in (store.files)(cx) {
+            if let Some((new_folder, new_file)) = moved(&folder, &file, from, to) {
+                (store.rename)((&folder, &file), (&new_folder, &new_file), cx);
+            }
+        }
+    }
+    cx.default_global::<Gone>().0.push(from.to_string());
+}
+
 /// Forgets the typing kept for files under `dir`, which is gone.
 pub fn drop_under(dir: &str, cx: &mut App) {
+    cx.default_global::<Gone>().0.push(dir.to_string());
     for store in stores(cx) {
         for (folder, file) in (store.files)(cx) {
             if within(&folder, &file, dir).is_some() {
@@ -70,5 +120,16 @@ mod tests {
         assert_eq!(at("/w", "a/x.rs", "/w/a").as_deref(), Some("x.rs"));
         assert_eq!(at("/w/ab", "x.rs", "/w/a"), None);
         assert_eq!(at("/w", "a.rs", "/w/a"), None);
+    }
+
+    #[test]
+    fn a_moved_folders_files_are_kept_where_they_went() {
+        let at = |folder, file| moved(folder, file, "/w/a", "/w/z");
+        let kept = |folder: &str, file: &str| Some((folder.to_string(), file.to_string()));
+        assert_eq!(at("/w/a", "x.rs"), kept("/w/z", "x.rs"));
+        assert_eq!(at("/w/a/sub", "x.rs"), kept("/w/z/sub", "x.rs"));
+        assert_eq!(at("/w", "a/x.rs"), kept("/w", "z/x.rs"));
+        assert_eq!(at("/w/ab", "x.rs"), None);
+        assert_eq!(at("/w", "a.rs"), None);
     }
 }
