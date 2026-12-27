@@ -17,10 +17,11 @@ use gitviber_ui::widgets::{
 };
 use gitviber_ui::{ActiveAppTheme as _, AppTheme, UiState};
 use gpui_kit::assets::IconName;
+use gpui_kit::base::GlobalState;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
-use gpui_kit::component::{Icon, Sizable as _};
+use gpui_kit::component::{Icon, Sizable as _, WindowExt as _};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, DispatchPhase, Empty, Entity, FocusHandle,
     Focusable as _, InteractiveElement as _, IntoElement, KeyDownEvent, MouseExitEvent,
@@ -267,7 +268,19 @@ impl ProjectRail {
     }
 
     /// What the window is in, told on each of its draws.
-    pub fn sync(&mut self, main: String, away: Option<Away>, docked: bool, cx: &mut Context<Self>) {
+    pub fn sync(
+        &mut self,
+        main: String,
+        away: Option<Away>,
+        docked: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // A popup opening draws the window again. Looked at after that draw, as a menu counts
+        // itself open while it's drawn.
+        if self.open {
+            cx.defer_in(window, Self::step_aside);
+        }
         if self.docked != docked {
             // Another way of showing it starts closed, with no motion.
             self.open = false;
@@ -327,6 +340,15 @@ impl ProjectRail {
         }
     }
 
+    /// Sends the list away when a popup opened that isn't its own, as a shortcut does.
+    fn step_aside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open && !self.held(window, cx) && popup_up(window, cx) {
+            // The pointer has to move to ask for it again.
+            self.inside = false;
+            self.close(window, cx);
+        }
+    }
+
     /// Something in the open list is being used, so the pointer leaving doesn't close it.
     fn held(&self, window: &Window, cx: &App) -> bool {
         self.naming.is_some()
@@ -344,6 +366,9 @@ impl ProjectRail {
 
     /// Where the pointer is now.
     fn pointer(&mut self, inside: bool, window: &mut Window, cx: &mut Context<Self>) {
+        // Under a popup it hasn't arrived: the first movement after that closes asks again. A
+        // project being dragged here still opens the list.
+        let inside = inside && (self.open || cx.has_active_drag() || !popup_up(window, cx));
         if inside == self.inside {
             return;
         }
@@ -359,12 +384,14 @@ impl ProjectRail {
         } else if self.progress(cx) > 0. {
             // Still on its way out: the pointer on what's left of it turns it round at once.
             self.set_open(window, cx);
-        } else if !self.menu_up(window, cx) {
+        } else {
             self.timer = Some(cx.spawn_in(window, async move |this, cx| {
                 cx.background_executor().timer(OPEN_AFTER).await;
                 let _ = this.update_in(cx, |this, window, cx| {
-                    // A menu opened meanwhile would lose its row.
-                    if !this.menu_up(window, cx) {
+                    // One opened meanwhile: the list would lie over or under it.
+                    if !cx.has_active_drag() && popup_up(window, cx) {
+                        this.inside = false;
+                    } else {
                         this.set_open(window, cx)
                     }
                 });
@@ -1112,6 +1139,13 @@ impl ProjectRail {
     }
 }
 
+/// A popover, a menu or a dialog is up: one floating thing at a time, as native menus have it.
+fn popup_up(window: &mut Window, cx: &mut App) -> bool {
+    GlobalState::is_in_deferred_context(cx)
+        || GlobalState::is_popup_menu_open(cx)
+        || window.has_active_dialog(cx)
+}
+
 /// How far down the list row `at`'s own line starts.
 fn top_of(rows: &[Row], at: usize, t: &AppTheme) -> Pixels {
     let over: Pixels = rows[..at].iter().map(|r| t.scaled(r.height())).sum();
@@ -1316,6 +1350,7 @@ impl Render for ProjectRail {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui_kit::component::popover::Popover;
 
     fn state(paths: &[&str]) -> UiState {
         let mut s = UiState::default();
@@ -1459,6 +1494,146 @@ mod tests {
             t.scaled(CARD_GAP),
             "row to card"
         );
+    }
+
+    /// A window with the rail and a popover of its own beside it, as the Sessions list has.
+    struct Beside {
+        rail: Entity<ProjectRail>,
+        popover: bool,
+    }
+
+    impl Render for Beside {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            self.rail.update(cx, |r, cx| {
+                r.sync("/a".into(), None, true, window, cx);
+            });
+            div()
+                .size_full()
+                .flex()
+                .child(div().w(px(WIDTH)).h_full().child(self.rail.clone()))
+                .child(
+                    Popover::new("beside")
+                        .trigger(Button::new("beside-trigger").label("New in…"))
+                        .open(self.popover)
+                        .content(|_, _, _| div().child("a list of its own")),
+                )
+        }
+    }
+
+    /// One floating thing at a time: under a popover or a dialog the rail opens nothing, and
+    /// one that comes up sends the open list away.
+    #[gpui_kit::test]
+    fn the_list_and_a_popup_are_never_up_together(cx: &mut gpui_kit::TestAppContext) {
+        gitviber_ui::test_support::config_dir("rail-popup");
+        cx.update(|cx| {
+            gitviber_ui::init(cx);
+            UiState::update(cx, |s| *s = state(&["/a", "/b"]));
+        });
+        let mut host = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let rail = cx.new(|cx| ProjectRail::new(window, cx));
+            let view = cx.new(|_| Beside {
+                rail,
+                popover: false,
+            });
+            host = Some(view.clone());
+            gpui_kit::base::Root::new(view, window, cx)
+        });
+        let host = host.unwrap();
+        let rail = host.read_with(cx, |h, _| h.rail.clone());
+        cx.run_until_parked();
+
+        let popover = |up: bool, cx: &mut gpui_kit::VisualTestContext| {
+            host.update(cx, |h, cx| {
+                h.popover = up;
+                cx.notify();
+            });
+            cx.run_until_parked();
+        };
+        let wait = |ms: u64, cx: &mut gpui_kit::VisualTestContext| {
+            cx.executor().advance_clock(Duration::from_millis(ms));
+            cx.run_until_parked();
+        };
+        // One movement over the column, a little further down each time.
+        let mut y = 100.;
+        let mut point_at = |x: f32, cx: &mut gpui_kit::VisualTestContext| {
+            y += 1.;
+            cx.simulate_mouse_move(point(px(x), px(y)), None, Default::default());
+            cx.run_until_parked();
+        };
+        let open = |cx: &mut gpui_kit::VisualTestContext| rail.read_with(cx, |r, _| r.open);
+
+        popover(true, cx);
+        point_at(20., cx);
+        wait(300, cx);
+        assert!(!open(cx), "under a popover");
+        popover(false, cx);
+        wait(300, cx);
+        assert!(!open(cx), "not without the pointer moving");
+        point_at(20., cx);
+        wait(150, cx);
+        assert!(open(cx), "the next movement");
+
+        popover(true, cx);
+        assert!(!open(cx), "a popover came up over it");
+        wait(300, cx);
+        popover(false, cx);
+        point_at(20., cx);
+        wait(150, cx);
+        assert!(open(cx));
+
+        // The rail's own row menu keeps it open, and so does a press on the list that closes it.
+        let menu_up = |cx: &mut gpui_kit::VisualTestContext| {
+            cx.update(|_, cx| GlobalState::is_popup_menu_open(cx))
+        };
+        wait(300, cx);
+        // Over its tile: the popover's last frames may still cover the names.
+        let row = point(
+            px(20.),
+            cx.debug_bounds("rail-line-1").expect("a row").center().y,
+        );
+        cx.simulate_mouse_move(row, None, Default::default());
+        cx.simulate_mouse_down(row, gpui_kit::MouseButton::Right, Default::default());
+        cx.simulate_mouse_up(row, gpui_kit::MouseButton::Right, Default::default());
+        cx.run_until_parked();
+        host.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert!(menu_up(cx), "a menu to speak of");
+        assert!(open(cx), "its own menu");
+        let elsewhere = point(px(20.), px(700.));
+        cx.simulate_click(elsewhere, Default::default());
+        cx.run_until_parked();
+        host.update(cx, |_, cx| cx.notify());
+        cx.run_until_parked();
+        assert!(!menu_up(cx));
+        assert!(open(cx), "its own menu, closed");
+
+        // One that comes up while the list is still waiting.
+        point_at(600., cx);
+        wait(300, cx);
+        wait(300, cx);
+        assert!(!open(cx));
+        point_at(20., cx);
+        wait(60, cx);
+        popover(true, cx);
+        wait(100, cx);
+        assert!(!open(cx), "the wait looks again");
+        popover(false, cx);
+        point_at(20., cx);
+        wait(150, cx);
+        assert!(open(cx));
+
+        cx.update(|window, cx| window.open_dialog(cx, |dialog, _, _| dialog));
+        cx.run_until_parked();
+        assert!(!open(cx), "a dialog came up over it");
+        point_at(20., cx);
+        wait(300, cx);
+        assert!(!open(cx), "under a dialog");
+        cx.update(|window, cx| window.close_all_dialogs(cx));
+        cx.run_until_parked();
+        point_at(20., cx);
+        wait(150, cx);
+        assert!(open(cx));
     }
 
     #[test]

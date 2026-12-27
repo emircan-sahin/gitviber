@@ -667,6 +667,7 @@ impl WorkspaceView {
     fn render_rail(
         &mut self,
         project: &Entity<gitviber_ui::Project>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = project.read(cx);
@@ -679,7 +680,8 @@ impl WorkspaceView {
         let away = gitviber_refs::RepoState::existing(project, cx)
             .and_then(|s| crate::projects::away_of(&root, &main, &s.read(cx).worktrees));
         let docked = Settings::get(cx).rail_docked();
-        self.rail.update(cx, |r, cx| r.sync(main, away, docked, cx));
+        self.rail
+            .update(cx, |r, cx| r.sync(main, away, docked, window, cx));
         // Drawn again only when it changes, not at every frame a terminal asks for.
         let view = AnyView::from(self.rail.clone())
             .cached(StyleRefinement::default().flex_1().min_h_0().w_full());
@@ -1651,7 +1653,7 @@ impl Render for WorkspaceView {
             .project
             .as_ref()
             .filter(|_| Settings::get(cx).sidebar_projects)
-            .map(|project| self.render_rail(project, cx));
+            .map(|project| self.render_rail(project, window, cx));
         let available = f32::from(viewport.width)
             - if docked {
                 f32::from(t.scaled(crate::projects::RAIL_WIDTH))
@@ -3677,6 +3679,19 @@ mod tests {
             );
             wait(200, cx);
             assert!(!open(cx));
+
+            // A dialog coming up, as a shortcut brings one, sends the window's list away too.
+            point_at(20., cx);
+            point_at(1., cx);
+            wait(150, cx);
+            wait(200, cx);
+            assert_eq!(panel_at(cx), (0., 240.));
+            cx.update(|window, cx| {
+                gpui_kit::component::WindowExt::open_dialog(window, cx, |dialog, _, _| dialog)
+            });
+            wait(0, cx);
+            wait(200, cx);
+            assert!(!open(cx), "under a dialog");
         }
 
         /// A repo git can't open shows what git said on both sides, not a skeleton for ever.
