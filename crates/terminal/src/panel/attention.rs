@@ -384,25 +384,11 @@ impl TerminalPanel {
     }
 }
 
-/// A look as a dot: the app's, with a ring while an agent works, so a turn in progress reads at a
-/// glance beside one that's done; the working one pulses.
-pub(super) fn look_dot(look: Look, cx: &App) -> AnyElement {
+/// A look as the app's mark, the working one pulsing, so a turn in progress reads at a glance
+/// beside one that's done.
+pub(super) fn look_dot(look: Look, _: &App) -> AnyElement {
     let dot = gitviber_ui::widgets::StatusDot(ui_look(look));
-    if look != Look::Working {
-        return dot.into_any_element();
-    }
-    let ring = cx.app_theme().modified.opacity(0.45);
-    pulsing(
-        look,
-        div()
-            .flex_none()
-            .p(px(1.5))
-            .rounded_full()
-            .border_1()
-            .border_color(ring)
-            .child(dot)
-            .into_any_element(),
-    )
+    pulsing(look, dot.into_any_element())
 }
 
 /// What an icon's badge shows of its agents' most urgent look: a finished, seen one is nothing to
@@ -433,30 +419,7 @@ pub(super) fn menu_dot(look: Look, ink: Option<Hsla>, cx: &App) -> AnyElement {
     let Some(ink) = ink else {
         return look_dot(look, cx);
     };
-    let dot = div().flex_none().size(px(6.)).rounded_full();
-    let dot = match look {
-        Look::Done => dot.border_1().border_color(ink),
-        Look::Needs => dot.bg(ink).shadow(vec![gpui::BoxShadow {
-            color: ink.opacity(0.3),
-            offset: gpui::point(px(0.), px(0.)),
-            blur_radius: px(0.),
-            spread_radius: px(2.),
-            inset: false,
-        }]),
-        _ => dot.bg(ink),
-    };
-    let dot = if look == Look::Working {
-        div()
-            .flex_none()
-            .p(px(1.5))
-            .rounded_full()
-            .border_1()
-            .border_color(ink.opacity(0.45))
-            .child(dot)
-            .into_any_element()
-    } else {
-        dot.into_any_element()
-    };
+    let dot = gitviber_ui::widgets::state_mark(ui_look(look), ink);
     pulsing(look, dot)
 }
 
@@ -857,23 +820,31 @@ impl TerminalPanel {
         }
     }
 
-    /// A pane in view with the keys (a notification's, or one picked in the Agents menu): its
-    /// tab, the panel open. The project stays: the tab shows whatever is open.
-    pub(crate) fn reveal_pane(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.panes.contains_key(&id) {
-            return;
-        }
+    /// This panel's window in front, its terminals shown.
+    pub(super) fn show_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.activate_window();
         if self.source_window.is_none()
             && let Some(ws) = self.workspace()
         {
             ws.update(cx, |ws, cx| ws.set_open(Slot::Bottom, true, cx));
         }
-        if let Some(g) = self.tabs.groups.iter_mut().find(|g| g.panes.contains(&id))
-            && g.zoomed
-            && g.focused != id
-        {
-            g.zoomed = false;
+    }
+
+    /// A pane in view with the keys (a notification's, a session's, or one picked in the Agents
+    /// menu): its tab, the panel open. The project stays: the tab shows whatever is open. So does
+    /// the layout: from a pane the user zoomed this one shows zoomed too, with a split in view a
+    /// pane of it only takes the keys, and another tab shows as it was left. A tab of one pane
+    /// isn't zoomed. A tab's own zoom is never undone here.
+    pub(crate) fn reveal_pane(&mut self, id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.panes.contains_key(&id) {
+            return;
+        }
+        self.show_here(window, cx);
+        let zoomed = self
+            .active_group()
+            .is_some_and(|g| g.zoomed && g.panes.len() > 1);
+        if zoomed && let Some(g) = self.tabs.groups.iter_mut().find(|g| g.panes.contains(&id)) {
+            g.zoomed = g.panes.len() > 1;
         }
         self.focus_pane(id, cx);
         self.focus_active(window, cx);

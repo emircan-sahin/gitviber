@@ -718,8 +718,13 @@ impl TerminalPane {
                 }
                 Note::Failed => {}
                 Note::Title(title) => {
-                    self.title = title.filter(|t| !t.trim().is_empty());
-                    cx.emit(PaneEvent::TitleChanged);
+                    let title = title.filter(|t| !t.trim().is_empty());
+                    // Set again unchanged, as some programs do with each frame, it redraws
+                    // nothing.
+                    if title != self.title {
+                        self.title = title;
+                        cx.emit(PaneEvent::TitleChanged);
+                    }
                 }
                 Note::Bell => cx.emit(PaneEvent::Bell),
                 // Taken from the pane in use alone, where a yank or a tmux copy happens: output in

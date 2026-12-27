@@ -1,8 +1,10 @@
 //! Counts, git status letters and chips, line counts, and the paths rows show.
 
+use gpui_kit::assets::IconName;
+use gpui_kit::component::Icon;
 use gpui_kit::{
-    App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div, prelude::*, px,
-    rems,
+    App, Hsla, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window, div,
+    prelude::*, px, rems,
 };
 
 use crate::theme::{ActiveAppTheme, AppTheme};
@@ -260,7 +262,8 @@ impl RenderOnce for PathLabel {
     }
 }
 
-/// A terminal's or an agent's state, as a dot.
+/// A terminal's or an agent's state, as a small mark whose shape tells it apart without the color:
+/// a glowing dot needs you, a plain one is unread, an arc is working, a check is done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Look {
     /// Waits for the user: the loudest.
@@ -268,6 +271,32 @@ pub enum Look {
     Unread,
     Working,
     Done,
+}
+
+/// [`StatusDot`]'s shape in another color: a highlighted menu row's text color, say.
+pub fn state_mark(look: Look, color: Hsla) -> gpui_kit::AnyElement {
+    let icon = |name| {
+        div()
+            .flex_none()
+            .size(px(9.))
+            .child(Icon::new(name).size(px(9.)).text_color(color))
+            .into_any_element()
+    };
+    let dot = || div().flex_none().size(px(6.)).rounded_full().bg(color);
+    match look {
+        Look::Done => icon(IconName::Check),
+        Look::Working => icon(IconName::LoaderCircle),
+        Look::Unread => dot().into_any_element(),
+        Look::Needs => dot()
+            .shadow(vec![gpui_kit::BoxShadow {
+                color: color.opacity(0.3),
+                offset: gpui_kit::point(px(0.), px(0.)),
+                blur_radius: px(0.),
+                spread_radius: px(2.),
+                inset: false,
+            }])
+            .into_any_element(),
+    }
 }
 
 #[derive(IntoElement)]
@@ -282,17 +311,6 @@ impl RenderOnce for StatusDot {
             Look::Working => t.modified,
             Look::Done => t.muted_foreground,
         };
-        let dot = div().flex_none().size(px(6.)).rounded_full();
-        match self.0 {
-            Look::Done => dot.border_1().border_color(color),
-            Look::Needs => dot.bg(color).shadow(vec![gpui_kit::BoxShadow {
-                color: color.opacity(0.3),
-                offset: gpui_kit::point(px(0.), px(0.)),
-                blur_radius: px(0.),
-                spread_radius: px(2.),
-                inset: false,
-            }]),
-            _ => dot.bg(color),
-        }
+        state_mark(self.0, color)
     }
 }

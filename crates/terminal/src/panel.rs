@@ -93,6 +93,14 @@ struct DetachedTerminal {
     core: Arc<Core>,
 }
 
+/// What the tab strip's labels and colors come from.
+struct StripLook {
+    listed: Vec<WorktreeInfo>,
+    /// The open project's worktrees' colors, and those the user picked.
+    hues: HashMap<String, Option<usize>>,
+    picked: std::collections::BTreeMap<String, String>,
+}
+
 /// A tab: one or more panes, split right and down.
 struct Group {
     id: u64,
@@ -482,6 +490,21 @@ pub fn inject_dictated_text(
         }
     });
     true
+}
+
+/// A new terminal in `dir`, another project's say, the window staying on its own.
+pub(super) fn open_session_in(dir: PathBuf, window: &mut Window, cx: &mut App) {
+    let Some(ws) = Workspace::for_window(window, cx) else {
+        return;
+    };
+    // Built before it's shown, so showing it doesn't open a terminal of its own too.
+    let Some(panel) = Workspace::ensure_panel(&ws, "terminal", window, cx)
+        .and_then(|p| p.view().downcast::<TerminalPanel>().ok())
+    else {
+        return;
+    };
+    ws.update(cx, |ws, cx| ws.set_open(Slot::Bottom, true, cx));
+    panel.update(cx, |p, cx| p.open_terminal(dir, None, window, cx));
 }
 
 /// Opens a fresh terminal session in `window`'s terminal panel without double-spawning when
@@ -1747,10 +1770,9 @@ impl TerminalPanel {
             .collect()
     }
 
-    /// A tab's color: its worktree's, as the picker shows it (picked, else its name's); a tab
-    /// in another repo's `main` worktree or outside any only one picked for its folder.
-    fn tab_hue(&self, cwd: &Path, main: bool, cx: &mut App) -> Option<gpui::Hsla> {
-        use gitviber_refs::worktrees::{hue_color, worktree_hue, worktree_hues};
+    /// What the tabs' labels and colors come from, read once for the whole strip.
+    fn strip_look(&self, listed: Vec<WorktreeInfo>, cx: &mut App) -> StripLook {
+        use gitviber_refs::worktrees::worktree_hues;
         let picked = gitviber_refs::store::colors(cx);
         let list: Vec<(String, bool)> = self
             .workspace()
@@ -1763,10 +1785,21 @@ impl TerminalPanel {
                     .collect()
             })
             .unwrap_or_default();
+        StripLook {
+            listed,
+            hues: worktree_hues(&list, &picked),
+            picked,
+        }
+    }
+
+    /// A tab's color: its worktree's, as the picker shows it (picked, else its name's); a tab
+    /// in another repo's `main` worktree or outside any only one picked for its folder.
+    fn tab_hue(&self, cwd: &Path, main: bool, look: &StripLook, cx: &App) -> Option<gpui::Hsla> {
+        use gitviber_refs::worktrees::{hue_color, worktree_hue};
         let key = cwd.to_string_lossy().into_owned();
-        let hue = match worktree_hues(&list, &picked).get(&key) {
+        let hue = match look.hues.get(&key) {
             Some(h) => *h,
-            None => worktree_hue(&key, main, &picked),
+            None => worktree_hue(&key, main, &look.picked),
         };
         let t = cx.try_global::<AppTheme>()?;
         hue.map(|h| hue_color(h, t.tint_l, t.tint_c, 1.))
@@ -2669,9 +2702,16 @@ impl TerminalPanel {
     ) -> Vec<sessions_sidebar::SessionEntry> {
         let mut out = Vec::with_capacity(self.panes.len());
         let is_popout = self.source_window.is_some();
+        let listed = self.repo_worktrees(cx);
         for (tab, g) in self.tabs.groups.iter().enumerate() {
             let group_len = g.panes.len();
             let active_group = self.tabs.active == Some(g.id);
+            // A tab is one card: its first pane says which project it's listed under.
+            let tab_dir: Arc<Path> = g
+                .panes
+                .first()
+                .and_then(|id| self.panes.get(id))
+                .map_or_else(|| Path::new("").into(), |s| s.view.read(cx).cwd().into());
             for (pane, &pane_id) in g.panes.iter().enumerate() {
                 let Some(slot) = self.panes.get(&pane_id) else {
                     continue;
@@ -2699,43 +2739,35 @@ impl TerminalPanel {
                 } else {
                     folder.clone()
                 };
-                let subtitle = if let Some(look) = look {
-                    let label = match look {
-                        crate::agent::Look::Working => "Working".to_owned(),
-                        crate::agent::Look::Done => "Finished · Viewed".to_owned(),
-                        crate::agent::Look::Needs => "Needs your input".to_owned(),
-                        crate::agent::Look::Unread
-                            if slot.agent.as_ref().is_some_and(|a| {
-                                a.state == Some(crate::agent::AgentState::Idle)
-                            }) =>
-                        {
-                            "Finished · Unread".to_owned()
-                        }
-                        crate::agent::Look::Unread => "Unread activity".to_owned(),
-                    };
-                    if let Some(agent) = &agent_name
-                        && title != *agent
+                let state = look.map(|look| match look {
+                    crate::agent::Look::Working => "Working",
+                    crate::agent::Look::Done => "Done",
+                    crate::agent::Look::Needs => "Needs you",
+                    crate::agent::Look::Unread
+                        if slot
+                            .agent
+                            .as_ref()
+                            .is_some_and(|a| a.state == Some(crate::agent::AgentState::Idle)) =>
                     {
-                        format!("{agent} · {label}")
-                    } else {
-                        label
+                        "Done"
                     }
-                } else if let Some(agent) = &agent_name {
-                    if title != *agent {
-                        agent.clone()
-                    } else {
-                        folder
-                    }
-                } else {
+                    crate::agent::Look::Unread => "Unread activity",
+                });
+                // A plain terminal's number; the list adds where it runs.
+                let subtitle = if agent_name.is_none() && look.is_none() {
                     let mut label = format!("Terminal {}", tab + 1);
                     if group_len > 1 {
                         label.push_str(&format!(".{}", pane + 1));
                     }
-                    if title != folder {
-                        label.push_str(" · ");
-                        label.push_str(&folder);
-                    }
                     label
+                } else {
+                    String::new()
+                };
+                let branch = match listed.iter().find(|w| w.path == cwd) {
+                    Some(w) => w.branch.clone(),
+                    None => (cwd == &*tab_dir)
+                        .then(|| self.outside.get(&g.id)?.branch.clone())
+                        .flatten(),
                 };
                 out.push(sessions_sidebar::SessionEntry {
                     panel: weak.clone(),
@@ -2746,11 +2778,16 @@ impl TerminalPanel {
                     is_popout,
                     title,
                     subtitle,
+                    state,
+                    folder,
+                    branch,
                     agent_name,
                     avatar: slot.avatar,
                     look,
                     since: slot.since,
                     is_active: active_group && g.focused == pane_id,
+                    zoomed: group_len > 1 && g.zoomed && g.focused == pane_id,
+                    tab_dir: tab_dir.clone(),
                 });
             }
         }
@@ -2807,6 +2844,91 @@ impl TerminalPanel {
         cx: &mut Context<Self>,
     ) {
         self.reveal_pane(pane_id, window, cx);
+    }
+
+    /// Closes one pane from [`sessions_sidebar::SessionsSidebar`], asking first as every other
+    /// close does when a command runs in it.
+    pub(super) fn close_from_sidebar(
+        &mut self,
+        pane_id: PaneId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.kill(vec![pane_id], "this terminal", window, cx);
+    }
+
+    /// Splits the pane of a sidebar row, whichever tab it's in.
+    pub(super) fn split_from_sidebar(
+        &mut self,
+        pane_id: PaneId,
+        dir: Dir,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.reveal_pane(pane_id, window, cx);
+        self.split_running(dir, Some(pane_id), None, window, cx);
+    }
+
+    /// The row's pane alone in its tab, or, when it is already, all of them again.
+    pub(super) fn zoom_from_sidebar(
+        &mut self,
+        pane_id: PaneId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let on = !self
+            .tabs
+            .groups
+            .iter()
+            .any(|g| g.zoomed && g.focused == pane_id);
+        self.reveal_pane(pane_id, window, cx);
+        self.divider = None;
+        self.swipe.reset();
+        if let Some(g) = self
+            .tabs
+            .groups
+            .iter_mut()
+            .find(|g| g.panes.contains(&pane_id))
+        {
+            g.zoomed = on && g.panes.len() > 1;
+        }
+        cx.notify();
+    }
+
+    /// The row's pane out of its split, into a tab of its own.
+    pub(super) fn own_tab_from_sidebar(
+        &mut self,
+        pane_id: PaneId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_here(window, cx);
+        self.detach_pane_to_new_group(pane_id, window, cx);
+    }
+
+    /// A sidebar row dropped on another: its pane goes beside that one, in that one's tab. A row
+    /// of another window's panel stays where it is.
+    pub(super) fn drop_from_sidebar(
+        &mut self,
+        pane_id: PaneId,
+        onto: PaneId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let of = |id: PaneId| self.tabs.groups.iter().find(|g| g.panes.contains(&id));
+        let (Some(from), Some(to)) = (of(pane_id).map(|g| g.id), of(onto).map(|g| g.id)) else {
+            return;
+        };
+        if pane_id == onto {
+            return;
+        }
+        self.show_here(window, cx);
+        let target = reorder::PaneDropTarget::Pane(onto, layout::DropSide::Right);
+        if from == to {
+            self.move_pane_within_group_target(to, pane_id, target, window, cx);
+        } else {
+            self.move_pane_to_group_target(pane_id, to, Some(target), window, cx);
+        }
     }
 
     /// Opens a fresh terminal session from [`sessions_sidebar::SessionsSidebar`].
@@ -3030,6 +3152,7 @@ impl TerminalPanel {
         let active = self.tabs.active;
         let listed = self.repo_worktrees(cx);
         self.read_outside(&listed, cx);
+        let look = self.strip_look(listed, cx);
         let strip_focused = self.strip_focus.is_focused(window);
         if active != self.strip_shown {
             if let Some(at) = set_groups.iter().position(|(g, _)| Some(*g) == active) {
@@ -3095,7 +3218,7 @@ impl TerminalPanel {
             let active = Some(*gid) == active;
             let ring = active && strip_focused;
             let place = (at, set_groups.len());
-            tabs = tabs.child(self.render_tab(*gid, place, active, ring, &listed, cx));
+            tabs = tabs.child(self.render_tab(*gid, place, active, ring, &look, cx));
         }
         let group = self.active_group().map(|g| {
             (
@@ -3113,54 +3236,6 @@ impl TerminalPanel {
         let weak = cx.entity().downgrade();
         let worktrees = self.other_worktrees(cx);
         let projects = self.other_projects(cx);
-        let pager = zoomed.then(|| {
-            let (_, n, focused, _, order) = group.clone().unwrap_or((0, 0, 0, false, vec![]));
-            let at = order
-                .iter()
-                .position(|&p| p == focused)
-                .map_or(0, |i| i + 1);
-            let dots = order.iter().map(|&id| {
-                let big = id == focused;
-                div()
-                    .id(("dot", id))
-                    .size(px(14.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_sm()
-                    .cursor_pointer()
-                    .hover(|s| s.bg(t.active))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.focus_pane(id, cx);
-                        this.focus_active(window, cx);
-                        this.show_switch(id, cx);
-                    }))
-                    .child(
-                        div()
-                            .rounded_full()
-                            .bg(if big { t.muted_foreground } else { t.subtle })
-                            .size(px(if big { 6. } else { 4. })),
-                    )
-            });
-            h_flex()
-                .items_center()
-                .child(
-                    Self::icon_button("prev-pane", IconName::ChevronLeft, "Previous pane")
-                        .on_click(cx.listener(|this, _, w, cx| this.step_pane(-1, w, cx))),
-                )
-                .child(
-                    div()
-                        .px_0p5()
-                        .text_size(gpui::rems(0.6875))
-                        .text_color(t.muted_foreground)
-                        .child(format!("{at} / {n}")),
-                )
-                .child(
-                    Self::icon_button("next-pane", IconName::ChevronRight, "Next pane")
-                        .on_click(cx.listener(|this, _, w, cx| this.step_pane(1, w, cx))),
-                )
-                .children(dots)
-        });
         // The strip's bottom line is drawn by everything but the open tab, which it would cut.
         // Dropping a dragged pane onto the trailing space detaches it into a new tab at the end;
         // dropping a dragged tab moves it to the end.
@@ -3278,7 +3353,6 @@ impl TerminalPanel {
                             .w(px(1.))
                             .bg(t.border_strong),
                     )
-                    .children(pager)
                     .when(split, |d| {
                         d.child(
                             Self::icon_button(
@@ -3390,7 +3464,7 @@ impl TerminalPanel {
         (at, count): (usize, usize),
         active: bool,
         ring: bool,
-        listed: &[WorktreeInfo],
+        look: &StripLook,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let t = &self.theme;
@@ -3409,7 +3483,7 @@ impl TerminalPanel {
             .map(|s| s.view.read(cx).cwd().to_path_buf())
             .unwrap_or_default();
         let outside = self.outside.get(&gid);
-        let aside = match listed.iter().find(|w| w.path == cwd) {
+        let aside = match look.listed.iter().find(|w| w.path == cwd) {
             Some(w) => w.branch.clone(),
             None => {
                 let open = self.project_main(cx);
@@ -3422,7 +3496,7 @@ impl TerminalPanel {
             }
         };
         let here = cwd == self.root;
-        let hue = self.tab_hue(&cwd, !outside.is_some_and(|o| o.linked), cx);
+        let hue = self.tab_hue(&cwd, !outside.is_some_and(|o| o.linked), look, cx);
         let order = layout::pane_order(&g.layout);
         let look = crate::agent::most_urgent(g.panes.iter().map(|id| self.look_of_pane(*id)));
         let look_tip = look.map(|l| self.look_label(&g.panes, l));
@@ -3589,11 +3663,8 @@ impl TerminalPanel {
             .on_click(cx.listener(move |this, e: &gpui::ClickEvent, window, cx| {
                 if e.click_count() >= 2 {
                     this.start_rename(RenameTarget::Tab(gid), window, cx);
-                } else if this.tabs.active == Some(gid) {
-                    // Clicking the already-active tab focuses the strip so pressing Enter starts rename.
-                    window.focus(&this.strip_focus, cx);
-                    cx.notify();
                 } else {
+                    // The open tab too: its click is the way back to typing in its terminal.
                     this.activate_group(gid, window, cx);
                 }
             }))
@@ -3979,6 +4050,24 @@ impl TerminalPanel {
                     })
                     .map(|side| Self::drop_side_overlay(side, t.primary));
                 let swipe_preview = self.render_pane_swipe_overlay(pane_id, cx);
+                // A pane of the split that asks is ringed until it's looked at.
+                let asks = split
+                    && !zoomed
+                    && self.look_of_pane(pane_id) == Some(crate::agent::Look::Needs)
+                    && self
+                        .tabs
+                        .groups
+                        .iter()
+                        .any(|g| g.id == gid && g.focused != pane_id);
+                let ring = asks.then(|| {
+                    let color = cx.app_theme().conflict;
+                    div()
+                        .debug_selector(move || format!("pane-asks-{pane_id}"))
+                        .absolute()
+                        .inset_0()
+                        .border_1()
+                        .border_color(color)
+                });
                 v_flex()
                     .id(("pane-node", pane_id))
                     .drag_over::<sessions_sidebar::DraggedSkill>({
@@ -4148,6 +4237,7 @@ impl TerminalPanel {
                     ))
                     .children(header)
                     .child(div().flex_1().min_w_0().min_h_0().child(view))
+                    .children(ring)
                     .children(drop_preview)
                     .children(swipe_preview)
                     .children(flash)
@@ -4396,6 +4486,35 @@ impl TerminalPanel {
             .into_any_element()
     }
 
+    /// The other panes of a zoomed split are still there: "2 of 4", and all of them again.
+    fn render_zoomed(&self, order: &[PaneId], shown: PaneId, cx: &mut Context<Self>) -> AnyElement {
+        let at = order.iter().position(|&p| p == shown).map_or(0, |i| i + 1);
+        h_flex()
+            .ml_auto()
+            .flex_none()
+            .items_center()
+            .gap_1()
+            .child(
+                div()
+                    .whitespace_nowrap()
+                    .text_color(self.theme.muted_foreground)
+                    .child(format!("{at} of {}", order.len())),
+            )
+            .child(
+                Button::new(gpui::ElementId::Name(format!("unzoom-{shown}").into()))
+                    .ghost()
+                    .xsmall()
+                    .label("Show All")
+                    .tooltip("Restore split panes")
+                    .debug_selector(|| "show-all-panes".into())
+                    .on_click(cx.listener(|this, _, w, cx| {
+                        cx.stop_propagation();
+                        this.toggle_zoom(w, cx);
+                    })),
+            )
+            .into_any_element()
+    }
+
     /// A split pane's title bar: its drag grip, number, name or what runs there, and its own split
     /// and kill.
     fn render_header(
@@ -4530,19 +4649,6 @@ impl TerminalPanel {
                     })
                     .child(n.to_string()),
             )
-            .when(zoomed, |d| {
-                d.child(
-                    Button::new(gpui::ElementId::Name(format!("unzoom-{id}").into()))
-                        .ghost()
-                        .xsmall()
-                        .label("Zoomed")
-                        .tooltip("Restore split panes")
-                        .on_click(cx.listener(|this, _, w, cx| {
-                            cx.stop_propagation();
-                            this.toggle_zoom(w, cx);
-                        })),
-                )
-            })
             .child(match renaming {
                 Some(input) => self.rename_field(&input, 180., cx),
                 None => div()
@@ -4558,9 +4664,10 @@ impl TerminalPanel {
                     .into_any_element(),
             })
             .children(self.look_of_pane(id).map(|l| attention::look_dot(l, cx)))
+            .when(zoomed, |d| d.child(self.render_zoomed(&order, id, cx)))
             .child(
                 h_flex()
-                    .ml_auto()
+                    .when(!zoomed, |d| d.ml_auto())
                     .flex_none()
                     .items_center()
                     .when(!focused, |d| {
@@ -5815,6 +5922,87 @@ mod tests {
         cx.run_until_parked();
     }
 
+    /// A click on the tab already open leaves the keys in its terminal, where the next letter or
+    /// ⌫ is meant; a double click still renames it.
+    #[gpui::test]
+    fn clicking_the_open_tab_keeps_the_keys_in_its_terminal(cx: &mut TestAppContext) {
+        let (panel, elsewhere, cx) = beside(cx);
+        cx.simulate_resize(gpui::size(px(1000.), px(500.)));
+        let dir = std::env::temp_dir();
+        for _ in 0..2 {
+            panel.update_in(cx, |p, window, cx| {
+                p.open_terminal(dir.clone(), None, window, cx)
+            });
+        }
+        cx.update(|window, cx| window.focus(&elsewhere, cx));
+        draw(cx);
+        let tab = panel.read_with(cx, |p, _| {
+            let mut tab = p.strip_scroll.bounds_for_item(1).expect("the open tab");
+            tab.origin += p.strip_scroll.offset();
+            tab.center()
+        });
+        cx.simulate_click(tab, gpui::Modifiers::none());
+        draw(cx);
+        let pane = panel.read_with(cx, |p, _| p.active_pane()).expect("a pane");
+        assert!(cx.update(|window, cx| pane.read(cx).focus_handle(cx).is_focused(window)));
+        cx.simulate_keystrokes("backspace");
+        assert_eq!(panel.read_with(cx, |p, _| p.tabs.groups.len()), 2);
+
+        cx.simulate_event(gpui::MouseDownEvent {
+            button: MouseButton::Left,
+            position: tab,
+            modifiers: gpui::Modifiers::none(),
+            click_count: 2,
+            first_mouse: false,
+        });
+        cx.simulate_event(gpui::MouseUpEvent {
+            button: MouseButton::Left,
+            position: tab,
+            modifiers: gpui::Modifiers::none(),
+            click_count: 2,
+        });
+        assert!(panel.read_with(cx, |p, _| p.rename.is_some()));
+        panel.update(cx, |p, cx| p.close_all(cx));
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+    }
+
+    /// A pane of a split that asks is ringed until it has the keys.
+    #[gpui::test]
+    fn a_pane_that_asks_is_ringed_until_focused(cx: &mut TestAppContext) {
+        let (panel, _, cx) = beside(cx);
+        cx.simulate_resize(gpui::size(px(1000.), px(500.)));
+        let dir = std::env::temp_dir();
+        panel.update_in(cx, |p, window, cx| {
+            p.open_terminal(dir.clone(), None, window, cx);
+            p.split(Dir::Row, None, window, cx);
+        });
+        let panes = panel.read_with(cx, |p, _| p.tabs.groups[0].panes.clone());
+        panel.update(cx, |p, cx| {
+            p.panes.get_mut(&panes[0]).unwrap().agent = Some(crate::agent::PaneAgent {
+                name: "Claude Code".into(),
+                command: None,
+                session: None,
+                cwd: None,
+                state: Some(crate::agent::AgentState::Waiting),
+            });
+            cx.notify();
+        });
+        draw(cx);
+        let ring = format!("pane-asks-{}", panes[0]);
+        let ring: &'static str = ring.leak();
+        assert!(cx.debug_bounds(ring).is_some(), "asking, not looked at");
+        panel.update_in(cx, |p, window, cx| {
+            p.focus_pane(panes[0], cx);
+            p.focus_active(window, cx);
+        });
+        draw(cx);
+        assert!(cx.debug_bounds(ring).is_none(), "looked at");
+        panel.update(cx, |p, cx| p.close_all(cx));
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+    }
+
     /// ⌘1–⌘9 pick the terminal's tabs in both presets; the VS Code preset's ⌃1–⌃9 go on to the
     /// code area's (none here), leaving the terminal's open tab as it was.
     #[gpui::test]
@@ -6646,6 +6834,118 @@ mod tests {
         panel.update_in(cx, |p, window, cx| p.close_pane(a_panes[2], window, cx));
         draw(cx);
         assert!(!panel.read_with(cx, |p, _| p.active_group().unwrap().zoomed));
+
+        panel.update(cx, |p, cx| p.close_all(cx));
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+    }
+
+    /// A session picked from the sidebar (or the Agents menu) keeps the layout on screen: from a
+    /// zoomed pane the target shows zoomed too, in its own tab or another split one. With nothing
+    /// zoomed, each tab keeps its own state, and the maximized panel is never touched.
+    #[gpui::test]
+    fn going_to_a_session_keeps_the_zoomed_layout(cx: &mut TestAppContext) {
+        let (panel, _, cx) = beside(cx);
+        cx.simulate_resize(gpui::size(px(1000.), px(500.)));
+        let dir = std::env::temp_dir();
+        panel.update_in(cx, |p, window, cx| {
+            p.open_terminal(dir.clone(), None, window, cx);
+            for _ in 0..3 {
+                p.split(Dir::Row, None, window, cx);
+            }
+            p.open_terminal(dir.clone(), None, window, cx);
+            p.split(Dir::Row, None, window, cx);
+            p.open_terminal(dir.clone(), None, window, cx);
+        });
+        draw(cx);
+        let (a, b, c) = panel.read_with(cx, |p, _| {
+            let of = |i: usize| (p.tabs.groups[i].id, p.tabs.groups[i].panes.clone());
+            (of(0), of(1), of(2))
+        });
+        // What shows: the open tab, its focused pane and whether it alone fills the tab.
+        let shown = |cx: &mut VisualTestContext| {
+            panel.read_with(cx, |p, _| {
+                let g = p.active_group().unwrap();
+                (g.id, g.focused, g.zoomed && g.panes.len() > 1)
+            })
+        };
+        let pick = |id: PaneId, cx: &mut VisualTestContext| {
+            panel.update_in(cx, |p, window, cx| {
+                p.activate_pane_from_sidebar(id, window, cx)
+            });
+            draw(cx);
+        };
+        panel.update_in(cx, |p, window, cx| {
+            p.maximized = true;
+            p.activate_group(a.0, window, cx);
+            p.focus_pane(a.1[0], cx);
+            p.toggle_zoom(window, cx);
+        });
+        draw(cx);
+
+        // A zoomed pane passes its zoom on: to another of its tab's, or of another tab.
+        pick(a.1[2], cx);
+        assert_eq!(shown(cx), (a.0, a.1[2], true), "another pane of this tab");
+        let width = panel.read_with(cx, |p, cx| {
+            let m = p.panes[&a.1[2]].view.read(cx).metrics.expect("drawn");
+            f32::from(m.bounds.size.width)
+        });
+        assert!((width - 1000.).abs() <= 2.0, "zoomed width {width}");
+        pick(b.1[0], cx);
+        assert_eq!(shown(cx), (b.0, b.1[0], true), "zoomed tab -> split tab");
+
+        // A tab of one pane isn't zoomed: from it a split tab shows as it was left.
+        pick(c.1[0], cx);
+        assert_eq!(shown(cx), (c.0, c.1[0], false));
+        pick(a.1[1], cx);
+        assert_eq!(shown(cx), (a.0, a.1[1], true), "a tab left zoomed stays so");
+
+        // Show All: the header's, then four panes show and a click in them moves the keys alone.
+        draw(cx);
+        let all = cx.debug_bounds("show-all-panes").expect("Show All");
+        cx.simulate_click(all.center(), gpui::Modifiers::none());
+        draw(cx);
+        assert_eq!(shown(cx), (a.0, a.1[1], false));
+        pick(a.1[3], cx);
+        assert_eq!(shown(cx), (a.0, a.1[3], false), "inside the split");
+        // Another tab, from a split in view, shows as it was left: zoomed here, split there.
+        pick(b.1[1], cx);
+        assert_eq!(shown(cx), (b.0, b.1[1], true), "left zoomed");
+        panel.update_in(cx, |p, window, cx| p.toggle_zoom(window, cx));
+        pick(a.1[0], cx);
+        assert_eq!(shown(cx), (a.0, a.1[0], false), "left split");
+        panel.update_in(cx, |p, window, cx| p.activate_group(c.0, window, cx));
+        assert_eq!(shown(cx), (c.0, c.1[0], false));
+        panel.update_in(cx, |p, window, cx| p.activate_group(a.0, window, cx));
+        assert_eq!(
+            shown(cx),
+            (a.0, a.1[0], false),
+            "the tab strip changes no zoom"
+        );
+
+        // A tab of one pane, then a tab of four: all four.
+        panel.update_in(cx, |p, window, cx| p.activate_group(c.0, window, cx));
+        pick(a.1[2], cx);
+        assert_eq!(
+            shown(cx),
+            (a.0, a.1[2], false),
+            "single pane tab -> split tab"
+        );
+        let width = panel.read_with(cx, |p, cx| {
+            let m = p.panes[&a.1[2]].view.read(cx).metrics.expect("drawn");
+            f32::from(m.bounds.size.width)
+        });
+        assert!(width < 300., "all four show: {width}");
+        // A split tab, then one left zoomed: zoomed, as left.
+        panel.update_in(cx, |p, window, cx| {
+            p.activate_group(b.0, window, cx);
+            p.toggle_zoom(window, cx);
+            p.activate_group(a.0, window, cx);
+        });
+        pick(b.1[0], cx);
+        assert_eq!(shown(cx), (b.0, b.1[0], true), "split tab -> zoomed tab");
+
+        assert!(panel.read_with(cx, |p, _| p.maximized));
 
         panel.update(cx, |p, cx| p.close_all(cx));
         cx.update(|window, _| window.remove_window());
@@ -7541,6 +7841,113 @@ mod tests {
 
         vcx.update(|window, _| window.remove_window());
         vcx.run_until_parked();
+    }
+
+    /// A clearly sideways swipe switches tabs over a full-screen or mouse-reading program too;
+    /// up, down, 45° and what a vertical scroll coasts on with stay the program's. From a zoomed
+    /// pane the next tab's shows zoomed.
+    #[gpui::test]
+    fn a_sideways_swipe_switches_over_a_program_that_takes_the_screen(cx: &mut TestAppContext) {
+        let (panel, _, cx) = beside(cx);
+        cx.simulate_resize(gpui::size(px(1000.), px(500.)));
+        let dir = std::env::temp_dir();
+        panel.update_in(cx, |p, window, cx| {
+            p.open_terminal(dir.clone(), None, window, cx);
+            p.open_terminal(dir.clone(), None, window, cx);
+        });
+        let gids: Vec<u64> =
+            panel.read_with(cx, |p, _| p.tabs.groups.iter().map(|g| g.id).collect());
+        let show = |i: usize, cx: &mut VisualTestContext| {
+            panel.update_in(cx, |p, window, cx| p.activate_group(gids[i], window, cx));
+            draw(cx);
+        };
+        let open = |cx: &mut VisualTestContext| panel.read_with(cx, |p, _| p.tabs.active);
+        let program = |i: usize, modes: &[u8], cx: &mut VisualTestContext| {
+            show(i, cx);
+            let pane = panel.read_with(cx, |p, _| p.active_pane()).expect("a pane");
+            pane.update(cx, |p, _| p.session.emu.lock().feed(modes));
+        };
+        // Fingers down, the moves, fingers up, then what the trackpad coasts on with.
+        let gesture = |moves: &[(f32, f32)], coast: &[(f32, f32)], cx: &mut VisualTestContext| {
+            let at = panel
+                .read_with(cx, |p, _| p.body_bounds.get())
+                .expect("the body")
+                .center();
+            let mut send = |(dx, dy): (f32, f32), touch_phase| {
+                cx.background_executor
+                    .advance_clock(Duration::from_millis(16));
+                cx.simulate_event(gpui::ScrollWheelEvent {
+                    position: at,
+                    delta: gpui::ScrollDelta::Pixels(gpui::point(px(dx), px(dy))),
+                    touch_phase,
+                    ..Default::default()
+                });
+            };
+            send((0., 0.), gpui::TouchPhase::Started);
+            for &step in moves {
+                send(step, gpui::TouchPhase::Moved);
+            }
+            send((0., 0.), gpui::TouchPhase::Ended);
+            for &step in coast {
+                send(step, gpui::TouchPhase::Moved);
+            }
+            draw(cx);
+            // Past the drain, so the next gesture is its own.
+            cx.background_executor.advance_clock(Duration::from_secs(1));
+        };
+        let left = [(-30., -2.), (-50., -3.)];
+
+        // A full screen program (ALT_SCREEN).
+        program(0, b"\x1b[?1049h", cx);
+        gesture(&[(-1., -30.), (0., -40.), (-2., -30.)], &[], cx);
+        assert_eq!(open(cx), Some(gids[0]), "vertical");
+        gesture(&[(-30., -30.), (-40., -40.)], &[], cx);
+        assert_eq!(open(cx), Some(gids[0]), "45 degrees");
+        gesture(&[(-2., -30.), (-2., -30.)], &[(-60., -4.); 6], cx);
+        assert_eq!(open(cx), Some(gids[0]), "momentum after a vertical scroll");
+        gesture(&[(-44., -20.), (-44., -20.)], &[], cx);
+        assert_eq!(
+            open(cx),
+            Some(gids[0]),
+            "not sideways enough over a program"
+        );
+        gesture(&left, &[], cx);
+        assert_eq!(open(cx), Some(gids[1]), "sideways over a full screen");
+
+        // One that reads the mouse on the normal screen.
+        program(1, b"\x1b[?1000h", cx);
+        gesture(&[(30., -30.), (40., -40.)], &[], cx);
+        assert_eq!(open(cx), Some(gids[1]), "45 degrees");
+        gesture(&[(30., 2.), (50., 3.)], &[], cx);
+        assert_eq!(open(cx), Some(gids[0]), "sideways over mouse reporting");
+
+        // At a shell's prompt the same slant is enough.
+        program(0, b"\x1b[?1049l", cx);
+        gesture(&[(-44., -20.), (-44., -20.)], &[], cx);
+        assert_eq!(open(cx), Some(gids[1]));
+
+        // Two splits; zoomed on the first tab's last pane, a swipe on keeps the zoom.
+        program(1, b"\x1b[?1000l", cx);
+        panel.update_in(cx, |p, window, cx| {
+            p.split(Dir::Row, None, window, cx);
+        });
+        show(0, cx);
+        panel.update_in(cx, |p, window, cx| {
+            p.split(Dir::Row, None, window, cx);
+            p.toggle_zoom(window, cx);
+        });
+        draw(cx);
+        gesture(&left, &[], cx);
+        panel.read_with(cx, |p, _| {
+            let g = p.active_group().expect("a tab");
+            assert_eq!(g.id, gids[1]);
+            assert!(g.zoomed, "zoomed there too");
+            assert_eq!(g.focused, layout::pane_order(&g.layout)[0]);
+        });
+
+        panel.update(cx, |p, cx| p.close_all(cx));
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
     }
 
     fn simulate_horizontal_swipe(

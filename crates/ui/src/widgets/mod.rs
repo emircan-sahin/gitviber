@@ -13,7 +13,7 @@ mod toggle;
 
 pub use badges::{
     ChangeKind, CountBadge, LineCounts, Look, PathLabel, StatusDot, StatusLetter, StatusPill,
-    single_line,
+    single_line, state_mark,
 };
 pub use drag::{
     DragOutsideMode, TEAR_OUT_MARGIN, TabZone, auto_scroll_delta, auto_scroll_strip, drag_chip,
