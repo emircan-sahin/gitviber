@@ -1431,6 +1431,7 @@ impl WorkspaceView {
             .child(secondary_tab_strip(
                 &self.workspace,
                 &self.strip.sec_scroll,
+                &self.strip.sec_open,
                 window,
                 cx,
             ))
@@ -2744,6 +2745,17 @@ mod tests {
             "up scrolls back toward the first tab"
         );
         assert!(wheel(&scroll, -60., cx) < 0., "down toward the last");
+        // A narrower window keeps the open tab, the last one, whole.
+        cx.simulate_resize(gpui_kit::size(px(500.), px(600.)));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.run_until_parked();
+        let mut last = scroll.bounds_for_item(39).expect("the open tab");
+        last.origin += scroll.offset();
+        assert!(
+            last.left() >= scroll.bounds().left() && last.right() <= scroll.bounds().right(),
+            "cut: {last:?} in {:?}",
+            scroll.bounds()
+        );
     }
 
     #[gpui_kit::test]

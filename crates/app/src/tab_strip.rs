@@ -8,8 +8,8 @@ use gitviber_ui::actions::{browser, file, tab};
 use gitviber_ui::kept_edits;
 use gitviber_ui::state::SplitAxis;
 use gitviber_ui::widgets::{
-    DragOutsideMode, FileIcon, auto_scroll_strip, drag_chip, insert_index, pointer_on_right,
-    reorder_target, set_drag_outside,
+    DragOutsideMode, FileIcon, OpenTab, auto_scroll_strip, drag_chip, insert_index,
+    keep_open_tab_whole, pointer_on_right, reorder_target, set_drag_outside,
 };
 use gitviber_ui::workspace::{Selection, TabIcon, Workspace, page_host, selection_path};
 use gitviber_ui::{ActiveAppTheme, AppTheme};
@@ -143,8 +143,9 @@ pub struct StripKeys {
     pub(crate) focus: FocusHandle,
     pub(crate) scroll: ScrollHandle,
     pub(crate) sec_scroll: ScrollHandle,
-    /// The active tab as last drawn: a new one is scrolled into view.
-    drawn: Option<SharedString>,
+    /// Keeps the active tab whole in each strip.
+    open: OpenTab,
+    pub(crate) sec_open: OpenTab,
 }
 
 impl StripKeys {
@@ -153,7 +154,8 @@ impl StripKeys {
             focus: cx.focus_handle().tab_stop(true),
             scroll: ScrollHandle::new(),
             sec_scroll: ScrollHandle::new(),
-            drawn: None,
+            open: OpenTab::default(),
+            sec_open: OpenTab::default(),
         }
     }
 }
@@ -330,13 +332,10 @@ pub fn tab_strip(
     let ws = workspace.read(cx);
     let active = ws.tabs().active_index();
     let shown = visible_tabs(ws, cx);
-    let active_key = ws.tabs().active_key().cloned();
-    if active_key != keys.drawn {
-        if let Some(at) = active.and_then(|a| shown.iter().position(|i| *i == a)) {
-            keys.scroll.scroll_to_item(at);
-        }
-        keys.drawn = active_key;
-    }
+    let open = active
+        .and_then(|a| shown.iter().position(|i| *i == a))
+        .zip(ws.tabs().active_key().cloned())
+        .map(|(at, key)| (at, key.into()));
     let ring = keys.focus.is_focused(window) && window.last_input_was_keyboard();
     let entries: Vec<_> = ws
         .tabs()
@@ -724,6 +723,7 @@ pub fn tab_strip(
                     }
                 }),
         )
+        .child(keep_open_tab_whole(&keys.scroll, &keys.open, open))
         .into_any_element()
 }
 
@@ -743,6 +743,7 @@ pub fn visible_secondary_tabs(ws: &Workspace, cx: &App) -> Vec<usize> {
 pub fn secondary_tab_strip(
     workspace: &Entity<Workspace>,
     scroll: &ScrollHandle,
+    open: &OpenTab,
     _window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
@@ -770,6 +771,10 @@ pub fn secondary_tab_strip(
             )
         })
         .collect();
+    let shown_open = entries
+        .iter()
+        .position(|e| active == Some(e.0))
+        .map(|at| (at, entries[at].1.clone().into()));
     let dragging_key = active_dragged_tab(cx).map(|d| d.key);
     let tabs = entries.into_iter().map(
         |(i, key, title, tab_icon, tooltip, closable, dirty, selection)| {
@@ -1113,7 +1118,8 @@ pub fn secondary_tab_strip(
                                 });
                             }
                         }),
-                ),
+                )
+                .child(keep_open_tab_whole(scroll, open, shown_open)),
         )
         .child(
             div()

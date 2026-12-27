@@ -241,6 +241,9 @@ reading.
 - Toggling the left or right sidebar (`⌘B` / `⌥⌘B`) while the terminal is maximized opens the
   sidebar beside the full-height terminal; focusing the code view or opening a file or diff tab
   exits maximize.
+- The open tab stays whole in the strip when you pick, open, split or rename a tab or the panel
+  changes width; a strip you scrolled by hand stays until then. In a very narrow one a terminal tab
+  is just its icon, name and state.
 - In the terminal, `⌃⌘T` puts focus on the tab strip: `←` / `→` switch tabs, `⌥←` / `⌥→` move
   one, `⌘W` closes it, `↵` or `⌘R` renames it, and `Space`, `Esc` or `⌃⌘T` again goes back to the
   pane. Two-finger horizontal trackpad swipe over the terminal body steps across horizontal split
