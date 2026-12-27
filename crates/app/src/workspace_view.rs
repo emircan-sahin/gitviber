@@ -3270,6 +3270,25 @@ mod tests {
             assert!(shown(0));
         }
 
+        /// A notice ends above the status bar, at any interface scale.
+        #[gpui_kit::test]
+        fn notices_end_above_the_status_bar(cx: &mut TestAppContext) {
+            let project = setup("notice-margin", cx);
+            let cx = &mut launch(Some(project), START, cx);
+            for scale in [1., 1.5] {
+                cx.update(|_, cx| {
+                    Settings::update(cx, |s| s.ui_scale = scale);
+                    gitviber_ui::theme::refresh(cx);
+                });
+                let (bottom, bar) = cx.update(|_, cx| {
+                    let bar = cx.app_theme().scaled(crate::status_bar::STATUS_BAR_HEIGHT);
+                    let margins = &gpui_kit::component::Theme::global(cx).notification.margins;
+                    (margins.bottom, bar)
+                });
+                assert_eq!(bottom, bar + px(8.), "at {scale}");
+            }
+        }
+
         /// `"left":{"size":-50}` from a corrupt state.json: the base width, not the min.
         #[gpui_kit::test]
         fn a_saved_size_that_cant_be_drawn_opens_at_the_base(cx: &mut TestAppContext) {

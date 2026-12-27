@@ -73,6 +73,7 @@ on GitHub are its section below.
 - **A preview tab you typed in** now stays when you click another file, instead of being replaced.
 - **A dictation waiting to be copied** can be brought back with Undo after Escape or ✕ dismissed it.
 - **A setting that couldn't be written**, on a full disk say, is written by the next save instead of being forgotten.
+- **Notices** end above the status bar instead of covering it.
 
 ## [0.1.40] - 2026-12-26
 

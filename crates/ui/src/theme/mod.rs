@@ -848,12 +848,15 @@ pub fn refresh(cx: &mut App) {
         return;
     }
     let config = Rc::new(component_config(&next));
+    // Above the status bar (24 px at 1x, as the app draws it), which a notice would cover.
+    let above_status_bar = next.scaled(24.) + px(8.);
     cx.set_global(next);
     Theme::update(cx, |theme| {
         theme.apply_config(&config);
         // Bottom right, clear of the top bar's and Settings' controls.
         theme.notification.placement = Anchor::BottomRight;
         theme.notification.width = px(384.);
+        theme.notification.margins.bottom = above_status_bar;
     });
 }
 
