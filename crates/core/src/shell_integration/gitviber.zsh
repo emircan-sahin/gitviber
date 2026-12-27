@@ -3,10 +3,12 @@
 # (D;status), as in
 # https://gitlab.freedesktop.org/Per_Bothner/specifications/blob/master/proposals/semantic-prompts.md
 # The prompt mark goes at the start of PS1, set as the last precmd hook and taken off again for the
-# other hooks, so it lands on the prompt's first line.
+# other hooks, so it lands on the prompt's first line. PS2 gets one for a continuation line
+# (A;k=s): after a resize the terminal keeps what zle draws again from there.
 
 builtin typeset -gi _gitviber_ran=0
 builtin typeset -g _gitviber_mark=$'%{\e]133;A\a%}' _gitviber_ps1 _gitviber_marked
+builtin typeset -g _gitviber_mark2=$'%{\e]133;A;k=s\a%}' _gitviber_ps2 _gitviber_marked2
 
 _gitviber_precmd() {
   builtin local ret=$?
@@ -17,9 +19,7 @@ _gitviber_precmd() {
   _gitviber_unmark
   if [[ -o prompt_percent && ${precmd_functions[-1]} == _gitviber_precmd ]]; then
     # Last, so a theme that builds PS1 in its own precmd (pure) has done so.
-    _gitviber_ps1=$PS1
-    PS1=$_gitviber_mark$PS1
-    _gitviber_marked=$PS1
+    _gitviber_mark_prompts
   else
     # The first prompt, before the hook moves to the end for the next one (or no % in PS1): marked
     # once zle reads the line, so a command waiting for it (a worktree's Run) isn't echoed above it.
@@ -33,14 +33,28 @@ _gitviber_precmd() {
 }
 
 _gitviber_first() {
-  builtin print -n '\e]133;A\a'
   add-zle-hook-widget -d line-init _gitviber_first
+  # Drawn already: again with the mark in PS1, where zle draws it from after every resize.
+  if [[ -o prompt_percent ]]; then
+    _gitviber_mark_prompts
+    builtin zle .reset-prompt
+  else
+    builtin print -n '\e]133;A\a'
+  fi
 }
 
-# PS1 as the theme left it, unless something set a new one since.
+_gitviber_mark_prompts() {
+  _gitviber_ps1=$PS1 _gitviber_ps2=$PS2
+  PS1=$_gitviber_mark$PS1
+  PS2=$_gitviber_mark2$PS2
+  _gitviber_marked=$PS1 _gitviber_marked2=$PS2
+}
+
+# PS1 and PS2 as the theme left them, unless something set new ones since.
 _gitviber_unmark() {
   [[ -n $_gitviber_marked && $PS1 == "$_gitviber_marked" ]] && PS1=$_gitviber_ps1
-  _gitviber_marked=
+  [[ -n $_gitviber_marked2 && $PS2 == "$_gitviber_marked2" ]] && PS2=$_gitviber_ps2
+  _gitviber_marked= _gitviber_marked2=
 }
 
 _gitviber_preexec() {

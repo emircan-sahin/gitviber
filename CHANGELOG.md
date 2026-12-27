@@ -21,6 +21,7 @@ on GitHub are its section below.
 - **Dictation** goes into the text field you're in, not always the terminal, and the preview keeps your newest words in view. The model picker is gone: speech is always live, with the recording as a fallback.
 - **Going to a session** keeps the zoomed layout. A zoomed pane shows "2 of 4" and Show All, and state marks have shapes as well as colors.
 - **The left sidebar** opens narrower and can be dragged down to 220 px. The top bar always names the open project.
+- **Closing a terminal with a running command** asks "Close this terminal?" and says the command will stop. The buttons and menu items that did it say Close instead of Kill.
 
 ### Removed
 
@@ -46,6 +47,8 @@ on GitHub are its section below.
 - **Commands that need a Git panel** work while the sidebar shows Sessions.
 - **The top bar** fits a small window and a large interface scale: names shorten, then words give way to icons, so no button is pushed out.
 - **Enter in a dialog** now does what its button does (New branch, New worktree, Clone and the other forms), instead of closing the dialog with nothing done.
+- **Splitting, zooming or resizing a terminal** no longer eats the lines above the prompt or leaves pieces of the prompt behind. It works with zsh, fish and bash 4.4 or later, while the shell waits at its prompt.
+- **The terminal toolbar** stays put when you split: the Zoom button appears at its left, so a second click on Split down no longer closes the new pane.
 
 ## [0.1.40] - 2026-12-26
 

@@ -22,7 +22,8 @@ use alacritty_terminal::vte::ansi::Rgb;
 use gitviber_core::{Core, api::app as pty, pty::Exit};
 
 use crate::input::{MAX_OSC52_TEXT, osc52_accepts};
-use crate::marks::{self, Effect, MarkKind, Marks};
+use crate::marks::{self, AtPrompt, Effect, MarkKind, Marks};
+use crate::prompt;
 use crate::scan::{Found, Scanner, cwd_from_url};
 
 /// Wakes the pane's task on the UI thread; wakes before it ran fold into one.
@@ -297,6 +298,8 @@ pub(crate) struct Emu {
     /// Inside an OSC that was cut: its bytes don't reach the parser.
     skipping: bool,
     counter: marks::ScrollCounter,
+    /// The prompt's rows as the shell drew them, over resizes that nothing was written between.
+    kept: Option<prompt::Kept>,
     kitty_notes: crate::agent::KittyNotes,
     /// Rows scrolled into the history since the start: what a point found earlier moved up by.
     pub scrolled: u64,
@@ -328,6 +331,7 @@ impl Emu {
             image_frame: None,
             skipping: false,
             counter: marks::ScrollCounter::default(),
+            kept: None,
             kitty_notes: Default::default(),
             scrolled: 0,
             command_ran: false,
@@ -426,10 +430,53 @@ impl Emu {
         self.advance(&frame.bytes[at..]);
     }
 
+    /// Resizes the grid. A shell waiting at its prompt draws it again on SIGWINCH, so the rows it
+    /// draws over keep their shape (prompt.rs); anything else reflows.
+    pub fn resize(&mut self, cols: usize, lines: usize) {
+        let size = alacritty_terminal::term::test::TermSize::new(cols, lines);
+        let at = self.at_prompt();
+        let kept = self.kept.take();
+        let Some(at) = at else {
+            self.term.resize(size);
+            return;
+        };
+        let cursor = self.term.grid().cursor.point.line;
+        if cols == self.term.columns() {
+            // Rows don't reflow: everything moves as the cursor does.
+            self.term.resize(size);
+            let by = self.term.grid().cursor.point.line - cursor;
+            self.marks.moved(AtPrompt {
+                prompt: at.prompt + by,
+                input: at.input + by,
+            });
+            self.kept = kept;
+            return;
+        }
+        let kept = kept.unwrap_or_else(|| prompt::Kept::take(&self.term, at.input));
+        let (kept_at, lines_above) = kept.start(&mut self.term, at.prompt);
+        let input = kept.resize(&mut self.term, size, kept_at);
+        self.marks.moved(AtPrompt {
+            prompt: prompt::lines_up(&self.term, input, lines_above),
+            input,
+        });
+        self.kept = Some(kept);
+    }
+
+    /// A shell's prompt on the history's screen, waiting: its rows are the shell's to draw.
+    fn at_prompt(&self) -> Option<AtPrompt> {
+        if self.term.mode().contains(TermMode::ALT_SCREEN) || self.image_frame.is_some() {
+            return None;
+        }
+        self.marks
+            .at_prompt(&self.term)
+            .filter(|_| (self.shell_in_front)())
+    }
+
     fn advance(&mut self, bytes: &[u8]) {
         if self.skipping || bytes.is_empty() {
             return;
         }
+        self.kept = None;
         let rows = self
             .counter
             .advance(&mut self.parser, &mut self.term, bytes);
@@ -1034,6 +1081,89 @@ mod tests {
         assert_eq!(Pin::new(&mut wait).poll(&mut cx), Poll::Pending);
         signal.close();
         assert_eq!(Pin::new(&mut wait).poll(&mut cx), Poll::Ready(false));
+    }
+
+    /// A terminal `cols` by 8 with the shell in front, fed `bytes`.
+    fn at_shell(cols: usize, bytes: &str) -> Emu {
+        let mut emu = Emu::new(cols, 8, test_config(), Arc::new(Outbox::default()));
+        emu.shell_in_front = Box::new(|| true);
+        emu.feed(bytes.as_bytes());
+        emu
+    }
+
+    /// Every row, the history's included, each wrapped line joined, blank ones left out.
+    fn text(emu: &Emu) -> Vec<String> {
+        use alacritty_terminal::index::{Column, Point};
+        let term = &emu.term;
+        let from = Point::new(term.topmost_line(), Column(0));
+        let to = Point::new(term.bottommost_line(), term.last_column());
+        marks::strip_marks(term.bounds_to_string(from, to))
+            .lines()
+            .map(|l| l.trim_end().to_string())
+            .filter(|l| !l.is_empty())
+            .collect()
+    }
+
+    #[test]
+    fn a_prompt_keeps_its_rows_so_the_shell_redraws_over_it_and_nothing_else() {
+        let prompt = format!("{}$", "p".repeat(50));
+        let mut emu = at_shell(40, &format!("echo two\r\ntwo\r\n\x1b]133;A\x07{prompt} "));
+        // zsh after SIGWINCH: up the one row its prompt took, clear, draw.
+        emu.resize(120, 8);
+        emu.feed(format!("\r\r\x1b[A\x1b[J\x1b]133;A\x07{prompt} ").as_bytes());
+        assert_eq!(text(&emu), ["echo two", "two", &prompt]);
+    }
+
+    #[test]
+    fn widths_the_shell_never_heard_of_leave_the_prompt_as_it_drew_it() {
+        // A wide character straddles the 20th column.
+        let prompt = format!("{}界{}$", "p".repeat(19), "q".repeat(30));
+        let mut emu = at_shell(40, &format!("out\r\n\x1b]133;A\x07{prompt} typed"));
+        let before = (text(&emu), emu.term.grid().cursor.point);
+        for cols in [120, 20, 7, 40] {
+            emu.resize(cols, 8);
+        }
+        assert_eq!((text(&emu), emu.term.grid().cursor.point), before);
+    }
+
+    #[test]
+    fn narrowing_keeps_on_screen_what_has_room_there_and_no_more() {
+        let first = "a".repeat(30);
+        // Rows that split above the prompt stay on a screen with room below.
+        let mut emu = at_shell(40, &format!("{first}\r\n\x1b]133;A\x07$ "));
+        emu.resize(20, 8);
+        assert_eq!(emu.term.history_size(), 0);
+        assert_eq!(text(&emu), [first.as_str(), "$"]);
+        // What a ⌃L sent to the history stays there.
+        let mut emu = at_shell(40, &format!("{first}\r\n\x1b[H\x1b[2J\x1b]133;A\x07$ "));
+        let history = emu.term.history_size();
+        emu.resize(20, 8);
+        assert_eq!(emu.term.grid().cursor.point.line.0, 0);
+        assert!(emu.term.history_size() >= history);
+    }
+
+    #[test]
+    fn what_a_shell_will_not_draw_again_reflows() {
+        let long = "x".repeat(50);
+        let marked = |options: &str| format!("\x1b]133;A{options}\x07{long}");
+        for bytes in [
+            long.clone(),
+            marked(";redraw=0"),
+            format!("{}\x1b]133;C\x07", marked("")),
+        ] {
+            let mut emu = at_shell(40, &bytes);
+            emu.resize(20, 8);
+            assert_eq!(text(&emu), [long.as_str()], "{bytes:?}");
+        }
+        // A command running without marks.
+        let mut emu = at_shell(40, &marked(""));
+        emu.shell_in_front = Box::new(|| false);
+        emu.resize(20, 8);
+        assert_eq!(text(&emu), [long.as_str()]);
+        // bash draws only the line it types on: the prompt's lines above it reflow.
+        let mut emu = at_shell(40, &format!("{}\r\n> ", marked(";redraw=last")));
+        emu.resize(20, 8);
+        assert_eq!(text(&emu), [long.as_str(), ">"]);
     }
 
     #[test]

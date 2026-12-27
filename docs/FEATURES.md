@@ -204,10 +204,10 @@ reading.
   persist across restarts).
 - A split's tab shows a dot per pane in its agent's state, so an agent at work in another pane
   stays in sight; the active tab marks its focused pane dot with a steady accent halo and upward
-  caret pointer (click any dot to focus that pane, middle-click a dot or pane header to kill it,
+  caret pointer (click any dot to focus that pane, middle-click a dot or pane header to close it,
   drag any individual dot or pane header onto another tab's edge to detach at that exact slot or
   onto its center / viewport edges—including outer root edges—to split, or right-click a dot for
-  Move / Pop Out / Kill). Dragging any terminal tab over another tab reorders on quick passes and
+  Move / Pop Out / Close). Dragging any terminal tab over another tab reorders on quick passes and
   dwells (~220 ms) over the center to highlight for merge and spring-load the tab open so you can
   merge straight back in without clicking it first; press `Esc` to cancel a drag and restore the
   previous tab/zoom, double-click the empty tab strip tail for a new terminal, or drag any tab or
@@ -312,6 +312,8 @@ arguments, if you turned those on.
 ### Made for agents
 
 - Paste a screenshot or drop files and Claude Code or Codex gets their paths.
+- Split, zoom or drag a divider and what's above the prompt stays as it was: the prompt and what
+  you've typed are drawn again at the new width (zsh, fish and bash 4.4+).
 - Shift+Enter reaches a program that asks for it as its own key, as Claude Code and Codex do.
 - Claude Code tells the terminal its state as it changes, so its tab's ring and dot follow it the
   moment it starts, stops or asks.

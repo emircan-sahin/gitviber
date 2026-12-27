@@ -924,11 +924,7 @@ impl TerminalPane {
             self.session
                 .emu
                 .lock()
-                .term
-                .resize(alacritty_terminal::term::test::TermSize::new(
-                    size.cols as usize,
-                    size.rows as usize,
-                ));
+                .resize(size.cols as usize, size.rows as usize);
             self.size = size;
             self.cache.borrow_mut().clear();
             // The rows reflowed: labels and the hovered link were for the old ones.

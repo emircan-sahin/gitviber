@@ -98,7 +98,7 @@ fn active_caret(id: PaneId, color: gpui::Hsla) -> AnyElement {
 
 /// `panes`: each pane in the split's layout order. Clicking any dot activates its tab and focuses
 /// that pane; dragging a dot moves that single pane independently to another tab, split edge, or
-/// new tab; right-clicking offers Move to New Tab / Move to Tab / Pop Out / Kill Pane.
+/// new tab; right-clicking offers Move to New Tab / Move to Tab / Pop Out / Close Pane.
 pub(super) fn split_dots(
     gid: u64,
     tab_active: bool,
@@ -225,7 +225,7 @@ pub(super) fn split_dots(
                                 this.pop_out_pane(id, w, cx)
                             }))
                             .separator()
-                            .item(item("Kill Pane", |this, id, w, cx| {
+                            .item(item("Close Pane", |this, id, w, cx| {
                                 this.kill(vec![id], "this terminal", w, cx)
                             }));
                         menu

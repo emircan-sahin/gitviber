@@ -1487,13 +1487,20 @@ mod tests {
         assert_eq!(entries(&panel, cx).len(), 1);
 
         close(&rows[1], cx);
-        assert!(cx.has_pending_prompt(), "a running command asks first");
+        assert_eq!(
+            cx.pending_prompt(),
+            Some((
+                "Close this terminal?".to_string(),
+                "1 command is still running in it and will stop.".to_string()
+            )),
+            "a running command asks first"
+        );
         cx.simulate_prompt_answer("Cancel");
         cx.run_until_parked();
         assert_eq!(entries(&panel, cx).len(), 1);
 
         close(&rows[1], cx);
-        cx.simulate_prompt_answer("Kill");
+        cx.simulate_prompt_answer("Close");
         cx.run_until_parked();
         assert!(entries(&panel, cx).is_empty());
 
