@@ -1256,6 +1256,78 @@ fn explorer_types_filter_by_keys_and_stay_with_their_project(cx: &mut TestAppCon
     _ = std::fs::remove_dir_all(&other);
 }
 
+/// A dmg in an ignored folder: looked for once the box is open or `dmg` is on, at most once in
+/// 10 s, and no longer once neither is.
+#[gpui_kit::test]
+fn explorer_types_find_packages_in_ignored_folders(cx: &mut TestAppContext) {
+    setup(cx);
+    let repo = small_repo("built");
+    std::fs::create_dir_all(repo.join("dist")).unwrap();
+    std::fs::write(repo.join(".gitignore"), "dist/\n").unwrap();
+    std::fs::write(repo.join("dist/App.dmg"), "x\n").unwrap();
+    cx.update(gitviber_ui::install_core);
+    let (host, cx) = cx.add_window_view(|_, cx| PanelHost(cx.new(Workspace::new), None));
+    let ws = host.read_with(cx, |h, _| h.0.clone());
+    cx.update(|window, cx| {
+        Workspace::register_window(&ws, window, cx);
+        ws.update(cx, |ws, cx| ws.open_project(repo.clone(), window, cx));
+    });
+    cx.run_until_parked();
+    let panel = cx
+        .update(|window, cx| Workspace::ensure_panel(&ws, crate::explorer::PANEL_ID, window, cx))
+        .unwrap()
+        .view();
+    host.update(cx, |h, cx| {
+        h.1 = Some(panel.clone());
+        cx.notify();
+    });
+    let panel = panel.downcast::<crate::ExplorerPanel>().unwrap();
+    let draw = |cx: &mut gpui_kit::VisualTestContext| {
+        for _ in 0..2 {
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+            cx.run_until_parked();
+        }
+    };
+    let toggle_box = |cx: &mut gpui_kit::VisualTestContext| {
+        cx.update(|window, cx| panel.update(cx, |p, cx| p.toggle_filter(window, cx)));
+        draw(cx);
+    };
+    let built =
+        |cx: &mut gpui_kit::VisualTestContext| cx.update(|_, cx| panel.read(cx).built_for_test());
+    let one = vec!["dist/App.dmg".to_string()];
+    let two = vec!["dist/App.dmg".to_string(), "dist/Two.dmg".to_string()];
+    draw(cx);
+    assert_eq!(built(cx), (vec![], false));
+    toggle_box(cx);
+    assert_eq!(built(cx), (one.clone(), false));
+    // One file each of dmg, rs and txt: by name, so dmg is first.
+    cx.simulate_keystrokes("tab space");
+    draw(cx);
+    let rows = |cx: &mut gpui_kit::VisualTestContext| cx.update(|_, cx| panel.read(cx).row_paths());
+    assert_eq!(rows(cx), ["dist", "dist/App.dmg"]);
+    // The type keeps the look going with the box closed, but not at every change.
+    toggle_box(cx);
+    std::fs::write(repo.join("dist/Two.dmg"), "x\n").unwrap();
+    cx.update(|_, cx| panel.update(cx, |p, cx| p.refresh(cx)));
+    draw(cx);
+    assert_eq!(built(cx), (one, true));
+    cx.executor()
+        .advance_clock(std::time::Duration::from_secs(10));
+    draw(cx);
+    assert_eq!(built(cx), (two.clone(), false));
+    assert_eq!(rows(cx), ["dist", "dist/App.dmg", "dist/Two.dmg"]);
+    // Box open and waiting its turn: closing it with no type on lets the walk go.
+    toggle_box(cx);
+    cx.simulate_keystrokes("tab space");
+    draw(cx);
+    cx.update(|_, cx| panel.update(cx, |p, cx| p.refresh(cx)));
+    draw(cx);
+    assert_eq!(built(cx), (two, true));
+    toggle_box(cx);
+    assert!(!built(cx).1);
+    _ = std::fs::remove_dir_all(&repo);
+}
+
 /// The scrollbar's map shows the whole file's bars and find matches on the first frame, with
 /// nothing scrolled, and again after soft wrap, an edit and a query: each time the same as every
 /// bar and match placed on its own from the display map.

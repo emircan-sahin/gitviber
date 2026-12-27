@@ -74,7 +74,7 @@ impl ExplorerPanel {
         let Some(f) = self.filter.as_ref().filter(|f| f.files.is_some()) else {
             return Vec::new();
         };
-        let mut entries = f.counts.clone();
+        let mut entries = tree::type_order(&f.counts, &self.built.counts);
         for kind in &self.types {
             if !entries.iter().any(|(k, _)| k == kind) {
                 entries.push((kind.clone(), 0));
@@ -339,7 +339,8 @@ impl ExplorerPanel {
             return None;
         }
         let t = cx.app_theme();
-        let count = self.filter.as_ref().filter(|f| f.files.is_some()).map(|f| {
+        let listed = |f: &&Filter| f.files.is_some() && !(f.found == 0 && self.looking());
+        let count = self.filter.as_ref().filter(listed).map(|f| {
             if f.capped {
                 format!("{}+ files", tree::MAX_MATCHES)
             } else if f.found == 1 {

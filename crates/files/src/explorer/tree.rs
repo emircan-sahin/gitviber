@@ -282,8 +282,30 @@ pub fn type_counts(listed: &[Node]) -> Vec<(String, usize)> {
             *counts.entry(kind).or_default() += 1;
         }
     }
+    by_count(counts)
+}
+
+fn by_count(counts: HashMap<String, usize>) -> Vec<(String, usize)> {
     let mut counts: Vec<(String, usize)> = counts.into_iter().collect();
     counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| natural_cmp(&a.0, &b.0)));
+    counts
+}
+
+/// A package type found in an ignored folder comes after this many of the most frequent types.
+const BEFORE_BUILT: usize = 3;
+
+/// The types in the order the buttons take them: `listed` and `built` (found in ignored folders)
+/// together, the most frequent first. A built one may be a single file and is what's looked for:
+/// it comes right after the first few rather than last under More.
+pub fn type_order(listed: &[(String, usize)], built: &[(String, usize)]) -> Vec<(String, usize)> {
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for (kind, n) in listed.iter().chain(built) {
+        *counts.entry(kind.clone()).or_default() += n;
+    }
+    let mut counts = by_count(counts);
+    let first = counts.len().min(BEFORE_BUILT);
+    // Stable: by count still, among the built and among the rest.
+    counts[first..].sort_by_key(|(kind, _)| !built.iter().any(|(k, _)| k == kind));
     counts
 }
 
@@ -291,11 +313,24 @@ pub fn type_counts(listed: &[Node]) -> Vec<(String, usize)> {
 /// to them, all open, in the tree's order; how many matched (up to MAX_MATCHES), and whether there
 /// were more. A needle like `*.md` is a file's ending, exactly; `.md` is that or a file or folder
 /// name starting so (`.env.local`, `.github`). With `types`, only files of one of them.
-pub fn matching_rows(listed: &[Node], needle: &str, types: &[String]) -> (Vec<Row>, usize, bool) {
+pub fn matching_rows<'a>(
+    listed: impl IntoIterator<Item = &'a Node> + Clone,
+    needle: &str,
+    types: &[String],
+) -> (Vec<Row>, usize, bool) {
     let needle = needle.to_lowercase();
     let starred = needle.strip_prefix('*');
     let ending = Some(starred.unwrap_or(&needle))
         .filter(|e| e.len() > 1 && e.starts_with('.') && !e.contains(['/', '*']));
+    // What is shown inside an ignored folder is greyed with it.
+    let ignored: HashSet<&str> = (listed.clone().into_iter())
+        .filter(|n| n.is_dir && n.ignored)
+        .map(|n| n.path.as_ref())
+        .collect();
+    let in_ignored = |dir: &str| {
+        std::iter::successors(Some(dir), |d| Some(dirname(d)).filter(|d| !d.is_empty()))
+            .any(|d| ignored.contains(d))
+    };
     let mut children: HashMap<SharedString, Vec<Node>> = HashMap::new();
     let mut folders: HashSet<SharedString> = HashSet::new();
     let mut found = 0;
@@ -334,7 +369,7 @@ pub fn matching_rows(listed: &[Node], needle: &str, types: &[String]) -> (Vec<Ro
                 name: name.to_string().into(),
                 path: dir.to_string().into(),
                 is_dir: true,
-                ignored: false,
+                ignored: in_ignored(dir),
             };
             children
                 .entry(dirname(dir).to_string().into())
@@ -555,6 +590,58 @@ mod tests {
             (rows.len(), found, capped),
             (MAX_MATCHES, MAX_MATCHES, true)
         );
+    }
+
+    #[test]
+    fn files_from_an_ignored_folder_are_greyed_down_to_them() {
+        let ignored = |path: &str, is_dir| Node {
+            ignored: true,
+            ..node(path, is_dir)
+        };
+        let listed = [
+            node("app/main.dmg", false),
+            ignored("target", true),
+            ignored("app/.env", false),
+        ];
+        let built = [ignored("target/release/App.dmg", false)];
+        let (rows, found, _) = matching_rows(listed.iter().chain(&built), "", &["dmg".to_string()]);
+        let rows: Vec<(&str, bool)> = rows
+            .iter()
+            .map(|r| (r.node.path.as_ref(), r.node.ignored))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("app", false),
+                ("app/main.dmg", false),
+                ("target", true),
+                ("target/release", true),
+                ("target/release/App.dmg", true),
+            ]
+        );
+        assert_eq!(found, 2);
+    }
+
+    #[test]
+    fn a_built_package_type_comes_after_the_most_frequent() {
+        let counts = |list: &[(&str, usize)]| -> Vec<(String, usize)> {
+            list.iter().map(|(k, n)| (k.to_string(), *n)).collect()
+        };
+        let listed = counts(&[("rs", 9), ("md", 8), ("png", 7), ("json", 6), ("zip", 1)]);
+        let built = counts(&[("dmg", 1), ("zip", 2)]);
+        assert_eq!(
+            type_order(&listed, &built),
+            counts(&[
+                ("rs", 9),
+                ("md", 8),
+                ("png", 7),
+                ("zip", 3),
+                ("dmg", 1),
+                ("json", 6)
+            ])
+        );
+        assert_eq!(type_order(&listed, &[]), listed);
+        assert_eq!(type_order(&[], &built), counts(&[("zip", 2), ("dmg", 1)]));
     }
 
     fn files(paths: &[&str]) -> Vec<Node> {

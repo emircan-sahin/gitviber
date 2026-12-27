@@ -12,8 +12,10 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
-use gitviber_core::{Core, api};
+use gitviber_core::{Core, api, fs};
 use gitviber_ui::ActiveAppTheme as _;
 use gitviber_ui::UiState;
 use gitviber_ui::keymap::explorer;
@@ -72,6 +74,30 @@ pub const MIN_FILES: f32 = 80.;
 /// Flex weight of the files' shrink and an open section's grow: the files give up room first
 /// and the section takes spare room first, so neither is clipped while the other shows blank.
 pub const SECTION_FIRST: f32 = 1e4;
+
+/// Build output is looked through again this long after the last time, at the soonest.
+const WALK_EVERY: Duration = Duration::from_secs(10);
+
+/// The package files inside ignored folders, which git lists whole: looked for while the filter's
+/// box is open or a package type is on.
+#[derive(Default)]
+struct Built {
+    files: Arc<Vec<Node>>,
+    counts: Vec<(String, usize)>,
+    /// When the last walk that finished began.
+    walked: Option<Instant>,
+    /// The walk under way, or waiting its turn.
+    walk: Option<(Stop, Task<()>)>,
+}
+
+/// Ends a walk that is let go: its thread can't be cancelled from outside.
+struct Stop(Arc<AtomicBool>);
+
+impl Drop for Stop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
 
 /// The filter: every file git lists and the ignored ones, matched by path and by type. There
 /// while its box is open (⌘F in the explorer) or some types are on.
@@ -143,6 +169,7 @@ pub struct ExplorerPanel {
     /// The main worktree's path, which the types are kept under.
     types_key: Option<String>,
     types_row: types::Row,
+    built: Built,
     /// origin's page on GitHub, for links to a file there.
     web_url: Option<String>,
     /// Tracked files with unstaged edits: Discard Changes applies to them.
@@ -203,6 +230,7 @@ impl ExplorerPanel {
                         this.root = project.read(cx).root().to_path_buf();
                         this.tree = LazyTree::new();
                         this.unlisted = true;
+                        this.built = Built::default();
                         this.load_types(&project, cx);
                         this.rebuild(cx);
                         this.refresh(cx);
@@ -254,6 +282,7 @@ impl ExplorerPanel {
             types: Vec::new(),
             types_key: None,
             types_row: types::Row::new(cx),
+            built: Built::default(),
             web_url: None,
             discardable: HashSet::new(),
             kb_menu: None,
@@ -384,6 +413,7 @@ impl ExplorerPanel {
         self._status = Task::ready(());
         self.tree = LazyTree::new();
         self.unlisted = true;
+        self.built = Built::default();
         if let Some(f) = &mut self.filter {
             f.files = None;
             f._load = Task::ready(());
@@ -396,6 +426,7 @@ impl ExplorerPanel {
         self.rows = match &mut self.filter {
             Some(f) if !f.needle.is_empty() || !self.types.is_empty() => match &f.files {
                 Some(files) => {
+                    let files = files.iter().chain(self.built.files.iter());
                     let (rows, found, capped) = tree::matching_rows(files, &f.needle, &self.types);
                     (f.found, f.capped) = (found, capped);
                     rows
@@ -443,6 +474,16 @@ impl ExplorerPanel {
             .as_ref()
             .filter(|f| f.input.is_some())
             .map(|f| f.needle.clone())
+    }
+
+    /// The package files found in ignored folders, and whether a walk is under way or waiting.
+    #[cfg(test)]
+    pub(crate) fn built_for_test(&self) -> (Vec<String>, bool) {
+        let mut paths: Vec<String> = (self.built.files.iter())
+            .map(|n| n.path.to_string())
+            .collect();
+        paths.sort();
+        (paths, self.built.walk.is_some())
     }
 
     #[cfg(test)]
@@ -556,6 +597,7 @@ impl ExplorerPanel {
                 self.load_filter_files(cx);
             }
         }
+        self.sync_walk(cx);
         cx.notify();
     }
 
@@ -607,6 +649,7 @@ impl ExplorerPanel {
         if self.types.is_empty() {
             self.filter = None;
         }
+        self.sync_walk(cx);
         self.picked.clear();
         self.open_to_selected(cx);
         self.focus.focus(window, cx);
@@ -656,6 +699,7 @@ impl ExplorerPanel {
             }
             _ => {}
         }
+        self.sync_walk(cx);
         self.picked.clear();
         self.rebuild(cx);
     }
@@ -679,15 +723,8 @@ impl ExplorerPanel {
                     let listed = api::files::list_files(&core)?;
                     // A failure to list the ignored ones leaves the filter at what git lists.
                     let ignored = api::files::list_ignored(&core).unwrap_or_default();
-                    let name = |p: &str| p.rsplit('/').next().unwrap_or(p).to_string();
-                    let mut files: Vec<Node> = listed
-                        .into_iter()
-                        .map(|path| Node {
-                            name: name(&path).into(),
-                            path: path.into(),
-                            is_dir: false,
-                            ignored: false,
-                        })
+                    let mut files: Vec<Node> = (listed.into_iter())
+                        .map(|path| file_node(path, false))
                         .collect();
                     files.extend(ignored.into_iter().map(Node::from));
                     let counts = tree::type_counts(&files);
@@ -700,6 +737,7 @@ impl ExplorerPanel {
                         f.files = Some(Arc::new(files));
                         f.counts = counts;
                     }
+                    this.sync_walk(cx);
                     this.rebuild(cx);
                 }
                 Err(e) => {
@@ -715,6 +753,67 @@ impl ExplorerPanel {
         if let Some(f) = &mut self.filter {
             f._load = task;
         }
+    }
+
+    /// Starts the walk for package files, or stops it, as the filter wants them or no longer does.
+    fn sync_walk(&mut self, cx: &mut Context<Self>) {
+        let wanted = self.filter.as_ref().is_some_and(|f| {
+            f.input.is_some() || self.types.iter().any(|t| fs::is_package_type(t))
+        });
+        if !wanted {
+            self.built.walk = None;
+            return;
+        }
+        // git's list first: it says which folders are ignored.
+        let listed = self.filter.as_ref().is_some_and(|f| f.files.is_some());
+        if !listed || self.built.walk.is_some() {
+            return;
+        }
+        let now = cx.background_executor().now();
+        let wait = self.built.walked.map_or(Duration::ZERO, |at| {
+            WALK_EVERY.saturating_sub(now.duration_since(at))
+        });
+        let core = self.core.clone();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let task = cx.spawn(async move |this, cx| {
+            if !wait.is_zero() {
+                cx.background_executor().timer(wait).await;
+            }
+            let at = cx.background_executor().now();
+            let listed = this.update(cx, |this, _| this.filter.as_ref()?.files.clone());
+            let Ok(Some(listed)) = listed else { return };
+            let found = cx
+                .background_spawn(async move {
+                    let dirs = (listed.iter())
+                        .filter(|n| n.is_dir && n.ignored)
+                        .map(|n| n.path.to_string())
+                        .collect();
+                    let found = api::files::find_packages(&core, dirs, &stopped)?;
+                    let files: Vec<Node> = (found.paths.into_iter())
+                        .map(|path| file_node(path, true))
+                        .collect();
+                    let counts = tree::type_counts(&files);
+                    Ok::<_, String>((files, counts))
+                })
+                .await;
+            _ = this.update(cx, |this, cx| {
+                this.built.walk = None;
+                this.built.walked = Some(at);
+                // A failure leaves the filter at what git lists, and what was found before.
+                if let Ok((files, counts)) = found {
+                    this.built.files = Arc::new(files);
+                    this.built.counts = counts;
+                    this.rebuild(cx);
+                }
+            });
+        });
+        self.built.walk = Some((Stop(stop), task));
+    }
+
+    /// The first look through the ignored folders is still under way: what's asked for may be there.
+    fn looking(&self) -> bool {
+        self.built.walk.is_some() && self.built.walked.is_none()
     }
 
     /// Text or types narrow the tree; the header's Filter button shows it.
@@ -1924,6 +2023,16 @@ impl Filter {
     }
 }
 
+fn file_node(path: String, ignored: bool) -> Node {
+    let name = path.rsplit('/').next().unwrap_or(&path).to_string();
+    Node {
+        name: name.into(),
+        path: path.into(),
+        is_dir: false,
+        ignored,
+    }
+}
+
 fn preview_modifier(m: &gpui_kit::Modifiers) -> bool {
     if cfg!(target_os = "macos") {
         m.platform && !m.control && !m.alt
@@ -2096,6 +2205,7 @@ impl Render for ExplorerPanel {
             .children(types_line)
             .when(
                 self.filtering()
+                    && !self.looking()
                     && self
                         .filter
                         .as_ref()
@@ -2155,6 +2265,7 @@ impl Render for ExplorerPanel {
                 count == 0
                     && self.root_failed.is_none()
                     && (self.unlisted
+                        || (self.filtering() && self.looking())
                         || (!self.types.is_empty()
                             && self.filter.as_ref().is_some_and(|f| f.files.is_none()))),
                 |d| d.child(PanelSkeleton::new()),
