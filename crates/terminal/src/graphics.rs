@@ -10,8 +10,11 @@ use std::sync::Arc;
 use base64::Engine as _;
 use gpui::RenderImage;
 
-/// Maximum images kept per terminal pane before LRU eviction.
-const MAX_IMAGES: usize = 64;
+/// Maximum images kept per terminal pane before LRU eviction. A list of agents holds well over a
+/// hundred small avatars; `MAX_MEMORY_BYTES` bounds the pixels.
+const MAX_IMAGES: usize = 256;
+/// Maximum virtual placements (for Unicode placeholders) kept per terminal pane.
+const MAX_VIRTUAL_PLACEMENTS: usize = 512;
 /// Maximum active placements kept per terminal pane.
 const MAX_PLACEMENTS: usize = 128;
 /// Maximum decoded BGRA pixel bytes kept per terminal pane (32 MiB).
@@ -64,6 +67,23 @@ pub struct Placement {
     pub z_index: i32,
     pub render: Arc<RenderImage>,
     pub pixel_size: (u32, u32),
+}
+
+/// A placement with `U=1`: nothing on screen by itself, only the box of cells that the image
+/// fills where a program writes placeholders. It isn't anchored to a line.
+struct VirtualPlacement {
+    image_id: u32,
+    placement_id: u32,
+    cols: usize,
+    rows: usize,
+}
+
+/// What a run of placeholders shows.
+pub struct Picture {
+    pub render: Arc<RenderImage>,
+    pub size: (u32, u32),
+    /// The placement's box, in columns and rows.
+    pub cells: (usize, usize),
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -149,6 +169,7 @@ struct PendingChunk {
 pub struct Graphics {
     images: HashMap<u32, StoredImage>,
     placements: Vec<Placement>,
+    virtuals: Vec<VirtualPlacement>,
     pending: Option<PendingChunk>,
     next_id: u32,
     seq: u64,
@@ -160,6 +181,23 @@ pub struct Graphics {
 impl Graphics {
     pub fn placements(&self) -> &[Placement] {
         &self.placements
+    }
+
+    /// The image and box of a virtual placement, `placement_id` 0 for any of the image's. A
+    /// picture asked for is on screen, so eviction takes others first.
+    pub fn picture(&mut self, image_id: u32, placement_id: u32) -> Option<Picture> {
+        let placed = self.virtuals.iter().rev().find(|v| {
+            v.image_id == image_id && (placement_id == 0 || v.placement_id == placement_id)
+        })?;
+        let cells = (placed.cols, placed.rows);
+        let img = self.images.get_mut(&image_id)?;
+        self.seq = self.seq.wrapping_add(1);
+        img.last_used = self.seq;
+        Some(Picture {
+            render: img.render.clone(),
+            size: (img.width, img.height),
+            cells,
+        })
     }
 
     pub fn take_retired(&mut self) -> Vec<Arc<RenderImage>> {
@@ -181,6 +219,7 @@ impl Graphics {
         for p in self.placements.drain(..) {
             self.retired.push(p.render);
         }
+        self.virtuals.clear();
         self.pending = None;
         self.total_bytes = 0;
     }
@@ -347,7 +386,11 @@ impl Graphics {
                 };
                 self.insert_image(id, width, height, bgra, render);
                 let mut advance = None;
-                if action == b'T' && !params.virtual_placement {
+                if action == b'T' && params.virtual_placement {
+                    if let Err(msg) = self.place_virtual(id, params, ctx) {
+                        return self.reply_err(params, &msg);
+                    }
+                } else if action == b'T' {
                     match self.place(id, params, ctx) {
                         Ok((cols, rows)) if !params.no_cursor_move => {
                             advance = Some((cols, rows));
@@ -366,9 +409,12 @@ impl Graphics {
                     return self.reply_err(params, "EINVAL:missing image id");
                 };
                 if params.virtual_placement {
-                    return Outcome {
-                        reply: self.format_ok(id, params),
-                        advance_cursor: None,
+                    return match self.place_virtual(id, params, ctx) {
+                        Ok(()) => Outcome {
+                            reply: self.format_ok(id, params),
+                            advance_cursor: None,
+                        },
+                        Err(msg) => self.reply_err(params, &msg),
                     };
                 }
                 match self.place(id, params, ctx) {
@@ -385,6 +431,37 @@ impl Graphics {
             }
             _ => Outcome::default(),
         }
+    }
+
+    /// Keeps a virtual placement, over the one with the same ids. It shows the whole image: a
+    /// source rectangle doesn't apply, and z is always under the cursor, as kitty draws it.
+    fn place_virtual(
+        &mut self,
+        image_id: u32,
+        params: KittyParams,
+        ctx: CursorCtx,
+    ) -> Result<(), String> {
+        self.seq = self.seq.wrapping_add(1);
+        let Some(img) = self.images.get_mut(&image_id) else {
+            return Err(format!("ENOENT:no image with id {image_id}"));
+        };
+        img.last_used = self.seq;
+        // A side left out is the image's own size in cells.
+        let natural = compute_cells(img.width, img.height, None, None, ctx.cell_px);
+        let side = |asked: Option<usize>, natural| asked.filter(|&n| n > 0).unwrap_or(natural);
+        let placement_id = params.placement_id.unwrap_or(0);
+        self.virtuals
+            .retain(|v| v.image_id != image_id || v.placement_id != placement_id);
+        if self.virtuals.len() >= MAX_VIRTUAL_PLACEMENTS {
+            self.virtuals.remove(0);
+        }
+        self.virtuals.push(VirtualPlacement {
+            image_id,
+            placement_id,
+            cols: side(params.cols, natural.0).min(512),
+            rows: side(params.rows, natural.1).min(512),
+        });
+        Ok(())
     }
 
     fn place(
@@ -520,10 +597,32 @@ impl Graphics {
                 i += 1;
             }
         }
+        // Virtual placements are nowhere on screen: only a delete that names the image takes them.
+        self.virtuals.retain(|v| {
+            let named = match kind {
+                b'i' => {
+                    params.id == Some(v.image_id)
+                        && params
+                            .placement_id
+                            .filter(|&pid| pid > 0)
+                            .is_none_or(|pid| v.placement_id == pid)
+                }
+                b'r' => {
+                    let from = params.src_x.unwrap_or(0);
+                    let to = params.src_y.unwrap_or(u32::MAX);
+                    v.image_id >= from && v.image_id <= to
+                }
+                _ => false,
+            };
+            if named {
+                touched_ids.push(v.image_id);
+            }
+            !named
+        });
         if free_data {
             if kind == b'i'
                 && let Some(id) = params.id
-                && !self.placements.iter().any(|p| p.image_id == id)
+                && !self.placed(id)
             {
                 self.remove_image(id);
             } else if kind == b'a' {
@@ -531,19 +630,24 @@ impl Graphics {
                     .images
                     .keys()
                     .copied()
-                    .filter(|id| !self.placements.iter().any(|p| p.image_id == *id))
+                    .filter(|&id| !self.placed(id))
                     .collect();
                 for id in unused {
                     self.remove_image(id);
                 }
             } else {
                 for id in touched_ids {
-                    if !self.placements.iter().any(|p| p.image_id == id) {
+                    if !self.placed(id) {
                         self.remove_image(id);
                     }
                 }
             }
         }
+    }
+
+    fn placed(&self, id: u32) -> bool {
+        self.placements.iter().any(|p| p.image_id == id)
+            || self.virtuals.iter().any(|v| v.image_id == id)
     }
 
     fn alloc_id(&mut self) -> u32 {
@@ -584,6 +688,8 @@ impl Graphics {
         if let Some(old) = self.images.remove(&id) {
             self.total_bytes = self.total_bytes.saturating_sub(old.bgra.len());
             self.retired.push(old.render);
+            // Sent again under its id, or evicted: the protocol drops its placements.
+            self.virtuals.retain(|v| v.image_id != id);
         }
     }
 
@@ -969,6 +1075,112 @@ mod tests {
         g.prune_scrollback(15);
         assert!(g.placements().is_empty());
         assert!(!g.take_retired().is_empty());
+    }
+
+    /// Sends a 1x1 image `id` without placing it.
+    fn send(g: &mut Graphics, id: u32) {
+        let cmd = format!("a=t,f=32,s=1,v=1,i={id},q=2;AAAAAA==");
+        g.handle_kitty(cmd.as_bytes(), ctx());
+    }
+
+    #[test]
+    fn a_virtual_placement_is_kept_in_both_forms_and_moves_nothing() {
+        let mut g = Graphics::default();
+        let b64 = base64::engine::general_purpose::STANDARD.encode(sample_png(40, 70));
+        let out = g.handle_kitty(
+            format!("a=T,f=100,U=1,i=7,c=12,r=6;{b64}").as_bytes(),
+            ctx(),
+        );
+        assert_eq!(out.reply.as_deref(), Some("\x1b_Gi=7;OK\x1b\\"));
+        assert_eq!(out.advance_cursor, None);
+        assert!(g.placements().is_empty());
+        let picture = g.picture(7, 0).unwrap();
+        assert_eq!((picture.cells, picture.size), ((12, 6), (40, 70)));
+
+        send(&mut g, 8);
+        assert!(g.picture(8, 0).is_none(), "sent, not placed");
+        let out = g.handle_kitty(b"a=p,U=1,i=8,p=3,c=6,r=3", ctx());
+        assert_eq!(out.reply.as_deref(), Some("\x1b_Gi=8,p=3;OK\x1b\\"));
+        assert_eq!(out.advance_cursor, None);
+        assert_eq!(g.picture(8, 3).unwrap().cells, (6, 3));
+        assert!(g.picture(8, 4).is_none());
+
+        // The same ids replace it; others are placements beside it.
+        g.handle_kitty(b"a=p,U=1,i=8,p=3,c=4,r=2,q=2", ctx());
+        g.handle_kitty(b"a=p,U=1,i=8,p=4,c=9,r=1,q=2", ctx());
+        assert_eq!(g.virtuals.len(), 3);
+        assert_eq!(g.picture(8, 3).unwrap().cells, (4, 2));
+        assert_eq!(g.picture(8, 4).unwrap().cells, (9, 1));
+
+        // A side left out is the image's own size in 16x32 cells.
+        g.handle_kitty(b"a=p,U=1,i=7,q=2", ctx());
+        assert_eq!(g.picture(7, 0).unwrap().cells, (3, 3));
+
+        let out = g.handle_kitty(b"a=p,U=1,i=99,c=1,r=1", ctx());
+        assert!(out.reply.unwrap().contains("ENOENT"));
+        assert!(g.picture(99, 0).is_none());
+    }
+
+    #[test]
+    fn only_a_delete_that_names_it_removes_a_virtual_placement() {
+        let mut g = Graphics::default();
+        for id in [1, 2, 3] {
+            send(&mut g, id);
+            g.handle_kitty(format!("a=p,U=1,i={id},p=5,c=2,r=1,q=2").as_bytes(), ctx());
+        }
+        for d in ["a", "c", "z", "x,x=3", "y,y=11", "p,p=5", "A"] {
+            g.handle_kitty(format!("a=d,d={d}").as_bytes(), ctx());
+        }
+        g.clear_screen(false);
+        g.clear_screen(true);
+        g.prune_scrollback(i64::MAX);
+        assert_eq!(g.virtuals.len(), 3);
+        assert_eq!(g.images.len(), 3, "d=A frees no image that is placed");
+
+        g.handle_kitty(b"a=d,d=i,i=1,p=6", ctx());
+        assert!(g.picture(1, 0).is_some(), "another placement id");
+        g.handle_kitty(b"a=d,d=i,i=1", ctx());
+        assert!(g.picture(1, 0).is_none() && g.images.contains_key(&1));
+        g.handle_kitty(b"a=d,d=I,i=2", ctx());
+        assert!(g.picture(2, 0).is_none() && !g.images.contains_key(&2));
+        g.handle_kitty(b"a=d,d=R,x=3,y=3", ctx());
+        assert!(g.virtuals.is_empty() && !g.images.contains_key(&3));
+
+        // Sent again, an image starts with no placement.
+        g.handle_kitty(b"a=p,U=1,i=1,c=2,r=1,q=2", ctx());
+        send(&mut g, 1);
+        assert!(g.picture(1, 0).is_none());
+        // A reset takes everything.
+        g.handle_kitty(b"a=p,U=1,i=1,c=2,r=1,q=2", ctx());
+        g.reset();
+        assert!(g.virtuals.is_empty() && g.images.is_empty());
+    }
+
+    #[test]
+    fn pictures_in_sight_outlive_the_rest_and_stay_bounded() {
+        let mut g = Graphics::default();
+        let avatar = |g: &mut Graphics, id| {
+            send(g, id);
+            g.handle_kitty(format!("a=p,U=1,i={id},c=6,r=3,q=2").as_bytes(), ctx());
+        };
+        for id in 1..=MAX_IMAGES as u32 {
+            avatar(&mut g, id);
+        }
+        assert!(g.picture(1, 0).is_some(), "a roster's worth is all kept");
+        for id in 0..20 {
+            assert!(g.picture(1, 0).is_some(), "drawn each frame");
+            avatar(&mut g, 1000 + id);
+        }
+        assert!(g.picture(1, 0).is_some());
+        assert!(g.picture(2, 0).is_none(), "the longest unseen went");
+        assert_eq!(g.images.len(), MAX_IMAGES);
+        assert_eq!(g.virtuals.len(), MAX_IMAGES, "gone with their images");
+        assert_eq!(g.take_retired().len(), 20);
+
+        for p in 1..=MAX_VIRTUAL_PLACEMENTS as u32 + 10 {
+            g.handle_kitty(format!("a=p,U=1,i=1,p={p},q=2").as_bytes(), ctx());
+        }
+        assert_eq!(g.virtuals.len(), MAX_VIRTUAL_PLACEMENTS);
     }
 
     #[test]

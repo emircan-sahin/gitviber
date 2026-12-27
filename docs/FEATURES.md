@@ -82,7 +82,9 @@ live terminal or tab back into the main window.
 Panes support inline terminal images via the Kitty Graphics Protocol and iTerm2 `OSC 1337` (with
 real cell/window pixel dimensions), so image previews render directly inside Codex CLI, Claude
 Code, `kitten icat`, `viu`, `yazi`, and `chafa`. During synchronized updates, images appear with
-the surrounding text at the cursor position requested by the program.
+the surrounding text at the cursor position requested by the program. Images that a program places
+with Kitty's Unicode placeholders (the avatars in Antigravity CLI) are part of the text: they
+scroll, reflow and are overwritten with it, and copying or searching leaves them out.
 The terminal defaults to **Gruber Darker** and **JetBrains Mono Light at 14 pt**, with Bold
 for emphasis, native line spacing (1.0), 12 pt padding and a thin blinking bar. Settings →
 Terminal → **Restore defaults** restores the typography, palette, cursor and scrolling without

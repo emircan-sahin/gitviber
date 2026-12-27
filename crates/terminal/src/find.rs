@@ -5,6 +5,8 @@ use alacritty_terminal::index::{Boundary, Column, Direction, Point};
 use alacritty_terminal::term::Term;
 use alacritty_terminal::term::search::{Match, RegexIter, RegexSearch};
 
+use crate::placeholder::PLACEHOLDER;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FindOptions {
     pub match_case: bool,
@@ -63,6 +65,18 @@ fn char_at<T>(term: &Term<T>, p: Point) -> Option<char> {
     Some(term.grid()[line][p.column].c)
 }
 
+/// A picture's placeholders aren't text: a match of nothing else (a regex's `.`) is none.
+fn only_placeholders<T>(term: &Term<T>, m: &Match) -> bool {
+    let mut at = *m.start();
+    while term.grid()[at.line][at.column].c == PLACEHOLDER {
+        if at >= *m.end() {
+            return true;
+        }
+        at = at.add(term, Boundary::None, 1);
+    }
+    false
+}
+
 /// Matches marked at once, around the current one.
 #[derive(Clone, Debug, Default)]
 pub struct Window {
@@ -89,6 +103,9 @@ pub fn find_around<T>(
     let mut kept = std::collections::VecDeque::new();
     let mut w = Window::default();
     for m in RegexIter::new(start, end, Direction::Right, term, regex) {
+        if only_placeholders(term, &m) {
+            continue;
+        }
         if o.whole_word {
             let before = char_at(term, m.start().sub(term, Boundary::None, 1))
                 .filter(|_| *m.start() != start);
@@ -138,6 +155,18 @@ mod tests {
 
     fn count(t: &Term<VoidListener>, q: &str, o: FindOptions) -> usize {
         find_around(t, &mut compile(q, o).unwrap(), o, top(t)).total
+    }
+
+    #[test]
+    fn placeholders_alone_match_nothing() {
+        let t = term("a\u{10eeee}\u{10eeee}b \u{10eeee}\r\n");
+        let regex = FindOptions {
+            regex: true,
+            ..FindOptions::default()
+        };
+        assert_eq!(count(&t, "[^ ]", regex), 2, "a and b");
+        assert_eq!(count(&t, "a.*b", regex), 1);
+        assert_eq!(count(&t, "\\S+", regex), 1);
     }
 
     #[test]

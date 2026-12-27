@@ -26,6 +26,7 @@ use crate::boxdraw::{self, Glyph};
 use crate::config::TerminalTheme;
 use crate::marks::{is_mark_char, mark_on};
 use crate::pane::{Metrics, PAD_BOTTOM, PAD_LEFT, PAD_RIGHT, PAD_TOP, TerminalPane};
+use crate::placeholder::{self, PLACEHOLDER};
 
 type RowKey = (u64, Option<(usize, usize)>);
 
@@ -94,6 +95,8 @@ pub(crate) struct Frame {
     /// Inline graphics (Kitty / iTerm2) painted behind text (`z < 0`) and above text (`z >= 0`).
     behind_images: Vec<(Bounds<Pixels>, Arc<RenderImage>)>,
     front_images: Vec<(Bounds<Pixels>, Arc<RenderImage>)>,
+    /// Pictures at Unicode placeholders: the whole image's bounds, and the cells it shows in.
+    placeholders: Vec<(Bounds<Pixels>, Bounds<Pixels>, Arc<RenderImage>)>,
     highlights: Vec<(Bounds<Pixels>, Hsla)>,
     cursor: Option<CursorPaint>,
     cursor_color: Hsla,
@@ -112,12 +115,15 @@ pub(crate) struct Frame {
     clip: Bounds<Pixels>,
 }
 
-/// FNV-1a over a row's cells: what decides whether its shape can be reused.
-fn hash_row(row: &Row<Cell>, cols: usize) -> u64 {
+/// FNV-1a over a row's cells: what decides whether its shape can be reused. Also whether it has
+/// picture placeholders, seen on the same pass so other rows cost nothing more.
+fn hash_row(row: &Row<Cell>, cols: usize) -> (u64, bool) {
+    let mut pictured = false;
     let mut h: u64 = 0xcbf29ce484222325;
     let mut mix = |v: u64| h = (h ^ v).wrapping_mul(0x100000001b3);
     for col in 0..cols {
         let cell = &row[Column(col)];
+        pictured |= cell.c == PLACEHOLDER;
         mix(cell.c as u64);
         mix(color_key(cell.fg) as u64 | (color_key(cell.bg) as u64) << 32);
         mix(cell.flags.bits() as u64);
@@ -130,7 +136,7 @@ fn hash_row(row: &Row<Cell>, cols: usize) -> u64 {
             mix(color_key(c) as u64 ^ 0x5555);
         }
     }
-    h
+    (h, pictured)
 }
 
 fn color_key(c: Color) -> u32 {
@@ -473,7 +479,8 @@ fn build_row(
                 _ => shape.backgrounds.push((col, col + width, bg)),
             }
         }
-        let hidden = cell.flags.contains(Flags::HIDDEN);
+        // A placeholder is its picture's, never a glyph: without one, only its background.
+        let hidden = cell.flags.contains(Flags::HIDDEN) || cell.c == PLACEHOLDER;
         if !hidden {
             let deco = if cell.flags.contains(Flags::STRIKEOUT) {
                 Some(Deco::Strike)
@@ -745,6 +752,7 @@ impl Element for TerminalElement {
         // Rows to shape, copied out: the reader thread waits on the lock while it's held.
         let mut missed = Vec::new();
         let mut marks = Vec::new();
+        let mut runs = Vec::new();
         let selection = term.selection.as_ref().and_then(|s| s.to_range(term));
         let selected = |line| {
             selection
@@ -754,11 +762,13 @@ impl Element for TerminalElement {
         for r in 0..shown {
             let line = Line(r as i32 - offset);
             let row = &grid[line];
-            let h = (
-                hash_row(row, cols),
-                theme.selection_text.and_then(|_| selected(line)),
-            );
+            let (hash, pictured) = hash_row(row, cols);
+            let h = (hash, theme.selection_text.and_then(|_| selected(line)));
             let y = top + cell_h * r as f32;
+            // Read every frame, cached shape or not: a picture can come, change or go.
+            if pictured {
+                runs.extend(placeholder::runs(row, cols).into_iter().map(|run| (y, run)));
+            }
             match next.get(&h).cloned().or_else(|| cache.rows.remove(&h)) {
                 Some(shape) => {
                     next.insert(h, shape.clone());
@@ -887,6 +897,7 @@ impl Element for TerminalElement {
             let text = (shape == CursorShape::Block
                 && cell.c != ' '
                 && cell.c != '\t'
+                && cell.c != PLACEHOLDER
                 && boxdraw::glyph(cell.c).is_none())
             .then(|| {
                 let run = TextRun {
@@ -947,6 +958,20 @@ impl Element for TerminalElement {
                 theme.foreground.opacity(0.3),
             )
         });
+
+        let mut placeholders = Vec::new();
+        for (y, run) in runs {
+            let Some(picture) = emu.graphics.picture(run.image_id, run.placement_id) else {
+                continue;
+            };
+            let at = point(origin.x + cell_w * run.col as f32, y);
+            let cell = size(cell_w, cell_h);
+            if let Some((whole, cells)) =
+                placeholder::slice(&run, picture.cells, picture.size, at, cell, scale)
+            {
+                placeholders.push((whole, cells, picture.render));
+            }
+        }
 
         let takes_mouse = mode.intersects(TermMode::MOUSE_MODE);
         let alt_screen = mode.contains(TermMode::ALT_SCREEN);
@@ -1029,6 +1054,7 @@ impl Element for TerminalElement {
             rows,
             behind_images,
             front_images,
+            placeholders,
             highlights,
             cursor,
             cursor_color: palette.named(NamedColor::Cursor),
@@ -1081,6 +1107,19 @@ impl Element for TerminalElement {
             }
             for (b, color) in &frame.highlights {
                 window.paint_quad(fill(*b, *color));
+            }
+            // Over the selection's background and under the block cursor, as kitty layers them.
+            for (whole, cells, image) in &frame.placeholders {
+                window.with_content_mask(Some(gpui::ContentMask { bounds: *cells }), |window| {
+                    let _ = window.paint_image(
+                        *whole,
+                        *whole,
+                        Corners::default(),
+                        image.clone(),
+                        0,
+                        false,
+                    );
+                });
             }
             if let Some(c) = frame
                 .cursor
@@ -1701,6 +1740,8 @@ mod tests {
             "    • Gerçek \x1b[34mçözüm\x1b[0m",
             "        • \x1b[1mYol A\x1b[0m → çağrı",
             "        devam satırı",
+            // A picture's cells draw no glyph, whether or not there is a picture.
+            "a\x1b[38;5;9;4m\u{10eeee}\u{305}\u{305}\u{10eeee}\x1b[0mb",
         ] {
             let mut term = Term::new(Config::default(), &TermSize::new(30, 2), VoidListener);
             crate::vt::Parser::new().advance(&mut term, text.as_bytes());
@@ -1740,7 +1781,10 @@ mod tests {
                     }
                     let col = (x / cell_w).round() as usize;
                     let cell = &row[Column(col.min(cols - 1))];
-                    assert_eq!(cell.c, c, "{text:?}: {c:?} drawn at column {col}");
+                    assert!(
+                        cell.c == c || (c == ' ' && cell.c == PLACEHOLDER),
+                        "{text:?}: {c:?} drawn at column {col}"
+                    );
                     assert!(
                         (x - col as f32 * cell_w).abs() <= 1.,
                         "{text:?}: {c:?} at {x}"
@@ -1751,8 +1795,14 @@ mod tests {
             for (col, seen) in seen.iter().enumerate() {
                 let c = row[Column(col)].c;
                 assert!(
-                    *seen || c == ' ',
+                    *seen || c == ' ' || c == PLACEHOLDER,
                     "{text:?}: column {col} ({c:?}) has no glyph"
+                );
+            }
+            if text.contains(PLACEHOLDER) {
+                assert!(
+                    shape.decorations.is_empty(),
+                    "underlined: its colour is an id"
                 );
             }
         }

@@ -39,6 +39,7 @@ mod marks;
 mod mouse;
 mod pane;
 mod panel;
+mod placeholder;
 mod prompt;
 #[cfg(all(test, unix))]
 mod prompt_tests;
