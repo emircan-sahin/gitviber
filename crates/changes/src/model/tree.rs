@@ -5,6 +5,8 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 
+use gitviber_core::order::natural_cmp;
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum TreeRow<T> {
     Folder {
@@ -55,55 +57,6 @@ struct SortedNode<T> {
     rank: f64,
 }
 
-/// Natural order, case-insensitive: "v9" before "v10".
-pub fn natural(mut a: &str, mut b: &str) -> Ordering {
-    loop {
-        match (a.as_bytes().first().copied(), b.as_bytes().first().copied()) {
-            (None, None) => return Ordering::Equal,
-            (None, Some(_)) => return Ordering::Less,
-            (Some(_), None) => return Ordering::Greater,
-            (Some(x), Some(y)) if x.is_ascii_digit() && y.is_ascii_digit() => {
-                let la = a.bytes().take_while(u8::is_ascii_digit).count();
-                let lb = b.bytes().take_while(u8::is_ascii_digit).count();
-                let (na, ra) = a.split_at(la);
-                let (nb, rb) = b.split_at(lb);
-                let (m, n) = (na.trim_start_matches('0'), nb.trim_start_matches('0'));
-                match m.len().cmp(&n.len()).then_with(|| m.cmp(n)) {
-                    Ordering::Equal => {
-                        a = ra;
-                        b = rb;
-                    }
-                    o => return o,
-                }
-            }
-            (Some(x), Some(y)) if x.is_ascii() && y.is_ascii() => {
-                match x.to_ascii_lowercase().cmp(&y.to_ascii_lowercase()) {
-                    Ordering::Equal => {
-                        a = &a[1..];
-                        b = &b[1..];
-                    }
-                    o => return o,
-                }
-            }
-            _ => {
-                let c = a.chars().next().unwrap();
-                let d = b.chars().next().unwrap();
-                let (lc, ld) = (
-                    c.to_lowercase().next().unwrap_or(c),
-                    d.to_lowercase().next().unwrap_or(d),
-                );
-                match lc.cmp(&ld) {
-                    Ordering::Equal => {
-                        a = &a[c.len_utf8()..];
-                        b = &b[d.len_utf8()..];
-                    }
-                    o => return o,
-                }
-            }
-        }
-    }
-}
-
 fn build_sorted<T: Clone>(
     items: &[T],
     path_of: impl Fn(&T) -> &str,
@@ -144,7 +97,7 @@ fn build_sorted<T: Clone>(
             } else {
                 Ordering::Equal
             })
-            .then_with(|| natural(&a.name, &b.name))
+            .then_with(|| natural_cmp(&a.name, &b.name))
         });
         node.leaves.sort_by(|a, b| {
             (if ranked {
@@ -152,7 +105,7 @@ fn build_sorted<T: Clone>(
             } else {
                 Ordering::Equal
             })
-            .then_with(|| natural(&a.0, &b.0))
+            .then_with(|| natural_cmp(&a.0, &b.0))
         });
         let leaves = node
             .leaves

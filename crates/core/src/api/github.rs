@@ -1,6 +1,7 @@
 //! GitHub: the account, forks, pull requests and issues.
 
 use crate::journal::{Action, Mode};
+use crate::order::sort_files;
 use crate::state::{Core, Res};
 use crate::{git, github, network};
 use std::path::PathBuf;
@@ -201,7 +202,7 @@ pub fn pr_files(
 ) -> Res<github::PullFiles> {
     let net = core.watch_network(op, progress);
     core.with_github(move |gh, r| {
-        github::files(
+        let mut pull = github::files(
             gh,
             r,
             target.as_deref(),
@@ -210,7 +211,9 @@ pub fn pr_files(
             &base_sha,
             &head_sha,
             &net,
-        )
+        )?;
+        sort_files(&mut pull.files);
+        Ok(pull)
     })
 }
 

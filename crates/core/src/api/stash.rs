@@ -4,6 +4,7 @@
 use crate::git;
 use crate::journal::{files_label, Action, Mode};
 use crate::lines;
+use crate::order::sort_files;
 use crate::state::{Core, Res};
 use std::path::Path;
 
@@ -12,7 +13,12 @@ pub fn stashes(core: &Core) -> Res<Vec<git::Stash>> {
 }
 
 pub fn stash_files(core: &Core, sha: String) -> Res<git::StashFiles> {
-    core.in_repo(move |r| git::stash_files(r, &sha))
+    core.in_repo(move |r| {
+        let mut stash = git::stash_files(r, &sha)?;
+        sort_files(&mut stash.files);
+        sort_files(&mut stash.untracked);
+        Ok(stash)
+    })
 }
 
 pub fn stash_push(

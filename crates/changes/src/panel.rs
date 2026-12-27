@@ -5573,7 +5573,8 @@ mod tests {
         });
         cx.run_until_parked();
         cx.update(|window, cx| {
-            let a = p.read(cx).lists.unstaged[0].clone();
+            let a = p.read(cx).lists.unstaged.iter().find(|f| f.path == "a.txt");
+            let a = a.expect("a.txt").clone();
             p.update(cx, |p, cx| {
                 p.open(selection_of(Kind::Unstaged, a), true, window, cx)
             });
